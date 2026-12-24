@@ -261,6 +261,22 @@ pub enum Msg {
     SubtitleExportPicked {
         path: Option<PathBuf>,
         format: oneasr_core::subtitle::finished::FinishedFormat,
+        selected_only: bool,
+    },
+
+    SubtitleLocalDone {
+        job_id: u64,
+        kind: subtitle_edit::SubtitleLocalKind,
+        doc_id: u64,
+        range: (usize, usize),
+        original: Vec<oneasr_core::Cue>,
+        result: Result<
+            Vec<(
+                oneasr_core::Cue,
+                Vec<oneasr_core::subtitle::finished::KaraokeSegment>,
+            )>,
+            String,
+        >,
     },
 
     HistoryDirPicked {
@@ -312,6 +328,14 @@ pub(crate) struct OneAsrApp {
     /// 文件选择回调在脏文档时暂存的打开请求：消息泵拿到窗口句柄后
     /// 经 present_pending_subtitle_open 走放弃确认。
     pub(crate) subtitle_pending_open: Option<subtitle_edit::SubtitleOpenRequest>,
+    pub(crate) subtitle_find: Option<subtitle_edit::SubtitleFindState>,
+    pub(crate) subtitle_offset_open: bool,
+    pub(crate) subtitle_offset_input: Option<Entity<gpui_kit::component::input::InputState>>,
+    subtitle_offset_subs: Vec<Subscription>,
+    pub(crate) subtitle_quality_open: bool,
+    pub(crate) subtitle_local_job: Option<subtitle_edit::SubtitleLocalJob>,
+    pub(crate) subtitle_local_preview: Option<subtitle_edit::SubtitleLocalPreview>,
+    pub(crate) subtitle_local_gen: u64,
 
     pub(crate) screen: crate::ui::Screen,
     /// 左栏收起的手动覆盖：None 跟随窗宽自动收起（窄窗图标轨），
@@ -541,6 +565,14 @@ impl OneAsrApp {
             subtitle_edit_subs: Vec::new(),
             subtitle_edit_dirty: false,
             subtitle_pending_open: None,
+            subtitle_find: None,
+            subtitle_offset_open: false,
+            subtitle_offset_input: None,
+            subtitle_offset_subs: Vec::new(),
+            subtitle_quality_open: false,
+            subtitle_local_job: None,
+            subtitle_local_preview: None,
+            subtitle_local_gen: 0,
             screen: crate::ui::Screen::Queue,
             sidebar_collapsed: None,
             titlebar_logo_hovered: false,
@@ -896,26 +928,50 @@ impl OneAsrApp {
                     .detach();
             }
             #[cfg(test)]
-            AppCommand::PickSubtitleExport { name, format } => {
+            AppCommand::PickSubtitleExport {
+                name,
+                format,
+                selected_only,
+            } => {
                 self.subtitle_picker_name = Some(name);
-                let _ = self
-                    .tx
-                    .send(Msg::SubtitleExportPicked { path: None, format });
+                let _ = self.tx.send(Msg::SubtitleExportPicked {
+                    path: None,
+                    format,
+                    selected_only,
+                });
             }
             #[cfg(not(test))]
-            AppCommand::PickSubtitleExport { name, format } => {
+            AppCommand::PickSubtitleExport {
+                name,
+                format,
+                selected_only,
+            } => {
                 let tx = self.tx.clone();
                 cx.background_executor()
                     .spawn(async move {
-                        let title = match format {
-                            oneasr_core::subtitle::finished::FinishedFormat::Srt => {
-                                crate::i18n::t(L::SE_EXPORT_SRT)
+                        let title = if selected_only {
+                            match format {
+                                oneasr_core::subtitle::finished::FinishedFormat::Srt => {
+                                    crate::i18n::t(L::SE_EXPORT_SELECTED_SRT)
+                                }
+                                oneasr_core::subtitle::finished::FinishedFormat::Vtt => {
+                                    crate::i18n::t(L::SE_EXPORT_SELECTED_VTT)
+                                }
+                                oneasr_core::subtitle::finished::FinishedFormat::Ass => {
+                                    crate::i18n::t(L::SE_EXPORT_SELECTED_ASS)
+                                }
                             }
-                            oneasr_core::subtitle::finished::FinishedFormat::Vtt => {
-                                crate::i18n::t(L::SE_EXPORT_VTT)
-                            }
-                            oneasr_core::subtitle::finished::FinishedFormat::Ass => {
-                                crate::i18n::t(L::SE_EXPORT_ASS)
+                        } else {
+                            match format {
+                                oneasr_core::subtitle::finished::FinishedFormat::Srt => {
+                                    crate::i18n::t(L::SE_EXPORT_SRT)
+                                }
+                                oneasr_core::subtitle::finished::FinishedFormat::Vtt => {
+                                    crate::i18n::t(L::SE_EXPORT_VTT)
+                                }
+                                oneasr_core::subtitle::finished::FinishedFormat::Ass => {
+                                    crate::i18n::t(L::SE_EXPORT_ASS)
+                                }
                             }
                         };
                         let path = rfd::FileDialog::new()
@@ -923,7 +979,11 @@ impl OneAsrApp {
                             .set_file_name(name)
                             .add_filter(format.extension(), &[format.extension()])
                             .save_file();
-                        let _ = tx.send(Msg::SubtitleExportPicked { path, format });
+                        let _ = tx.send(Msg::SubtitleExportPicked {
+                            path,
+                            format,
+                            selected_only,
+                        });
                     })
                     .detach();
             }
@@ -1199,8 +1259,22 @@ impl OneAsrApp {
             Msg::SubtitleSavePicked(path) => {
                 self.subtitle_save_as_picked(path, cx);
             }
-            Msg::SubtitleExportPicked { path, format } => {
-                self.subtitle_export_picked(path, format, cx);
+            Msg::SubtitleExportPicked {
+                path,
+                format,
+                selected_only,
+            } => {
+                self.subtitle_export_picked(path, format, selected_only, cx);
+            }
+            Msg::SubtitleLocalDone {
+                job_id,
+                kind,
+                doc_id,
+                range,
+                original,
+                result,
+            } => {
+                self.on_subtitle_local_done(job_id, kind, doc_id, range, original, result, cx);
             }
             Msg::StyleVideoPicked(path) => {
                 // 先清真正在跑的播放循环再换视频（link_video_picked 里也会兜）。

@@ -666,11 +666,10 @@ fn nav_anim_spec(active: bool, nav_id: &str) -> Option<String> {
     active.then(|| format!("nav-{nav_id}-on"))
 }
 
-pub fn status_bar(
-    window: &mut Window,
-    app: &OneAsrApp,
-    cx: &mut Context<OneAsrApp>,
-) -> impl IntoElement {
+pub fn status_bar(window: &mut Window, app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    if app.screen == Screen::SubtitleEdit && app.subtitle_state().is_some() {
+        return subtitle_status_bar(window, app, cx);
+    }
     let ink = ink(cx);
     let compact = matches!(
         layout::Width::from_px(f32::from(window.viewport_size().width)),
@@ -911,7 +910,123 @@ pub fn status_bar(
                 .child(message_slot),
         );
     }
-    bar
+    bar.into_any_element()
+}
+
+/// 字幕编辑页底栏：换成字幕相关信息（选区计数、时间范围、总量、提示/未保存），
+/// 不再显示队列汇总与引擎芯片。
+fn subtitle_status_bar(
+    window: &mut Window,
+    app: &OneAsrApp,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let ink = ink(cx);
+    let lang = app.ui_lang();
+    let Some(state) = app.subtitle_state() else {
+        return div().into_any_element();
+    };
+    let total = state.doc.len();
+    let selected = state.selection_count();
+    let selection_text = crate::i18n::se_status_selection(selected, total, lang);
+    let range_text = state
+        .selection_time_bounds()
+        .map(|(start, end)| crate::i18n::se_status_range(start, end, lang));
+    let summary = crate::i18n::se_cue_summary(total, state.total_units(), state.is_char_based());
+    let left = div()
+        .id("se-status-info")
+        .test_support()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .min_w_0()
+        .overflow_hidden()
+        .child(
+            div()
+                .id("se-status-selection")
+                .test_support()
+                .aria_label(selection_text.clone())
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_size(px(fs::META))
+                .text_color(ink.fg)
+                .font_features(crate::design::tabular())
+                .child(selection_text),
+        )
+        .when_some(range_text, |row, text| {
+            row.child(
+                div()
+                    .id("se-status-range")
+                    .test_support()
+                    .aria_label(text.clone())
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(fs::META))
+                    .text_color(ink.muted)
+                    .font_features(crate::design::tabular())
+                    .child(text),
+            )
+        })
+        .child(
+            div()
+                .id("se-status-summary")
+                .test_support()
+                .aria_label(summary.clone())
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .font_features(crate::design::tabular())
+                .child(summary),
+        );
+
+    let message = app.notice.as_ref().map(|notice| {
+        let tone = match notice.kind {
+            NoticeKind::Ok => ink.success,
+            NoticeKind::Warn => ink.warn,
+            NoticeKind::Error => ink.danger,
+            NoticeKind::Info => ink.muted,
+        };
+        div()
+            .id("status-message")
+            .test_support()
+            .role(Role::Status)
+            .aria_label(notice.message(lang))
+            .accessibility_id("status-bar")
+            .min_w_0()
+            .max_w(px(360.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(fs::META))
+            .text_color(tone)
+            .child(notice.message(lang))
+            .into_any_element()
+    });
+    let dirty = app.subtitle_dirty();
+    let right = div()
+        .id("status-right")
+        .test_support()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(px(space::S3))
+        .min_w_0()
+        .when(dirty, |row| {
+            row.child(unsaved_pill(
+                t(L::TR_UNSAVED).to_owned(),
+                lang,
+                &ink,
+                false,
+                cx,
+            ))
+        })
+        .when_some(message, |row, msg| row.child(msg));
+    let _ = window;
+    StatusBar::new().left(left).right(right).into_any_element()
 }
 
 /// 未保存提示：它自己就是入口——点「去处理」跳到该保存的地方。

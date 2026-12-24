@@ -344,7 +344,10 @@ pub mod L {
     pub const SE_FS_PROGRESS: Str = Str::new("拖动调整播放进度", "Drag to seek playback position");
     pub const SE_LOOP_CUE: Str = Str::new("单条循环试听 (L)", "Loop selected cue (L)");
     pub const SE_SPLIT_CUE: Str = Str::new("拆分条目", "Split cue");
-    pub const SE_EDITING_HINT: Str = Str::new("Enter 保存 · Esc 取消", "Enter save · Esc cancel");
+    pub const SE_EDITING_HINT: Str = Str::new(
+        "Enter 保存 · Alt+↓/↑ 下/上一条 · Esc 取消",
+        "Enter save · Alt+↓/↑ next/prev · Esc cancel",
+    );
     pub const SE_MERGE_CUE: Str = Str::new("合并下一条", "Merge with next");
     pub const SE_REDO: Str = Str::new("重做", "Redo");
     pub const SE_REGENERATE: Str = Str::new("重新生成", "Regenerate");
@@ -408,6 +411,131 @@ pub mod L {
     pub const SE_NO_CUE: Str = Str::new("选中一条字幕再操作", "Select a cue first");
     pub const SE_CUE_DELETED: Str =
         Str::new("已删除这一条，可以撤销", "Cue deleted; undo is available");
+    pub const SE_COPY_TEXT: Str = Str::new("复制正文", "Copy text");
+    pub const SE_DELETE_SELECTED: Str = Str::new("删除所选", "Delete selected");
+    pub const SE_MERGE_SELECTED: Str = Str::new("合并所选", "Merge selected");
+    pub const SE_MERGE_CONTIGUOUS: Str =
+        Str::new("合并只支持连续的选区", "Merge needs a contiguous selection");
+    pub const SE_SELECTION_ACTIONS: Str = Str::new("选区操作", "Selection actions");
+    pub const SE_SELECT_ALL: Str = Str::new("全选", "Select all");
+    pub const SE_COLLAPSE_SELECTION: Str = Str::new("退出多选", "Clear multi-selection");
+    pub const SE_SHIFT_EARLIER: Str = Str::new("提前 100 ms", "Shift earlier 100 ms");
+    pub const SE_SHIFT_LATER: Str = Str::new("延后 100 ms", "Shift later 100 ms");
+    pub const SE_ADJUST_TIME: Str = Str::new("调整时间…", "Adjust time…");
+    pub const SE_TOOLS: Str = Str::new("更多工具", "Tools");
+    pub const SE_OFFSET_TITLE: Str = Str::new("批量时间偏移", "Shift selected timing");
+    pub const SE_OFFSET_HINT: Str = Str::new(
+        "输入毫秒偏移，正数延后、负数提前",
+        "Offset in milliseconds; positive later, negative earlier",
+    );
+    pub const SE_OFFSET_PLACEHOLDER: Str = Str::new("例如 -200", "e.g. -200");
+    pub const SE_OFFSET_APPLY: Str = Str::new("应用偏移", "Apply offset");
+    pub const SE_OFFSET_BAD: Str = Str::new(
+        "偏移必须是整数毫秒",
+        "Offset must be a whole number of milliseconds",
+    );
+    pub const SE_OFFSET_APPLIED: Str = Str::new("已偏移所选条目", "Shifted selected cues");
+    pub const SE_OFFSET_BLOCKED: Str = Str::new(
+        "已按边界钳制，避免负时间或重叠",
+        "Clamped to avoid negative times or overlap",
+    );
+    pub const SE_FIND_TIP: Str = Str::new("查找 ({mod}F)", "Find ({mod}F)");
+    pub const SE_FIND_PLACEHOLDER: Str = Str::new("查找字幕正文", "Find in subtitles");
+    pub const SE_REPLACE_PLACEHOLDER: Str = Str::new("替换为", "Replace with");
+    pub const SE_FIND_PREV: Str = Str::new("上一处", "Previous match");
+    pub const SE_FIND_NEXT: Str = Str::new("下一处", "Next match");
+    pub const SE_FIND_CLOSE: Str = Str::new("关闭查找", "Close find");
+    pub const SE_FIND_SELECTION_ONLY: Str = Str::new("仅选区", "Selection only");
+    pub const SE_FIND_NO_MATCH: Str = Str::new("无匹配", "No matches");
+    pub const SE_FIND_REPLACE_TOGGLE: Str = Str::new("替换", "Replace");
+    pub const SE_FIND_REPLACE_ONE: Str = Str::new("替换当前", "Replace current");
+    pub const SE_FIND_REPLACE_ALL: Str = Str::new("全部替换", "Replace all");
+    pub const SE_SPLIT_SINGLE_ONLY: Str = Str::new(
+        "拆分只支持单条字幕，请先选中一条",
+        "Split works on one cue; select a single cue first",
+    );
+    pub const SE_RANGE_NEEDS_CONTIGUOUS: Str = Str::new(
+        "范围播放/循环需要连续选区",
+        "Range play and loop need a contiguous selection",
+    );
+    pub const SE_SPLIT_AT_CURSOR: Str = Str::new("在光标处拆分", "Split at cursor");
+    pub const SE_CONTINUE_EDIT_FIRST: Str = Str::new(
+        "已是第一条，没有上一条可继续校对",
+        "First cue: no previous cue to continue editing",
+    );
+    pub const SE_CONTINUE_EDIT_LAST: Str = Str::new(
+        "已是最后一条，没有下一条可继续校对",
+        "Last cue: no next cue to continue editing",
+    );
+    pub const SE_SPLIT_AT_CURSOR_TIP: Str = Str::new(
+        "按正文光标拆分当前编辑条目 ({mod}+Enter)",
+        "Split the editing cue at the text cursor ({mod}+Enter)",
+    );
+    pub const SE_SELECT_TO_START: Str = Str::new("选至开头", "Select to start");
+    pub const SE_SELECT_TO_END: Str = Str::new("选至末尾", "Select to end");
+    pub const SE_PLAY_SELECTION: Str = Str::new("播放所选", "Play selection");
+    pub const SE_LOCAL_SMART: Str = Str::new("重新智能断句", "Resegment");
+    pub const SE_LOCAL_RETRANSCRIBE: Str = Str::new("重新转写", "Retranscribe");
+    pub const SE_LOCAL_REGEN_TIMELINE: Str = Str::new("重新生成时间轴", "Rebuild timing");
+    pub const SE_LOCAL_RUNNING: Str = Str::new("正在处理所选条目…", "Processing selected cues…");
+    pub const SE_LOCAL_NO_SELECTION: Str = Str::new(
+        "请先选中连续的字幕条目",
+        "Select one or more contiguous cues first",
+    );
+    pub const SE_LOCAL_NO_MEDIA: Str = Str::new(
+        "没有可用的音视频，先关联媒体或从任务/历史打开",
+        "No media available; link media or open from a task or history entry",
+    );
+    pub const SE_LOCAL_FAILED: Str = Str::new("局部处理失败", "Local action failed");
+    pub const SE_LOCAL_STALE: Str = Str::new(
+        "字幕或选区已变化，结果已丢弃",
+        "Subtitles or selection changed; the result was discarded",
+    );
+    pub const SE_LOCAL_READY: Str = Str::new(
+        "局部结果已生成，确认后应用",
+        "Local result ready; review and apply",
+    );
+    pub const SE_LOCAL_APPLIED: Str = Str::new(
+        "已应用局部结果，可以撤销",
+        "Local result applied; undo is available",
+    );
+    pub const SE_LOCAL_PREVIEW: Str = Str::new("局部结果预览", "Local result preview");
+    pub const SE_LOCAL_AFTER: Str = Str::new("结果", "Result");
+    pub const SE_LOCAL_APPLY: Str = Str::new("应用", "Apply");
+    pub const SE_LOCAL_CANCEL: Str = Str::new("取消", "Cancel");
+    pub const SE_QUALITY_TOGGLE: Str = Str::new("质量检查", "Quality check");
+    pub const SE_QUALITY_TITLE: Str = Str::new("字幕质量检查", "Subtitle quality");
+    pub const SE_QUALITY_EMPTY: Str = Str::new("没有发现问题", "No issues found");
+    pub const SE_QUALITY_CLEAN: Str = Str::new("全部通过", "All clear");
+    pub const SE_QUALITY_EMPTY_TEXT: Str = Str::new("空正文", "Empty text");
+    pub const SE_QUALITY_TIME_ORDER: Str = Str::new("时间倒序", "Time reversed");
+    pub const SE_QUALITY_TOO_SHORT: Str = Str::new("时长过短", "Too short");
+    pub const SE_QUALITY_OVERLAP: Str = Str::new("时间重叠", "Overlap");
+    pub const SE_QUALITY_TOO_LONG: Str = Str::new("单行过长", "Too long");
+    pub const SE_QUALITY_FAST_READING: Str = Str::new("语速过快", "Fast reading");
+    pub const SE_EXPORT_SELECTED_SRT: Str = Str::new("导出所选 SRT…", "Export selected SRT…");
+    pub const SE_EXPORT_SELECTED_VTT: Str = Str::new("导出所选 VTT…", "Export selected VTT…");
+    pub const SE_EXPORT_SELECTED_ASS: Str = Str::new("导出所选 ASS…", "Export selected ASS…");
+    pub const SE_STYLE_LOCAL_TITLE: Str = Str::new("局部样式", "Selected cue style");
+    pub const SE_STYLE_APPLY_SELECTED: Str = Str::new("应用到所选", "Apply to selected");
+    pub const SE_STYLE_CLEAR_SELECTED: Str = Str::new("清除所选样式", "Clear selected style");
+    pub const SE_STYLE_PREVIEW_SELECTED: Str = Str::new("预览所选", "Preview selected");
+    pub const SE_STYLE_LOCAL_APPLIED: Str = Str::new(
+        "已将当前样式应用到所选条目",
+        "Applied current style to selected cues",
+    );
+    pub const SE_STYLE_LOCAL_CLEARED: Str = Str::new(
+        "已清除所选条目的局部样式",
+        "Cleared local style on selected cues",
+    );
+    pub const SE_STYLE_LOCAL_NONE: Str = Str::new(
+        "选中条目还没有局部样式",
+        "Selected cues have no local style yet",
+    );
+    pub const SE_STYLE_NOT_IN_FORMAT: Str = Str::new(
+        "当前格式不保存样式，导出 ASS 才保留局部样式",
+        "This format does not store styles; export ASS to keep local styles",
+    );
     pub const SE_STYLE_TOGGLE: Str = Str::new("样式与压制", "Style & burn-in");
     pub const SE_STYLE_TITLE: Str = Str::new("字幕样式", "Subtitle style");
     pub const SE_PRESET_CINEMA: Str = Str::new("电影白字", "Cinema");
@@ -2099,6 +2227,71 @@ pub fn se_drop_extra_subtitles(ignored: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("一次只打开第一份字幕，已忽略其余 {ignored} 份"),
         UiLang::En => format!("Only the first subtitle was opened; ignored {ignored} more"),
+    }
+}
+
+pub fn se_cues_deleted(n: usize) -> String {
+    let lang = ui_lang();
+    match lang {
+        UiLang::Zh => format!("已删除 {n} 条，可以撤销"),
+        UiLang::En if n == 1 => "1 cue deleted; undo is available".to_owned(),
+        UiLang::En => format!("{n} cues deleted; undo is available"),
+    }
+}
+
+pub fn se_copied(n: usize) -> String {
+    let lang = ui_lang();
+    match lang {
+        UiLang::Zh => format!("已复制 {n} 条正文"),
+        UiLang::En if n == 1 => "Copied text from 1 cue".to_owned(),
+        UiLang::En => format!("Copied text from {n} cues"),
+    }
+}
+
+pub fn se_replaced(n: usize) -> String {
+    let lang = ui_lang();
+    match lang {
+        UiLang::Zh => format!("已替换 {n} 处"),
+        UiLang::En if n == 1 => "Replaced 1 match".to_owned(),
+        UiLang::En => format!("Replaced {n} matches"),
+    }
+}
+
+pub fn se_status_selection(selected: usize, total: usize, lang: UiLang) -> String {
+    match lang {
+        UiLang::Zh => format!("已选 {selected} / {total} 条"),
+        UiLang::En => format!("{selected} of {total} cues selected"),
+    }
+}
+
+pub fn se_status_range(start_ms: u64, end_ms: u64, lang: UiLang) -> String {
+    let fmt = oneasr_core::subtitle::finished::format_srt_timestamp;
+    match lang {
+        UiLang::Zh => format!("范围 {} – {}", fmt(start_ms), fmt(end_ms)),
+        UiLang::En => format!("Range {} – {}", fmt(start_ms), fmt(end_ms)),
+    }
+}
+
+pub fn se_quality_count(n: usize, lang: UiLang) -> String {
+    match lang {
+        UiLang::Zh => format!("{n} 处问题"),
+        UiLang::En if n == 1 => "1 issue".to_owned(),
+        UiLang::En => format!("{n} issues"),
+    }
+}
+
+pub fn se_local_cues(n: usize, lang: UiLang) -> String {
+    match lang {
+        UiLang::Zh => format!("{n} 条"),
+        UiLang::En if n == 1 => "1 cue".to_owned(),
+        UiLang::En => format!("{n} cues"),
+    }
+}
+
+pub fn se_style_local_count(selected: usize, overrides: usize, lang: UiLang) -> String {
+    match lang {
+        UiLang::Zh => format!("所选 {selected} 条中有 {overrides} 条局部样式"),
+        UiLang::En => format!("{overrides} of {selected} selected cues have a local style"),
     }
 }
 

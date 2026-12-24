@@ -2005,6 +2005,7 @@ impl OneAsrApp {
         match self.screen {
             Screen::Queue => self.select_all_on_page(TaskPageKind::Auto, cx),
             Screen::Transcript => self.select_all_on_page(TaskPageKind::Script, cx),
+            Screen::SubtitleEdit => self.subtitle_select_all(cx),
             Screen::History => self.toggle_all_history(true, cx),
             _ => {}
         }
@@ -2133,6 +2134,7 @@ impl OneAsrApp {
                     cx.notify();
                 }
             }
+            Screen::SubtitleEdit => self.extend_subtitle_selection(delta, cx),
             _ => {}
         }
     }
@@ -2180,6 +2182,10 @@ impl OneAsrApp {
     }
 
     pub(crate) fn delete_selected_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screen == Screen::SubtitleEdit {
+            self.subtitle_delete_cue(cx);
+            return;
+        }
         if self.screen == Screen::History {
             self.confirm_delete_history(window, cx);
             return;

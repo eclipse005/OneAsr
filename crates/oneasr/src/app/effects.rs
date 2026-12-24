@@ -41,6 +41,7 @@ pub(crate) enum AppCommand {
     PickSubtitleExport {
         name: String,
         format: oneasr_core::subtitle::finished::FinishedFormat,
+        selected_only: bool,
     },
     PickLinkVideo,
     PickBurnOutput {

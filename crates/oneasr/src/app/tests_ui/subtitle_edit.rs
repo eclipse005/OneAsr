@@ -1786,6 +1786,7 @@ fn style_lifecycle_export_does_not_change_doc_state(cx: &mut TestAppContext) {
             app.subtitle_export_picked(
                 Some(out.clone()),
                 oneasr_core::subtitle::finished::FinishedFormat::Ass,
+                false,
                 cx,
             );
         })
@@ -3739,6 +3740,7 @@ fn subtitle_save_as_updates_title_and_appends_unknown_extension(cx: &mut TestApp
             app.subtitle_export_picked(
                 Some(out),
                 oneasr_core::subtitle::finished::FinishedFormat::Srt,
+                false,
                 cx,
             );
         });
@@ -3923,6 +3925,1539 @@ fn precise_loop_controls(cx: &mut TestAppContext) {
             app.reset_preview(None, cx);
             assert!(!app.subtitle_style.timeline.loop_cue);
         });
+    })
+    .unwrap();
+}
+
+fn open_editor_with(
+    cx: &mut TestAppContext,
+    name: &str,
+    body: &str,
+) -> (
+    gpui_kit::Entity<crate::app::OneAsrApp>,
+    gpui_kit::AnyWindowHandle,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(&dir, name, body);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.subtitle_focus.clone().focus(window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .expect("render editor");
+    (app, handle)
+}
+
+const FOUR_CUES: &str = "\
+1
+00:00:00,100 --> 00:00:01,000
+一
+
+2
+00:00:01,100 --> 00:00:02,000
+二
+
+3
+00:00:02,100 --> 00:00:03,000
+三
+
+4
+00:00:03,100 --> 00:00:04,000
+四
+";
+
+#[gpui_kit::test]
+fn subtitle_multiselect_matches_task_list_and_modifiers_never_seek(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    let (app, handle) = open_editor_with(cx, "多选.srt", FOUR_CUES);
+    let selection = |cx: &mut gpui_kit::App| -> (Vec<usize>, Option<usize>) {
+        let state = app.read(cx).subtitle_state().unwrap();
+        (state.selected_indices(), state.selected)
+    };
+    let position = |cx: &mut gpui_kit::App| app.read(cx).style_state().position_ms;
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("cue-0", cx);
+        assert_eq!(position(cx), 100);
+        window.click_with_modifiers("cue-2", gpui_kit::Modifiers::control(), cx);
+        assert_eq!(selection(cx), (vec![0, 2], Some(2)));
+        assert_eq!(position(cx), 100, "Ctrl/Cmd 点击不 seek");
+        window.click("cue-0", cx);
+        window.click_with_modifiers("cue-2", gpui_kit::Modifiers::shift(), cx);
+        assert_eq!(selection(cx), (vec![0, 1, 2], Some(2)));
+        assert_eq!(position(cx), 100, "Shift 点击不 seek");
+        window.click("cue-0", cx);
+        window.click_with_modifiers("cue-2", gpui_kit::Modifiers::shift(), cx);
+        window.click_with_modifiers("cue-3", gpui_kit::Modifiers::control(), cx);
+        assert_eq!(selection(cx), (vec![0, 1, 2, 3], Some(3)));
+        // 组合追加：Ctrl/Cmd+Shift 把锚点到目标的区间追加进现有选区。
+        window.click("cue-1", cx);
+        assert_eq!(position(cx), 1100);
+        window.click_with_modifiers("cue-3", gpui_kit::Modifiers::control(), cx);
+        assert_eq!(selection(cx), (vec![1, 3], Some(3)));
+        window.click_with_modifiers(
+            "cue-2",
+            gpui_kit::Modifiers::control() | gpui_kit::Modifiers::shift(),
+            cx,
+        );
+        assert_eq!(selection(cx), (vec![1, 2, 3], Some(2)));
+        assert_eq!(position(cx), 1100);
+        // 全选与 Esc 退出多选。
+        app.update(cx, |app, cx| app.subtitle_select_all(cx));
+        assert_eq!(selection(cx), (vec![0, 1, 2, 3], Some(2)));
+        window.render_frame(cx);
+        window.key_down("escape", false, cx);
+        assert_eq!(selection(cx), (vec![2], Some(2)));
+        // Shift+↓ 扩选不 seek；列表与时间轴共享同一份选区。
+        window.key_down("shift-down", false, cx);
+        assert_eq!(selection(cx), (vec![2, 3], Some(3)));
+        assert_eq!(position(cx), 1100);
+        window.render_frame(cx);
+        window.click_with_modifiers("se-block-0", gpui_kit::Modifiers::control(), cx);
+        assert_eq!(selection(cx), (vec![0, 2, 3], Some(0)));
+        assert_eq!(position(cx), 1100, "时间轴修饰键点击同样不 seek");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_batch_delete_merge_copy_are_one_undo_and_keep_styles(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = open_editor_with(cx, "批操作.srt", FOUR_CUES);
+    let custom = oneasr_core::subtitle::styled::AssStyle {
+        bold: true,
+        ..Default::default()
+    };
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.doc.set_cue_styles(&[0], Some(custom.clone()));
+            state.doc.set_texts(&[(1, "二改".into())]);
+            app.subtitle_select_all(cx);
+            cx.notify();
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.subtitle_copy_text(cx));
+    })
+    .unwrap();
+    let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("一\n二改\n三\n四"));
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            // 非连续选区不做连续合并，也不偷偷合并主选中与邻居。
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(0);
+            state.toggle_select(2);
+            app.subtitle_merge_cue(cx);
+            assert_eq!(app.subtitle_state().unwrap().doc.len(), 4);
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(1);
+            state.range_select(2, false);
+            app.subtitle_merge_cue(cx);
+            assert_eq!(app.subtitle_state().unwrap().doc.len(), 3);
+            assert_eq!(
+                app.subtitle_state().unwrap().doc.get(1).unwrap().text,
+                "二改三"
+            );
+            app.subtitle_undo(cx);
+            assert_eq!(app.subtitle_state().unwrap().doc.len(), 4);
+            assert_eq!(
+                app.subtitle_state().unwrap().doc.get(1).unwrap().text,
+                "二改"
+            );
+            // 批量删除两条（含带样式的第一条与第三条）：一步撤销并保留未删样式。
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(0);
+            state.toggle_select(2);
+            app.subtitle_delete_cue(cx);
+            assert_eq!(app.subtitle_state().unwrap().doc.len(), 2);
+            assert_eq!(
+                app.subtitle_state().unwrap().doc.get(0).unwrap().text,
+                "二改"
+            );
+            app.subtitle_undo(cx);
+            assert_eq!(app.subtitle_state().unwrap().doc.len(), 4);
+            assert_eq!(
+                app.subtitle_state().unwrap().doc.cue_style(0),
+                Some(&custom)
+            );
+            app.subtitle_redo(cx);
+            assert_eq!(app.subtitle_state().unwrap().doc.len(), 2);
+            app.subtitle_undo(cx);
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn subtitle_find_replace_counts_selection_only_and_input_keeps_shortcuts(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    let body = "\
+1
+00:00:00,100 --> 00:00:01,000
+alpha beta
+
+2
+00:00:01,100 --> 00:00:02,000
+beta gamma alpha
+
+3
+00:00:02,100 --> 00:00:03,000
+alpha only
+";
+    let (app, handle) = open_editor_with(cx, "查找替换.srt", body);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.doc.set_cue_styles(
+                &[1],
+                Some(oneasr_core::subtitle::styled::AssStyle {
+                    italic: true,
+                    ..Default::default()
+                }),
+            );
+            app.open_subtitle_find(false, window, cx);
+        });
+        window.render_frame(cx);
+        let query = app.read(cx).subtitle_find.as_ref().unwrap().query.clone();
+        query.update(cx, |state, cx| state.set_value("alpha", window, cx));
+        window.render_frame(cx);
+        assert_eq!(window.find("se-find-count").label(), Some("1 / 3"));
+        let card = window.find("se-find-card").bounds();
+        let first_cue = window.find("cue-0").bounds();
+        assert!(
+            card.bottom() <= first_cue.top() + gpui_kit::px(1.0),
+            "查找卡片必须停靠在列表上方，不能盖住第一条命中：card={card:?} cue={first_cue:?}"
+        );
+        assert_eq!(
+            app.read(cx)
+                .subtitle_find_current_match(cx)
+                .map(|m| m.cue_ix),
+            Some(0),
+            "输入查询后应定位到第一处匹配"
+        );
+        // 输入框聚焦时快捷键不穿透改选区/播放头。
+        let before = app.read(cx).subtitle_state().unwrap().selected;
+        let pos = app.read(cx).style_state().position_ms;
+        window.key_down("down", false, cx);
+        assert_eq!(app.read(cx).subtitle_state().unwrap().selected, before);
+        assert_eq!(app.read(cx).style_state().position_ms, pos);
+        assert!(app.update(cx, |app, cx| app.subtitle_text_input_focused(window, cx)));
+
+        // 仅选区：只选中第 3 条（无 beta）时应无匹配。
+        app.update(cx, |app, cx| {
+            app.close_subtitle_find(window, cx);
+            app.select_subtitle_cue(2, cx);
+            app.open_subtitle_find(false, window, cx);
+        });
+        window.render_frame(cx);
+        let query = app.read(cx).subtitle_find.as_ref().unwrap().query.clone();
+        query.update(cx, |state, cx| state.set_value("beta", window, cx));
+        app.update(cx, |app, cx| {
+            if let Some(find) = app.subtitle_find.as_mut() {
+                find.selection_only = true;
+                find.current = 0;
+            }
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("se-find-count").label(),
+            Some(crate::i18n::t(crate::i18n::L::SE_FIND_NO_MATCH))
+        );
+        // 取消仅选区后替换全部，保持样式与一步撤销。
+        app.update(cx, |app, cx| {
+            if let Some(find) = app.subtitle_find.as_mut() {
+                find.selection_only = false;
+                find.replace = true;
+            }
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let replacement = app
+            .read(cx)
+            .subtitle_find
+            .as_ref()
+            .unwrap()
+            .replacement
+            .clone();
+        replacement.update(cx, |state, cx| state.set_value("BETA", window, cx));
+        app.update(cx, |app, cx| {
+            app.replace_subtitle_matches(true, window, cx);
+            let texts: Vec<String> = app
+                .subtitle_state()
+                .unwrap()
+                .doc
+                .cues()
+                .iter()
+                .map(|c| c.text.clone())
+                .collect();
+            assert_eq!(texts, ["alpha BETA", "BETA gamma alpha", "alpha only"]);
+            assert!(app.subtitle_state().unwrap().doc.cue_style(1).is_some());
+            app.subtitle_undo(cx);
+            let restored = &app.subtitle_state().unwrap().doc.cues()[0].text;
+            assert_eq!(restored, "alpha beta", "全部替换一次撤销回原样");
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_offset_and_group_drag_clamp_and_undo_once(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = drag_scene(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(0);
+            state.range_select(1, false);
+            assert!(app.subtitle_shift_selected_times(-100_000, cx));
+            let state = app.subtitle.as_ref().unwrap();
+            assert_eq!(state.doc.get(0).unwrap().start_ms, 0);
+            assert_eq!(state.doc.get(1).unwrap().start_ms, 1800);
+            app.subtitle_undo(cx);
+            assert!(app.subtitle_shift_selected_times(100_000, cx));
+            let state = app.subtitle.as_ref().unwrap();
+            assert_eq!(state.doc.get(1).unwrap().end_ms, 4000);
+            assert_eq!(state.doc.get(2).unwrap().start_ms, 4000);
+            app.subtitle_undo(cx);
+            // 时间轴整组拖动：两条一起移动、撞到未选邻条被钳制、松手一次撤销。
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(0);
+            state.range_select(1, false);
+            app.begin_cue_drag(0, crate::app::subtitle_timeline::CueDragKind::Move, 0.0, cx);
+            assert!(app.update_cue_drag(100.0, 1000.0, false));
+            assert_eq!(app.style_state().drag_group, vec![0, 1]);
+            app.finish_cue_drag(window, cx);
+            let times: Vec<(u64, u64)> = app
+                .subtitle_state()
+                .unwrap()
+                .doc
+                .cues()
+                .iter()
+                .map(|c| (c.start_ms, c.end_ms))
+                .collect();
+            assert_eq!(times[0], (1200, 2200));
+            assert_eq!(times[1], (3000, 4000));
+            assert_eq!(times[2], (4000, 5000));
+            app.subtitle_undo(cx);
+            let times: Vec<(u64, u64)> = app
+                .subtitle_state()
+                .unwrap()
+                .doc
+                .cues()
+                .iter()
+                .map(|c| (c.start_ms, c.end_ms))
+                .collect();
+            assert_eq!(times[0], (200, 1200));
+            assert_eq!(times[1], (2000, 3000));
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_local_preview_confirm_stale_and_missing_media(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = open_editor_with(cx, "局部.srt", FOUR_CUES);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(1);
+            state.range_select(2, false);
+            app.subtitle_local_start(
+                crate::app::subtitle_edit::SubtitleLocalKind::Retranscribe,
+                cx,
+            );
+            assert!(app.subtitle_local_job.is_none());
+            assert!(
+                app.notice
+                    .as_ref()
+                    .is_some_and(|n| n.kind == crate::app::NoticeKind::Warn)
+            );
+            app.subtitle_local_start(
+                crate::app::subtitle_edit::SubtitleLocalKind::RegenerateTimeline,
+                cx,
+            );
+            assert!(app.subtitle_local_job.is_none());
+        });
+
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_ref().unwrap();
+            let original = state.doc.cues()[1..=2].to_vec();
+            let doc_id = state.doc_id;
+            let job_id = 99;
+            app.subtitle_local_job = Some(crate::app::subtitle_edit::SubtitleLocalJob {
+                job_id,
+                kind: crate::app::subtitle_edit::SubtitleLocalKind::SmartSegment,
+                doc_id,
+                range: (1, 2),
+                original: original.clone(),
+                media_path: None,
+            });
+            let new_cues = vec![
+                oneasr_core::Cue {
+                    index: 1,
+                    start_ms: 1100,
+                    end_ms: 2000,
+                    text: "二".into(),
+                },
+                oneasr_core::Cue {
+                    index: 2,
+                    start_ms: 2100,
+                    end_ms: 3000,
+                    text: "三合".into(),
+                },
+            ];
+            app.on_subtitle_local_done(
+                job_id,
+                crate::app::subtitle_edit::SubtitleLocalKind::SmartSegment,
+                doc_id,
+                (1, 2),
+                original,
+                Ok(new_cues.into_iter().map(|c| (c, Vec::new())).collect()),
+                cx,
+            );
+            assert!(app.subtitle_local_preview.is_some());
+            assert_eq!(
+                app.subtitle.as_ref().unwrap().doc.get(2).unwrap().text,
+                "三"
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("se-local-preview").is_some());
+        // 文档在预览期间被改动：确认时判为过期并丢弃。
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.doc.set_text(1, "被改过".to_owned());
+            app.confirm_subtitle_local(cx);
+            assert!(app.subtitle_local_preview.is_none());
+            assert_eq!(
+                app.subtitle.as_ref().unwrap().doc.get(2).unwrap().text,
+                "三"
+            );
+        });
+
+        // 正常确认：只改选区、整段一步撤销。
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.doc.set_text(1, "二".to_owned());
+            let original = state.doc.cues()[1..=2].to_vec();
+            let doc_id = state.doc_id;
+            let job_id = 100;
+            app.subtitle_local_job = Some(crate::app::subtitle_edit::SubtitleLocalJob {
+                job_id,
+                kind: crate::app::subtitle_edit::SubtitleLocalKind::SmartSegment,
+                doc_id,
+                range: (1, 2),
+                original: original.clone(),
+                media_path: None,
+            });
+            let new_cues = vec![
+                oneasr_core::Cue {
+                    index: 1,
+                    start_ms: 1100,
+                    end_ms: 2000,
+                    text: "二".into(),
+                },
+                oneasr_core::Cue {
+                    index: 2,
+                    start_ms: 2100,
+                    end_ms: 3000,
+                    text: "三合".into(),
+                },
+            ];
+            app.on_subtitle_local_done(
+                job_id,
+                crate::app::subtitle_edit::SubtitleLocalKind::SmartSegment,
+                doc_id,
+                (1, 2),
+                original,
+                Ok(new_cues.into_iter().map(|c| (c, Vec::new())).collect()),
+                cx,
+            );
+            app.confirm_subtitle_local(cx);
+            let state = app.subtitle.as_ref().unwrap();
+            assert_eq!(state.doc.len(), 4);
+            assert_eq!(state.doc.get(0).unwrap().text, "一");
+            assert_eq!(state.doc.get(2).unwrap().text, "三合");
+            assert_eq!(state.doc.get(3).unwrap().text, "四");
+            assert_eq!(state.selection_count(), 2);
+            app.subtitle_undo(cx);
+            assert_eq!(
+                app.subtitle.as_ref().unwrap().doc.get(2).unwrap().text,
+                "三"
+            );
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_quality_export_selected_and_local_style_roundtrip(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let body = "\
+1
+00:00:00,100 --> 00:00:01,000
+短
+
+2
+00:00:00,500 --> 00:00:02,000
+这一句特别特别特别特别特别特别特别特别特别长
+
+3
+00:00:02,100 --> 00:00:03,000
+第三句
+";
+    let (app, handle) = open_editor_with(cx, "质量样式.srt", body);
+    let dir = pin_data_root();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            app.toggle_subtitle_quality(cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("se-quality-panel").is_some());
+        let issues = app.read(cx).subtitle_quality_issues();
+        assert!(issues.iter().any(|i| i.cue_ix == 1), "{issues:?}");
+        let first = issues[0].cue_ix;
+        app.update(cx, |app, cx| app.jump_to_subtitle_issue(first, window, cx));
+        assert_eq!(app.read(cx).subtitle_state().unwrap().selected, Some(first));
+
+        app.update(cx, |app, cx| {
+            app.select_subtitle_cue(1, cx);
+            app.toggle_local_style_scope(cx);
+            app.apply_style_preset("box", window, cx);
+        });
+        {
+            let app_ref = app.read(cx);
+            let state = app_ref.subtitle_state().unwrap();
+            assert!(state.doc.cue_style(1).is_some(), "局部覆盖落在所选条目");
+            assert!(state.doc.cue_style(0).is_none(), "未选条目不动");
+            assert!(state.doc.cue_style(1).unwrap().background.enabled);
+            assert!(
+                app_ref.effective_style().background.enabled,
+                "局部样式预览取所选覆盖"
+            );
+            assert!(!state.doc.style().background.enabled, "全局样式未被改动");
+        }
+        let ass = dir.join("局部样式.ass");
+        app.update(cx, |app, cx| {
+            app.select_subtitle_cue(1, cx);
+            app.subtitle_export_picked(
+                Some(ass.clone()),
+                oneasr_core::subtitle::finished::FinishedFormat::Ass,
+                false,
+                cx,
+            );
+        });
+        let selected_ass = dir.join("所选.ass");
+        let selected_srt = dir.join("所选.srt");
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(1);
+            state.range_select(2, false);
+            app.subtitle_export_picked(
+                Some(selected_ass.clone()),
+                oneasr_core::subtitle::finished::FinishedFormat::Ass,
+                true,
+                cx,
+            );
+            app.subtitle_export_picked(
+                Some(selected_srt.clone()),
+                oneasr_core::subtitle::finished::FinishedFormat::Srt,
+                true,
+                cx,
+            );
+            assert!(
+                app.notice
+                    .as_ref()
+                    .is_some_and(|n| n.kind == crate::app::NoticeKind::Warn),
+                "SRT 不保存样式时应如实提示"
+            );
+        });
+        app.update(cx, |app, cx| {
+            app.select_subtitle_cue(1, cx);
+            app.subtitle_clear_selected_style(cx);
+            assert!(app.subtitle_state().unwrap().doc.cue_style(1).is_none());
+            app.subtitle_undo(cx);
+            assert!(app.subtitle_state().unwrap().doc.cue_style(1).is_some());
+        });
+    })
+    .unwrap();
+    let ass_text = std::fs::read_to_string(dir.join("局部样式.ass")).expect("ass written");
+    assert!(ass_text.contains("OneAsrCueStyles:"), "{ass_text}");
+    let selected_text = std::fs::read_to_string(dir.join("所选.ass")).expect("selected ass");
+    assert!(!selected_text.contains("短"), "导出所选不含未选条目");
+    assert!(selected_text.contains("第三句"));
+    assert!(selected_text.contains("OneAsrCueStyles:"));
+    let selected_srt_text = std::fs::read_to_string(dir.join("所选.srt")).expect("selected srt");
+    assert!(selected_srt_text.contains("第三句"));
+    assert!(!selected_srt_text.contains("短"));
+}
+
+#[gpui_kit::test]
+fn subtitle_status_bar_shows_selection_info_and_split_at_cursor(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::Position;
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = open_editor_with(cx, "底栏拆分.srt", FOUR_CUES);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("se-status-info").is_some());
+        let snap = window.find("se-status-selection");
+        let label = snap.label().map(str::to_owned).unwrap_or_default();
+        assert!(label.contains('1'), "{label}");
+        app.update(cx, |app, _cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(0);
+            state.range_select(1, false);
+        });
+        window.render_frame(cx);
+        let snap = window.find("se-status-selection");
+        let label = snap.label().map(str::to_owned).unwrap_or_default();
+        assert!(label.contains('2'), "底栏计数跟随选区：{label}");
+        assert!(window.try_find("se-status-range").is_some());
+
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.doc.set_cue_styles(
+                &[0],
+                Some(oneasr_core::subtitle::styled::AssStyle {
+                    underline: true,
+                    ..Default::default()
+                }),
+            );
+            state.doc.set_text(0, "甲乙丙丁".to_owned());
+            cx.notify();
+        });
+        app.update(cx, |app, cx| app.begin_subtitle_edit(0, window, cx));
+        let (_, _, _, text_state) = app.read(cx).subtitle_edit.clone().unwrap();
+        text_state.update(cx, |state, cx| {
+            state.set_cursor_position(Position::new(0, 2), window, cx);
+        });
+        app.update(cx, |app, cx| {
+            assert!(app.subtitle_split_edit_at_cursor(window, cx));
+            let state = app.subtitle.as_ref().unwrap();
+            assert_eq!(state.doc.len(), 5);
+            assert_eq!(state.doc.get(0).unwrap().text, "甲乙");
+            assert_eq!(state.doc.get(1).unwrap().text, "丙丁");
+            assert!(state.doc.cue_style(0).is_some() && state.doc.cue_style(1).is_some());
+            app.subtitle_undo(cx);
+            let state = app.subtitle.as_ref().unwrap();
+            assert_eq!(state.doc.len(), 4);
+            assert_eq!(state.doc.get(0).unwrap().text, "甲乙丙丁");
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_selection_playback_loop_edges_and_context_prepare(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = open_editor_with(cx, "选区播放.srt", FOUR_CUES);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(0);
+            state.range_select(1, false);
+            // 选至末尾 / 选至开头：从锚点铺到首尾。
+            app.select_subtitle_to_edge(true, cx);
+            assert_eq!(
+                app.subtitle_state().unwrap().selected_indices(),
+                vec![0, 1, 2, 3]
+            );
+            app.select_subtitle_to_edge(false, cx);
+            assert_eq!(app.subtitle_state().unwrap().selected_indices(), vec![0]);
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(0);
+            state.range_select(1, false);
+            app.subtitle_style.timeline.loop_cue = false;
+            assert_eq!(app.active_loop_bounds(), None);
+            app.play_subtitle_selection(window, cx);
+            assert_eq!(app.style_state().position_ms, 100);
+            assert!(app.style_state().playing);
+            assert!(app.wrap_preview_tick(2000, 12_000, cx));
+            assert!(!app.style_state().playing, "未循环时到选区末尾停下");
+            assert_eq!(app.style_state().position_ms, 2000);
+            app.subtitle_style.timeline.loop_cue = true;
+            assert_eq!(app.active_loop_bounds(), Some((100, 2000)));
+            app.play_subtitle_selection(window, cx);
+            assert!(app.wrap_preview_tick(2000, 12_000, cx));
+            assert!(app.style_state().playing, "循环时回到选区开头继续");
+            assert_eq!(app.style_state().position_ms, 100);
+            app.reset_preview(None, cx);
+            // 右键准备选区：已在多选里保留多选，否则单选目标行。
+            app.prepare_subtitle_context_selection(1, cx);
+            assert_eq!(app.subtitle_state().unwrap().selection_count(), 2);
+            app.prepare_subtitle_context_selection(3, cx);
+            assert_eq!(app.subtitle_state().unwrap().selected_indices(), vec![3]);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_batch_split_refused_and_find_next_keeps_first_match_and_bounds(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    let body = "\
+1
+00:00:00,100 --> 00:00:01,000
+alpha beta
+
+2
+00:00:01,100 --> 00:00:02,000
+beta gamma alpha
+
+3
+00:00:02,100 --> 00:00:03,000
+alpha only
+";
+    let (app, handle) = open_editor_with(cx, "批量拆分与查找.srt", body);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(0);
+            state.toggle_select(2);
+            app.subtitle_split_cue(cx);
+            assert!(!app.subtitle_split_at_playhead(cx));
+            assert_eq!(
+                app.subtitle_state().unwrap().doc.len(),
+                3,
+                "多选时所有拆分入口都必须拒绝"
+            );
+            assert!(
+                app.notice
+                    .as_ref()
+                    .is_some_and(|n| n.kind == crate::app::NoticeKind::Warn)
+            );
+            app.open_subtitle_find(false, window, cx);
+        });
+        window.render_frame(cx);
+        let query = app.read(cx).subtitle_find.as_ref().unwrap().query.clone();
+        query.update(cx, |state, cx| state.set_value("alpha", window, cx));
+        window.render_frame(cx);
+        let first = app
+            .read(cx)
+            .subtitle_find_current_match(cx)
+            .expect("first match located on query change");
+        assert_eq!(first.cue_ix, 0);
+        let selection_before = app.read(cx).subtitle_state().unwrap().selected_indices();
+        app.update(cx, |app, cx| {
+            app.navigate_subtitle_find(false, window, cx);
+        });
+        let second = app
+            .read(cx)
+            .subtitle_find_current_match(cx)
+            .expect("next match");
+        assert_eq!(second.cue_ix, 1, "下一处不能跳过首个匹配后的顺序");
+        assert_eq!(
+            app.read(cx).subtitle_state().unwrap().selected_indices(),
+            selection_before,
+            "查找跳转不能改选区范围"
+        );
+        // 仅选区且选区里没有匹配，以及选区集合里混入越界下标：都不许越界/恐慌。
+        query.update(cx, |state, cx| state.set_value("beta", window, cx));
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(2);
+            state.selection.insert(99);
+            if let Some(find) = app.subtitle_find.as_mut() {
+                find.selection_only = true;
+                find.current = 0;
+            }
+            app.locate_subtitle_find_first(window, cx);
+            assert!(app.subtitle_find_current_match(cx).is_none());
+            app.navigate_subtitle_find(false, window, cx);
+            app.navigate_subtitle_find(true, window, cx);
+            assert!(app.subtitle_find_current_match(cx).is_none());
+            assert_eq!(app.subtitle_state().unwrap().selection_count(), 1);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_local_relink_and_uncommitted_edit_are_not_overwritten(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = open_editor_with(cx, "局部保护.srt", FOUR_CUES);
+    let media = pin_data_root().join("局部保护.mp4");
+    let make_preview = |app: &mut crate::app::OneAsrApp, media_path: Option<std::path::PathBuf>| {
+        let state = app.subtitle.as_ref().unwrap();
+        let original = state.doc.cues()[1..=2].to_vec();
+        let new_cues = vec![
+            oneasr_core::Cue {
+                index: 1,
+                start_ms: 1100,
+                end_ms: 2000,
+                text: "预览二".into(),
+            },
+            oneasr_core::Cue {
+                index: 2,
+                start_ms: 2100,
+                end_ms: 3000,
+                text: "三".into(),
+            },
+        ];
+        app.subtitle_local_preview = Some(crate::app::subtitle_edit::SubtitleLocalPreview {
+            kind: crate::app::subtitle_edit::SubtitleLocalKind::SmartSegment,
+            doc_id: state.doc_id,
+            range: (1, 2),
+            original,
+            new_cues,
+            karaoke: Vec::new(),
+            media_path,
+        });
+    };
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: media.clone(),
+                duration_sec: Some(4.),
+                dimensions: Some((16, 9)),
+                fps: Some(24.),
+            });
+            make_preview(app, Some(media.clone()));
+            app.unlink_video(cx);
+            assert!(
+                app.subtitle_local_preview.is_none(),
+                "媒体变化必须丢弃局部预览"
+            );
+            assert!(
+                app.notice
+                    .as_ref()
+                    .is_some_and(|n| n.kind == crate::app::NoticeKind::Warn)
+            );
+        });
+
+        // 非法未提交输入：确认局部结果必须中止，不能覆盖输入。
+        app.update(cx, |app, _cx| make_preview(app, None));
+        app.update(cx, |app, cx| {
+            app.begin_subtitle_edit(1, window, cx);
+        });
+        let edit = app.read(cx).subtitle_edit.clone().expect("editing");
+        edit.1
+            .update(cx, |input, cx| input.set_value("坏时间", window, cx));
+        edit.3
+            .update(cx, |input, cx| input.set_value("用户正在改", window, cx));
+        app.update(cx, |app, cx| {
+            app.confirm_subtitle_local(cx);
+            assert!(
+                app.subtitle_local_preview.is_some(),
+                "非法输入时不能应用预览"
+            );
+            assert!(app.subtitle_edit.is_some(), "未提交输入必须保留");
+            assert_eq!(app.subtitle_state().unwrap().doc.get(1).unwrap().text, "二");
+        });
+        let edit = app.read(cx).subtitle_edit.clone().expect("editing");
+        assert_eq!(edit.3.read(cx).value(), "用户正在改");
+        app.update(cx, |app, cx| {
+            app.cancel_subtitle_edit(cx);
+            make_preview(app, None);
+            app.begin_subtitle_edit(1, window, cx);
+        });
+        let edit = app.read(cx).subtitle_edit.clone().expect("editing");
+        edit.3
+            .update(cx, |input, cx| input.set_value("用户新输入", window, cx));
+        app.update(cx, |app, cx| {
+            app.confirm_subtitle_local(cx);
+            let state = app.subtitle.as_ref().unwrap();
+            assert!(app.subtitle_local_preview.is_none());
+            assert_eq!(state.doc.get(1).unwrap().text, "用户新输入");
+            assert!(
+                app.notice
+                    .as_ref()
+                    .is_some_and(|n| n.kind == crate::app::NoticeKind::Warn),
+                "提交用户编辑后旧预览必须判为过期"
+            );
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_karaoke_survives_shift_undo_and_noncontiguous_play_is_independent(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = open_editor_with(cx, "逐字平移.srt", FOUR_CUES);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            {
+                let state = app.subtitle.as_mut().unwrap();
+                let cue = state.doc.get(0).unwrap().clone();
+                let mut map = (*state.karaoke).clone();
+                map.insert(
+                    (cue.start_ms, cue.end_ms, cue.text.clone()),
+                    std::sync::Arc::from(vec![oneasr_core::subtitle::finished::KaraokeSegment {
+                        duration_ms: 900,
+                        text: "一".into(),
+                    }]),
+                );
+                state.karaoke = std::sync::Arc::new(map);
+                state.select_single(0);
+            }
+            app.subtitle_shift_selected_times(100, cx);
+            {
+                let state = app.subtitle.as_ref().unwrap();
+                let cue = state.doc.get(0).unwrap().clone();
+                assert_eq!((cue.start_ms, cue.end_ms), (200, 1100));
+                assert_eq!(
+                    state.highlight_range(&cue, 250),
+                    Some(0..3),
+                    "平移后逐字计时必须跟随新时间键"
+                );
+            }
+            app.subtitle_undo(cx);
+            {
+                let state = app.subtitle.as_ref().unwrap();
+                let cue = state.doc.get(0).unwrap().clone();
+                assert_eq!((cue.start_ms, cue.end_ms), (100, 1000));
+                assert_eq!(
+                    state.highlight_range(&cue, 150),
+                    Some(0..3),
+                    "撤销回原时间后旧键的逐字计时仍命中"
+                );
+            }
+            // 非连续选区：范围播放/循环禁用，普通播放不受影响。
+            {
+                let state = app.subtitle.as_mut().unwrap();
+                state.select_single(0);
+                state.toggle_select(2);
+                app.subtitle_style.timeline.loop_cue = true;
+                assert_eq!(app.active_loop_bounds(), None);
+                assert!(!app.play_subtitle_selection(window, cx));
+                assert!(!app.style_state().playing);
+            }
+            app.toggle_play(cx);
+            assert!(app.style_state().playing, "普通播放不依赖选区连续性");
+            app.stop_preview();
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_multiselect_toolbar_fits_narrow_with_inspector(cx: &mut TestAppContext) {
+    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(&dir, "英文窄窗.srt", FOUR_CUES);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1024.0, 700.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("se-style-toggle", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).style_state().inspector_open);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(0);
+            state.toggle_select(1);
+            cx.notify();
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let toolbar = window.find("subtitle-toolbar").bounds();
+        let slop = px(1.0);
+        for id in [
+            "se-merge-selected",
+            "se-delete-selected",
+            "se-copy-selected",
+            "se-offset-selected",
+            "se-tools-menu",
+            "se-style-toggle",
+            "se-close-subtitle",
+        ] {
+            let bounds = window.find(id).bounds();
+            assert!(
+                bounds.left() >= toolbar.left() - slop && bounds.right() <= toolbar.right() + slop,
+                "{id} 在 1024 多选 + 检查器下溢出工具栏：{bounds:?} vs {toolbar:?}"
+            );
+        }
+        let title = window.find("subtitle-doc-title").bounds();
+        assert!(
+            f32::from(title.size.width) >= 96.0,
+            "文件名必须保留可读宽度：{title:?}"
+        );
+        // 旧底栏的重复操作不再渲染，操作只在主工具栏。
+        assert!(window.try_find("se-selection-delete").is_none());
+        assert!(window.try_find("se-selection-merge").is_none());
+        assert!(window.try_find("se-delete-cue").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_cue_right_click_opens_menu_at_pointer_and_keeps_selection(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{point, px};
+    let (app, handle) = open_editor_with(cx, "右键菜单.srt", FOUR_CUES);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(0);
+            state.toggle_select(2);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        right_click_at(window, "cue-2", point(px(24.0), px(12.0)), cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("popup-menu").is_some(),
+            "右键应打开上下文菜单"
+        );
+        let menu = window.find("popup-menu").bounds();
+        let cue = window.find("cue-2").bounds();
+        let click = cue.origin + point(px(24.0), px(12.0));
+        assert!(
+            (menu.origin.x - click.x).abs() <= px(4.0),
+            "右键菜单横向应贴住指针：menu={menu:?} click={click:?} cue={cue:?}"
+        );
+        assert!(
+            click.y >= menu.top() && click.y <= menu.bottom(),
+            "菜单为避开窗口下缘可上翻，但指针仍应落在菜单范围内：menu={menu:?} click={click:?}"
+        );
+        assert!(
+            menu.bottom() <= px(760.0) + px(1.0),
+            "右键菜单不能溢出窗口：{menu:?}"
+        );
+        assert_eq!(
+            app.read(cx).subtitle_state().unwrap().selected_indices(),
+            vec![0, 2],
+            "右键已选中的多选行应保留多选"
+        );
+        assert_eq!(app.read(cx).style_state().position_ms, 0, "右键不 seek");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_offset_panel_steps_input_applies_once_and_resets(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = open_editor_with(cx, "偏移面板.srt", FOUR_CUES);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            app.subtitle.as_mut().unwrap().select_single(0);
+            app.pick_offset_panel(true, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("se-offset-card").is_some());
+        // 微调按钮只改输入框，不碰文档。
+        window.click("se-offset-minus", cx);
+        window.render_frame(cx);
+        window.click("se-offset-minus", cx);
+        window.render_frame(cx);
+        let input = app
+            .read(cx)
+            .subtitle_offset_input
+            .clone()
+            .expect("offset input");
+        assert_eq!(input.read(cx).value(), "-200");
+        assert_eq!(
+            app.read(cx)
+                .subtitle_state()
+                .unwrap()
+                .doc
+                .get(0)
+                .unwrap()
+                .start_ms,
+            100
+        );
+        // 取消不应用；下次打开输入重置为空。
+        window.click("se-offset-cancel", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("se-offset-card").is_none());
+        assert_eq!(
+            app.read(cx)
+                .subtitle_state()
+                .unwrap()
+                .doc
+                .get(0)
+                .unwrap()
+                .start_ms,
+            100
+        );
+        app.update(cx, |app, cx| app.pick_offset_panel(true, window, cx));
+        window.render_frame(cx);
+        assert_eq!(input.read(cx).value(), "", "重新打开偏移面板必须清空旧输入");
+        // Esc 同样不改数据。
+        window.click("se-offset-plus", cx);
+        window.render_frame(cx);
+        assert_eq!(input.read(cx).value(), "100");
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("se-offset-card").is_none());
+        assert_eq!(
+            app.read(cx)
+                .subtitle_state()
+                .unwrap()
+                .doc
+                .get(0)
+                .unwrap()
+                .start_ms,
+            100
+        );
+        // 应用一次偏移 = 一次撤销。
+        app.update(cx, |app, cx| app.pick_offset_panel(true, window, cx));
+        window.render_frame(cx);
+        window.click("se-offset-plus", cx);
+        window.render_frame(cx);
+        window.click("se-offset-apply", cx);
+        window.render_frame(cx);
+        {
+            let state = app.read(cx).subtitle_state().unwrap();
+            let cue = state.doc.get(0).unwrap();
+            assert_eq!((cue.start_ms, cue.end_ms), (200, 1100));
+        }
+        app.update(cx, |app, cx| app.subtitle_undo(cx));
+        assert_eq!(
+            app.read(cx)
+                .subtitle_state()
+                .unwrap()
+                .doc
+                .get(0)
+                .unwrap()
+                .start_ms,
+            100
+        );
+        // 回车也只在确认时应用，且一次撤销回原样。
+        // subscribe_in 需要外层事件循环才能送达，故开卡与发键分属不同 update_window。
+        app.update(cx, |app, cx| {
+            app.subtitle.as_mut().unwrap().select_single(3);
+            app.pick_offset_panel(true, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        let input = app
+            .read(cx)
+            .subtitle_offset_input
+            .clone()
+            .expect("offset input");
+        input.update(cx, |state, cx| state.set_value("200", window, cx));
+        assert!(
+            gpui_kit::Focusable::focus_handle(input.read(cx), cx).is_focused(window),
+            "偏移输入框应保有焦点以接收回车"
+        );
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!app.read(cx).subtitle_offset_open, "回车必须关闭偏移卡");
+        assert_eq!(
+            app.read(cx)
+                .subtitle_state()
+                .unwrap()
+                .doc
+                .get(3)
+                .unwrap()
+                .start_ms,
+            3300
+        );
+        assert!(window.try_find("se-offset-card").is_none());
+        app.update(cx, |app, cx| app.subtitle_undo(cx));
+        assert_eq!(
+            app.read(cx)
+                .subtitle_state()
+                .unwrap()
+                .doc
+                .get(3)
+                .unwrap()
+                .start_ms,
+            3100
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_offset_panel_fits_narrow_english_and_hides_duplicate_range(cx: &mut TestAppContext) {
+    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(&dir, "偏移窄窗.srt", FOUR_CUES);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.sidebar_collapsed = Some(true);
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1280.0, 680.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(0);
+            state.range_select(1, false);
+            app.subtitle_style.inspector_open = true;
+            app.pick_offset_panel(true, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("se-selection-count").is_some());
+        let card = window.find("se-offset-card").bounds();
+        let slop = px(1.0);
+        assert!(
+            card.left() >= px(0.0) && card.right() <= px(1280.0) + slop,
+            "偏移卡溢出窗口：{card:?}"
+        );
+        for id in [
+            "se-offset-minus",
+            "se-offset-plus",
+            "se-offset-cancel",
+            "se-offset-apply",
+        ] {
+            let b = window.find(id).bounds();
+            assert!(
+                b.left() >= card.left() - slop && b.right() <= card.right() + slop,
+                "{id} 溢出偏移卡：{b:?} vs {card:?}"
+            );
+        }
+        let minus = window.find("se-offset-minus").bounds();
+        let plus = window.find("se-offset-plus").bounds();
+        assert!(minus.right() <= plus.left() + slop, "微调按钮不能重叠");
+        let cancel = window.find("se-offset-cancel").bounds();
+        let apply = window.find("se-offset-apply").bounds();
+        assert!(cancel.right() <= apply.left() + slop, "取消/应用不能重叠");
+        assert!(cancel.top() > minus.bottom(), "取消/应用应单独在下方一行");
+        assert!(
+            window.try_find("se-selection-range").is_none(),
+            "窄列表应优先隐藏与底栏重复的时间范围"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_selection_bar_shortcuts_open_find_replace_and_quality(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = open_editor_with(cx, "选区快捷.srt", FOUR_CUES);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(0);
+            state.range_select(1, false);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("se-selection-find").is_some());
+        assert!(window.try_find("se-selection-play").is_some());
+        assert!(window.try_find("se-selection-quality").is_some());
+        assert!(window.try_find("se-selection-range").is_some());
+        // 查找按钮直接打开查找卡，卡内可一键展开替换。
+        window.click("se-selection-find", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("se-find-card").is_some());
+        assert!(!app.read(cx).subtitle_find.as_ref().unwrap().replace);
+        window.click("se-find-replace-toggle", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).subtitle_find.as_ref().unwrap().replace);
+        assert!(window.try_find("se-find-replace-one").is_some());
+        assert!(window.try_find("se-find-replace-all").is_some());
+        assert!(app.read(cx).subtitle_find_input_focused(window, cx));
+        app.update(cx, |app, cx| app.close_subtitle_find(window, cx));
+        // 质量按钮直达质量面板。
+        window.click("se-selection-quality", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("se-quality-panel").is_some());
+        window.click("se-selection-quality", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("se-quality-panel").is_none());
+        // 播放所选按钮直达范围播放。
+        window.click("se-selection-play", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).style_state().playing);
+        assert_eq!(app.read(cx).style_state().position_ms, 100);
+        app.update(cx, |app, _| app.stop_preview());
+        // 键盘可聚焦到选区栏快捷按钮，并用 Enter 触发。
+        let mut reached = false;
+        for _ in 0..120 {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            if window
+                .try_find("se-selection-find")
+                .and_then(|el| el.focused())
+                == Some(true)
+            {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "选区栏查找按钮必须可通过键盘聚焦");
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).subtitle_find.as_ref().is_some_and(|f| f.open));
+    })
+    .unwrap();
+}
+
+/// 真实按键连续校对（Alt+Down / Alt+Up）：提交当前行、进入相邻行正文编辑，
+/// 播放头定位目标行；有关联媒体时重播目标条并停在条尾，时间错误与首尾不离开。
+#[gpui_kit::test]
+fn subtitle_alt_arrow_continues_editing_with_review_and_boundaries(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let body = "\
+1
+00:00:00,100 --> 00:00:01,000
+一
+
+2
+00:00:01,100 --> 00:00:02,000
+二
+
+3
+00:00:02,100 --> 00:00:03,000
+三
+";
+    let (app, handle) = open_editor_with(cx, "连续校对.srt", body);
+    let media = pin_data_root().join("连续校对.mp4");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, _cx| {
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: media.clone(),
+                duration_sec: Some(12.0),
+                dimensions: Some((16, 9)),
+                fps: Some(24.0),
+            });
+        });
+        app.update(cx, |app, cx| app.begin_subtitle_edit(1, window, cx));
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).subtitle_editing_ix(), Some(1));
+    })
+    .unwrap();
+    let edit = cx.update(|cx| app.read(cx).subtitle_edit.clone().expect("editing"));
+    cx.update_window(handle, |_, window, cx| {
+        edit.3
+            .update(cx, |input, cx| input.set_value("二改", window, cx));
+        window.press("alt-down", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let state = app.read(cx).subtitle_state().unwrap();
+        assert_eq!(
+            state.doc.get(1).unwrap().text,
+            "二改",
+            "当前行应在跳转前提交"
+        );
+        assert_eq!(app.read(cx).subtitle_editing_ix(), Some(2));
+        assert_eq!(
+            app.read(cx).style_state().position_ms,
+            2100,
+            "播放头定位目标条开头"
+        );
+        assert!(
+            app.read(cx).style_state().playing,
+            "有关联媒体时应重播目标条"
+        );
+        assert_eq!(
+            app.read(cx).style_state().selection_playback,
+            Some((2100, 3000)),
+            "目标条边界必须保留在 selection_playback"
+        );
+        // 到达目标条结尾（未循环）自动停下并停在条尾。
+        app.update(cx, |app, cx| {
+            assert!(app.wrap_preview_tick(3000, 12_000, cx));
+        });
+        window.render_frame(cx);
+        assert!(!app.read(cx).style_state().playing);
+        assert_eq!(app.read(cx).style_state().position_ms, 3000);
+        assert_eq!(
+            app.read(cx).subtitle_editing_ix(),
+            Some(2),
+            "继续停在目标条编辑"
+        );
+    })
+    .unwrap();
+
+    // Alt+Up 回到上一条正文编辑（不再重播提交前的行）。
+    cx.update_window(handle, |_, window, cx| {
+        window.press("alt-up", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).subtitle_editing_ix(), Some(1));
+        assert_eq!(app.read(cx).style_state().position_ms, 1100);
+        assert_eq!(
+            app.read(cx).style_state().selection_playback,
+            Some((1100, 2000))
+        );
+    })
+    .unwrap();
+
+    // 非法时间：Alt+Down 不离开、不覆盖输入、不改文档。
+    let edit = cx.update(|cx| app.read(cx).subtitle_edit.clone().expect("editing"));
+    cx.update_window(handle, |_, window, cx| {
+        edit.1
+            .update(cx, |input, cx| input.set_value("坏时间", window, cx));
+        edit.3
+            .update(cx, |input, cx| input.set_value("草稿未提交", window, cx));
+        window.press("alt-down", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).subtitle_editing_ix(), Some(1));
+        assert_eq!(edit.1.read(cx).value(), "坏时间", "非法时间输入保留");
+        assert_eq!(edit.3.read(cx).value(), "草稿未提交", "草稿不被覆盖");
+        assert_eq!(
+            app.read(cx)
+                .subtitle_state()
+                .unwrap()
+                .doc
+                .get(1)
+                .unwrap()
+                .text,
+            "二改",
+            "非法时间不得写入文档"
+        );
+    })
+    .unwrap();
+
+    // 首尾不回绕，且保留当前输入框和草稿（连当前行也不提交）。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.cancel_subtitle_edit(cx));
+        app.update(cx, |app, cx| app.begin_subtitle_edit(0, window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let edit = cx.update(|cx| app.read(cx).subtitle_edit.clone().expect("editing"));
+    cx.update_window(handle, |_, window, cx| {
+        edit.3
+            .update(cx, |input, cx| input.set_value("首条草稿", window, cx));
+        window.press("alt-up", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).subtitle_editing_ix(), Some(0), "首条不回绕");
+        assert_eq!(edit.3.read(cx).value(), "首条草稿", "首条草稿保留");
+        assert_eq!(
+            app.read(cx)
+                .subtitle_state()
+                .unwrap()
+                .doc
+                .get(0)
+                .unwrap()
+                .text,
+            "一",
+            "无上一条时不提交当前行"
+        );
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.cancel_subtitle_edit(cx));
+        app.update(cx, |app, cx| app.begin_subtitle_edit(2, window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let edit = cx.update(|cx| app.read(cx).subtitle_edit.clone().expect("editing"));
+    cx.update_window(handle, |_, window, cx| {
+        edit.3
+            .update(cx, |input, cx| input.set_value("末条草稿", window, cx));
+        window.press("alt-down", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).subtitle_editing_ix(), Some(2), "末条不回绕");
+        assert_eq!(edit.3.read(cx).value(), "末条草稿", "末条草稿保留");
+        assert_eq!(
+            app.read(cx)
+                .subtitle_state()
+                .unwrap()
+                .doc
+                .get(2)
+                .unwrap()
+                .text,
+            "三",
+            "无下一条时不提交当前行"
+        );
+    })
+    .unwrap();
+}
+
+/// 无媒体也能连续校对；Shift+Tab 必须在三个输入框之间反向循环。
+#[gpui_kit::test]
+fn subtitle_alt_arrow_without_media_and_shift_tab_cycles_back(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let body = "\
+1
+00:00:00,100 --> 00:00:01,000
+一
+
+2
+00:00:01,100 --> 00:00:02,000
+二
+";
+    let (app, handle) = open_editor_with(cx, "连续校对无媒体.srt", body);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.begin_subtitle_edit(0, window, cx));
+        window.render_frame(cx);
+        let edit = app.read(cx).subtitle_edit.clone().expect("editing");
+        let fields = [
+            edit.1.read(cx).focus_handle(cx),
+            edit.2.read(cx).focus_handle(cx),
+            edit.3.read(cx).focus_handle(cx),
+        ];
+        assert!(fields[2].is_focused(window), "进入编辑默认聚焦正文");
+        window.press("shift-tab", cx);
+        window.render_frame(cx);
+        assert!(fields[1].is_focused(window), "Shift+Tab 应回到结束时间");
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert!(fields[2].is_focused(window), "Tab 应回到正文");
+        window.press("alt-down", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).subtitle_editing_ix(), Some(1));
+        assert_eq!(app.read(cx).style_state().position_ms, 1100);
+        assert!(!app.read(cx).style_state().playing, "无媒体不应播放");
+        assert_eq!(app.read(cx).style_state().selection_playback, None);
+        let edit = app.read(cx).subtitle_edit.clone().expect("editing");
+        assert!(
+            edit.3.read(cx).focus_handle(cx).is_focused(window),
+            "跳转后应聚焦目标行正文"
+        );
+        window.press("alt-up", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).subtitle_editing_ix(), Some(0));
+        assert_eq!(app.read(cx).style_state().position_ms, 100);
     })
     .unwrap();
 }

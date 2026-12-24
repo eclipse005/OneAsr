@@ -117,6 +117,38 @@ pub fn hotword_group_placeholder(lang: UiLang, is_default: bool) -> &'static str
     }
 }
 
+pub const LOCAL_TIMELINE_MISSING: Str =
+    Str::new("时间轴结果没有生成", "The timeline result was not produced");
+pub const LOCAL_REALIGN_MISMATCH: Str = Str::new(
+    "重新对齐后的分条与所选不一致，已丢弃",
+    "Realigned cues do not match the selection; discarded",
+);
+pub const LOCAL_REALIGN_TEXT_CHANGED: Str = Str::new(
+    "重新对齐改动了正文，已丢弃",
+    "Realignment changed the cue text; discarded",
+);
+pub const LOCAL_REALIGN_BAD_TIME: Str = Str::new(
+    "重新对齐后的时间无效，已丢弃",
+    "Realignment produced invalid timing; discarded",
+);
+pub const LOCAL_EMPTY_RANGE: Str = Str::new("选区时间段为空", "The selected time range is empty");
+pub const LOCAL_NO_WORDS: Str = Str::new(
+    "选区内没有时间轴词流",
+    "No timeline words in the selected range",
+);
+pub const LOCAL_NO_CUES: Str = Str::new(
+    "选区内没有生成字幕条目",
+    "No subtitle cues generated in the selected range",
+);
+pub const LOCAL_NO_SELECTION: Str = Str::new("没有选中字幕条目", "No subtitle cues selected");
+pub const LOCAL_NO_TEXT: Str = Str::new("选区没有可用的正文", "The selected cues have no text");
+pub const LOCAL_NO_MEDIA: Str = Str::new("找不到媒体文件", "Media file not found");
+pub const LOCAL_NO_AUDIO: Str = Str::new(
+    "选区时间段内没有音频",
+    "No audio in the selected time range",
+);
+pub const LOCAL_CONVERT_FAILED: Str = Str::new("媒体转换失败", "Could not convert the media");
+pub const LOCAL_SLICE_FAILED: Str = Str::new("音频切片失败", "Could not slice the audio");
 pub const ERR_IO: Str = Str::new("I/O 错误", "I/O error");
 pub const ERR_MEDIA: Str = Str::new("音频处理错误", "Audio processing error");
 pub const ERR_CANCELLED: Str = Str::new("已取消", "Cancelled");

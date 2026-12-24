@@ -55,6 +55,12 @@ pub(super) enum Patch {
         before: Vec<Option<AssStyle>>,
         after: Vec<Option<AssStyle>>,
     },
+    /// 选中若干条的局部样式覆盖：只记这些下标改前/改后的覆盖值。
+    CueStyles {
+        indices: Vec<usize>,
+        before: Vec<Option<AssStyle>>,
+        after: Vec<Option<AssStyle>>,
+    },
     /// 样式整体替换：参数是固定大小标量，整份记账即局部。
     Style { before: AssStyle, after: AssStyle },
 }
@@ -95,6 +101,13 @@ impl Patch {
             }
             Self::CueStyle { ix, after, .. } => styles[*ix] = after.clone(),
             Self::AllCueStyles { after, .. } => styles.clone_from(after),
+            Self::CueStyles { indices, after, .. } => {
+                for (ix, value) in indices.iter().zip(after.iter()) {
+                    if let Some(slot) = styles.get_mut(*ix) {
+                        *slot = value.clone();
+                    }
+                }
+            }
             Self::Style { after, .. } => *style = after.clone(),
         }
     }
@@ -119,6 +132,15 @@ impl Patch {
             }
             Self::CueStyle { ix, before, .. } => styles[*ix] = before.clone(),
             Self::AllCueStyles { before, .. } => styles.clone_from(before),
+            Self::CueStyles {
+                indices, before, ..
+            } => {
+                for (ix, value) in indices.iter().zip(before.iter()) {
+                    if let Some(slot) = styles.get_mut(*ix) {
+                        *slot = value.clone();
+                    }
+                }
+            }
             Self::Style { before, .. } => *style = before.clone(),
         }
     }

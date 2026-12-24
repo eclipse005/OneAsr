@@ -144,6 +144,12 @@ pub(crate) struct SubtitleStyleState {
     pub(crate) audio: super::subtitle_audio::SubtitleAudio,
     /// 可独立播放头平移/缩放的视口：手动平移后播放不再抢回镜头。
     pub(crate) timeline: super::subtitle_timeline::TimelineViewport,
+    /// 局部样式编辑模式：开时样式控件改的是选中条目的局部覆盖，不动全局样式。
+    pub(crate) local_style_scope: bool,
+    /// 选区播放（由「播放所选」启动）的边界；普通播放为 None，两者互不影响。
+    pub(crate) selection_playback: Option<(u64, u64)>,
+    /// 整组拖动时被拖的条目下标（连续选区）；空表示单条拖动。
+    pub(crate) drag_group: Vec<usize>,
     pub(crate) scrub: Option<(u64, bool)>,
     stream: Option<VideoFrameStream>,
     pub(crate) fullscreen_preview: bool,
@@ -204,6 +210,9 @@ impl Default for SubtitleStyleState {
             caps: CapsState::Unknown,
             audio: Default::default(),
             timeline: Default::default(),
+            local_style_scope: false,
+            selection_playback: None,
+            drag_group: Vec::new(),
             scrub: None,
             stream: None,
             fullscreen_preview: false,
@@ -598,6 +607,12 @@ impl OneAsrApp {
     /// 当前生效样式：有文档以文档为准（镜像可能还没被
     /// `sync_style_from_doc` 追上，预览/导出不能因此用旧样式）；无文档用镜像。
     pub(crate) fn effective_style(&self) -> AssStyle {
+        if self.subtitle_style.local_style_scope
+            && let Some(state) = self.subtitle.as_ref()
+            && let Some(&ix) = state.selected_indices().first()
+        {
+            return state.doc.effective_style_for(ix).clone();
+        }
         self.subtitle
             .as_ref()
             .map(|state| state.doc.style().clone())
@@ -626,10 +641,15 @@ impl OneAsrApp {
     pub(crate) fn styled_ass_with_karaoke(&self, cues: &[oneasr_core::Cue]) -> String {
         let karaoke = self.subtitle.as_ref().map(|state| state.karaoke.clone());
         let style = self.effective_style();
+        let cue_styles: Vec<Option<oneasr_core::subtitle::styled::AssStyle>> = self
+            .subtitle
+            .as_ref()
+            .map(|state| state.doc.cue_styles().to_vec())
+            .unwrap_or_default();
         oneasr_core::subtitle::styled::render_styled_ass_with_overrides(
             cues,
             &style,
-            &[],
+            &cue_styles,
             &move |cue: &oneasr_core::Cue| {
                 karaoke.as_ref().and_then(|map| {
                     map.get(&(cue.start_ms, cue.end_ms, cue.text.clone()))
@@ -903,6 +923,20 @@ impl OneAsrApp {
     /// 且控件回声事件进来时下一份值与文档相同、`set_style` 返回 false 不入栈。
     fn apply_style_change(&mut self, next: AssStyle) -> bool {
         let next = next.clamped();
+        if self.subtitle_style.local_style_scope
+            && let Some(state) = self.subtitle.as_mut()
+        {
+            let idxs = state.selected_indices();
+            if !idxs.is_empty() {
+                let before = state.doc.effective_style_for(idxs[0]).clone();
+                if before == next {
+                    return false;
+                }
+                state.doc.set_cue_styles(&idxs, Some(next.clone()));
+                self.subtitle_style.style = next;
+                return true;
+            }
+        }
         let changed = match self.subtitle.as_mut() {
             Some(state) => state.doc.style() != &next && state.doc.set_style(next.clone()),
             None => self.subtitle_style.style != next,
@@ -1211,6 +1245,7 @@ impl OneAsrApp {
         state.media_gen = state.media_gen.wrapping_add(1);
         state.stream = None;
         state.playing = false;
+        state.selection_playback = None;
         state.play_gen = state.play_gen.wrapping_add(1);
         state.frame_gen = state.frame_gen.wrapping_add(1);
         state.frame_loading = false;
@@ -1231,6 +1266,8 @@ impl OneAsrApp {
             cx.notify();
             return;
         };
+        self.invalidate_subtitle_local_result(true, cx);
+        self.subtitle_style.selection_playback = None;
         self.subtitle_style.stream = None;
         self.subtitle_style.audio.load(path.clone());
         self.subtitle_style.scrub = None;
@@ -1433,8 +1470,10 @@ impl OneAsrApp {
         state.audio.pause();
         state.scrub = None;
         state.timeline.pan_drag = None;
+        state.selection_playback = None;
         // 切页/停播不能遗留拖拽预览态。
         state.timeline.cue_drag = None;
+        state.drag_group.clear();
     }
 
     pub(crate) fn finish_scrub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1451,6 +1490,15 @@ impl OneAsrApp {
             return None;
         }
         let doc = self.subtitle.as_ref()?;
+        if doc.selection_count() >= 2 && doc.contiguous_selection().is_none() {
+            return None;
+        }
+        if let Some((start_ix, end_ix)) = doc.contiguous_selection()
+            && let (Some(first), Some(last)) = (doc.doc.get(start_ix), doc.doc.get(end_ix))
+        {
+            let bounds = (first.start_ms, last.end_ms);
+            return (bounds.1 > bounds.0).then_some(bounds);
+        }
         super::subtitle_timeline::loop_cue_bounds(
             doc.doc.cues(),
             doc.selected,
@@ -1458,12 +1506,70 @@ impl OneAsrApp {
         )
     }
 
+    /// 播放连续选区：定位到选区起点并开始播放；只允许连续选区，非连续直接拒绝。
+    pub(crate) fn play_subtitle_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.try_commit_subtitle_edit(cx) {
+            cx.notify();
+            return false;
+        }
+        let Some(state) = self.subtitle.as_ref() else {
+            return false;
+        };
+        if state.selection_count() == 0
+            || (state.selection_count() >= 2 && state.contiguous_selection().is_none())
+        {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_RANGE_NEEDS_CONTIGUOUS)));
+            cx.notify();
+            return false;
+        }
+        let Some(bounds) = state.selection_time_bounds() else {
+            return false;
+        };
+        self.seek_to_ms(bounds.0 as i64, window, cx);
+        if !self.subtitle_style.playing {
+            self.toggle_play(cx);
+        }
+        if !self.subtitle_style.playing {
+            return false;
+        }
+        self.subtitle_style.selection_playback = Some(bounds);
+        cx.notify();
+        true
+    }
+
+    /// 切换局部样式编辑范围：开时控件改选中条目覆盖，关时回到全局样式。
+    pub(crate) fn toggle_local_style_scope(&mut self, cx: &mut Context<Self>) {
+        self.subtitle_style.local_style_scope = !self.subtitle_style.local_style_scope;
+        let target = self.effective_style();
+        if target != self.subtitle_style.style {
+            self.subtitle_style.style = target;
+            self.subtitle_style.style_controls_stale = true;
+        }
+        cx.notify();
+    }
+
     fn loop_entry(&self) -> Option<u64> {
         let (start, end) = self.active_loop_bounds()?;
         (!(start..end).contains(&self.subtitle_style.position_ms)).then_some(start)
     }
 
+    /// 非连续多选禁用范围播放/循环。
+    pub(crate) fn range_playback_blocked(&self) -> bool {
+        self.subtitle.as_ref().is_some_and(|state| {
+            state.selection_count() >= 2 && state.contiguous_selection().is_none()
+        })
+    }
+
     pub(crate) fn toggle_loop_cue(&mut self, cx: &mut Context<Self>) {
+        if !self.subtitle_style.timeline.loop_cue && self.range_playback_blocked() {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_RANGE_NEEDS_CONTIGUOUS)));
+            cx.notify();
+            return;
+        }
         self.subtitle_style.timeline.loop_cue = !self.subtitle_style.timeline.loop_cue;
         if self.subtitle_style.playing
             && let Some(start) = self.loop_entry()
@@ -1474,6 +1580,21 @@ impl OneAsrApp {
     }
 
     pub(super) fn wrap_preview_tick(&mut self, now: u64, end: u64, cx: &mut Context<Self>) -> bool {
+        // 选区播放：只由「播放所选」设置边界，到末尾按循环开关回卷或停下；
+        // 普通播放不读取选区边界，两者互不影响。
+        if self.subtitle_style.scrub.is_none()
+            && let Some(bounds) = self.subtitle_style.selection_playback
+            && now >= bounds.1
+        {
+            if self.subtitle_style.timeline.loop_cue {
+                self.restart_loop(bounds.0, end, cx);
+            } else {
+                self.stop_preview();
+                self.subtitle_style.position_ms = bounds.1.min(end);
+                self.schedule_frame_now(cx);
+            }
+            return true;
+        }
         // 先用上一帧的位置确定未选中时的试听条目，越过末尾也不会丢掉它。
         if self.subtitle_style.scrub.is_none()
             && let Some(bounds) = self.active_loop_bounds()
@@ -1565,6 +1686,11 @@ impl OneAsrApp {
 
     pub(crate) fn subtitle_text_input_focused(&self, window: &mut Window, cx: &mut App) -> bool {
         self.subtitle_edit.is_some()
+            || self.subtitle_find_input_focused(window, cx)
+            || self
+                .subtitle_offset_input
+                .as_ref()
+                .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
             || self
                 .subtitle_style
                 .controls()
@@ -1573,7 +1699,7 @@ impl OneAsrApp {
     }
 
     /// 检查器里某个控件（不是检查器容器本身）正拿着键盘。
-    fn inspector_control_owns_focus(&self, window: &Window, cx: &App) -> bool {
+    pub(crate) fn inspector_control_owns_focus(&self, window: &Window, cx: &App) -> bool {
         self.subtitle_style.controls().is_some_and(|controls| {
             controls.focus.contains_focused(window, cx) && !controls.focus.is_focused(window)
         })
@@ -1717,6 +1843,7 @@ impl OneAsrApp {
         }
         let entry = self.loop_entry();
         let state = &mut self.subtitle_style;
+        state.selection_playback = None;
         if let Some(start) = entry {
             state.position_ms = start;
             state.timeline.ensure_playhead_visible(start, end, true);
@@ -1915,6 +2042,20 @@ impl OneAsrApp {
             return;
         };
         self.subtitle_style.timeline.pan_drag = None;
+        let group = if kind == CueDragKind::Move
+            && self
+                .subtitle
+                .as_ref()
+                .is_some_and(|state| state.selection_count() >= 2 && state.is_selected(ix))
+        {
+            self.subtitle
+                .as_ref()
+                .map(|state| state.selected_indices())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        self.subtitle_style.drag_group = group;
         self.subtitle_style.timeline.cue_drag = Some(CueDragState {
             ix,
             kind,
@@ -1925,6 +2066,7 @@ impl OneAsrApp {
             preview_end_ms: cue.end_ms,
             moved: false,
             snap: None,
+            group_delta_ms: 0,
         });
         cx.notify();
     }
@@ -1994,6 +2136,30 @@ impl OneAsrApp {
                 .waveform()
                 .speech_boundaries_in(from, to)
         };
+        if drag.kind == CueDragKind::Move && !self.subtitle_style.drag_group.is_empty() {
+            let group = self.subtitle_style.drag_group.clone();
+            let applied = oneasr_core::subtitle::finished::FinishedDoc::clamp_group_shift(
+                &cues, &group, delta_ms,
+            );
+            let (start, end) = if applied >= 0 {
+                (
+                    drag.orig_start_ms.saturating_add(applied as u64),
+                    drag.orig_end_ms.saturating_add(applied as u64),
+                )
+            } else {
+                (
+                    drag.orig_start_ms.saturating_sub(applied.unsigned_abs()),
+                    drag.orig_end_ms.saturating_sub(applied.unsigned_abs()),
+                )
+            };
+            drag.preview_start_ms = start;
+            drag.preview_end_ms = end;
+            drag.group_delta_ms = applied;
+            drag.snap = None;
+            let changed = drag != before;
+            self.subtitle_style.timeline.cue_drag = Some(drag);
+            return changed;
+        }
         let (start, end, snap) = solve_cue_drag(CueDragSolveParams {
             drag: &drag,
             delta_ms,
@@ -2018,6 +2184,7 @@ impl OneAsrApp {
         let Some(drag) = self.subtitle_style.timeline.cue_drag.take() else {
             return false;
         };
+        let group = std::mem::take(&mut self.subtitle_style.drag_group);
         if drag.kind == CueDragKind::Move && !drag.moved {
             self.commit_subtitle_edit(cx);
             if self.subtitle_edit.is_some() {
@@ -2031,6 +2198,34 @@ impl OneAsrApp {
             cx.notify();
             return true;
         }
+        if !group.is_empty() {
+            let valid = self.subtitle.as_ref().is_some_and(|state| {
+                state.doc.get(drag.ix).is_some_and(|cue| {
+                    cue.start_ms == drag.orig_start_ms && cue.end_ms == drag.orig_end_ms
+                })
+            });
+            if valid && drag.group_delta_ms != 0 {
+                let before: Vec<(usize, oneasr_core::Cue)> = self
+                    .subtitle
+                    .as_ref()
+                    .map(|state| {
+                        group
+                            .iter()
+                            .filter_map(|&ix| state.doc.get(ix).map(|c| (ix, c.clone())))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if let Some(state) = self.subtitle.as_mut() {
+                    let _ = state.doc.shift_times(&group, drag.group_delta_ms);
+                    state.refresh_measurement();
+                }
+                self.remap_karaoke_times(&before);
+                self.sync_style_from_doc(cx);
+                self.clamp_playhead_to_duration();
+            }
+            cx.notify();
+            return true;
+        }
         let unchanged =
             drag.preview_start_ms == drag.orig_start_ms && drag.preview_end_ms == drag.orig_end_ms;
         if !unchanged {
@@ -2039,12 +2234,23 @@ impl OneAsrApp {
                     cue.start_ms == drag.orig_start_ms && cue.end_ms == drag.orig_end_ms
                 })
             });
-            if valid && let Some(state) = self.subtitle.as_mut() {
-                let _ = state
-                    .doc
-                    .set_times(drag.ix, drag.preview_start_ms, drag.preview_end_ms);
-                state.refresh_measurement();
-                state.selected = Some(drag.ix);
+            if valid {
+                let before = self
+                    .subtitle
+                    .as_ref()
+                    .and_then(|state| state.doc.get(drag.ix).cloned())
+                    .map(|c| (drag.ix, c));
+                if let Some(state) = self.subtitle.as_mut() {
+                    let _ =
+                        state
+                            .doc
+                            .set_times(drag.ix, drag.preview_start_ms, drag.preview_end_ms);
+                    state.refresh_measurement();
+                    state.select_single(drag.ix);
+                }
+                if let Some(before) = before {
+                    self.remap_karaoke_times(&[before]);
+                }
                 self.sync_style_from_doc(cx);
                 self.clamp_playhead_to_duration();
             }
@@ -2055,6 +2261,7 @@ impl OneAsrApp {
 
     /// Esc 取消：直接丢弃预览态，文档与撤销栈丝毫不动。
     pub(crate) fn cancel_cue_drag(&mut self, cx: &mut Context<Self>) {
+        self.subtitle_style.drag_group.clear();
         if self.subtitle_style.timeline.cue_drag.take().is_some() {
             cx.notify();
         }

@@ -125,9 +125,7 @@ pub(crate) enum CueFill {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CueBorder {
     None,
-    /// 选中（含同时在播放）：实色强调描边。
-    Accent,
-    /// 正在编辑：更淡的描边，不和选中框抢。
+    /// 正在编辑：更淡的描边，不和焦点框抢。
     Editing,
 }
 
@@ -142,14 +140,14 @@ pub(crate) struct CueChrome {
 }
 
 pub(crate) fn cue_chrome(editing: bool, active: bool, selected: bool) -> CueChrome {
+    // 选中统一浅青底；描边只给当前焦点条目（由渲染点按 primary 绝对定位），
+    // 播放中只改序号颜色并另画小标记，不抢选中底色，也不改行高。
     let (fill, border) = if editing {
         (CueFill::Raised, CueBorder::Editing)
-    } else if active && selected {
-        (CueFill::AccentSoft, CueBorder::Accent)
-    } else if active {
-        (CueFill::AccentSoft, CueBorder::None)
     } else if selected {
-        (CueFill::Raised, CueBorder::Accent)
+        (CueFill::AccentSoft, CueBorder::None)
+    } else if active {
+        (CueFill::Raised, CueBorder::None)
     } else {
         (CueFill::Surface, CueBorder::None)
     };
@@ -362,36 +360,22 @@ mod tests {
                 "字幕条目不能再画左侧色条：{chrome:?}"
             );
         }
-        assert_eq!(active.fill, CueFill::AccentSoft);
+        assert_eq!(active.fill, CueFill::Raised);
         assert_eq!(active.border, CueBorder::None);
         assert!(active.index_accent && !active.index_bold);
-        assert_eq!(selected.fill, CueFill::Raised);
-        assert_eq!(selected.border, CueBorder::Accent);
+        assert_eq!(selected.fill, CueFill::AccentSoft);
+        assert_eq!(selected.border, CueBorder::None);
         assert!(!selected.index_accent && selected.index_bold);
         assert_eq!(both.fill, CueFill::AccentSoft);
-        assert_eq!(both.border, CueBorder::Accent);
+        assert_eq!(both.border, CueBorder::None);
         assert!(both.index_accent && both.index_bold);
         assert_ne!(
-            (
-                active.fill,
-                active.border,
-                active.index_accent,
-                active.index_bold
-            ),
-            (
-                selected.fill,
-                selected.border,
-                selected.index_accent,
-                selected.index_bold
-            )
+            (active.fill, active.index_accent),
+            (selected.fill, selected.index_bold)
         );
-        assert_ne!(
-            (both.fill, both.border, both.index_bold),
-            (active.fill, active.border, active.index_bold)
-        );
+        assert_eq!(idle.fill, CueFill::Surface);
         assert_eq!(editing.fill, CueFill::Raised);
         assert_eq!(editing.border, CueBorder::Editing);
-        assert_ne!(editing.border, both.border);
     }
 
     #[test]

@@ -499,6 +499,98 @@ pub fn convert_to_16k_mono_wav_cancellable(
     Ok(out_wav.to_path_buf())
 }
 
+/// 只解码指定时间段到 16 kHz 单声道 s16le WAV：非目标 WAV 走 ffmpeg
+/// `-ss`（输入侧快进）+ `-t`，绝不先解码整片再切片；目标 WAV 直接按采样
+/// 定位拷贝选区。
+pub fn convert_range_to_16k_mono_wav(
+    input: &Path,
+    start_sec: f64,
+    duration_sec: f64,
+    out_wav: &Path,
+) -> Result<PathBuf, MediaError> {
+    convert_range_to_16k_mono_wav_cancellable(input, start_sec, duration_sec, out_wav, &|| false)
+}
+
+pub fn convert_range_to_16k_mono_wav_cancellable(
+    input: &Path,
+    start_sec: f64,
+    duration_sec: f64,
+    out_wav: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<PathBuf, MediaError> {
+    if let Some(parent) = out_wav.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if is_target_pcm_wav(input) {
+        let start = start_sec.max(0.0) as f32;
+        let end = (start_sec.max(0.0) + duration_sec.max(0.0)) as f32;
+        return slice_wav(input, start, end, out_wav);
+    }
+    let tmp_wav = out_wav.with_extension("range.converting.wav");
+    let _ = std::fs::remove_file(&tmp_wav);
+    let ffmpeg = resolve_ffmpeg()?;
+    let mut cmd = ffmpeg_command(&ffmpeg);
+    cmd.args(range_ffmpeg_args(
+        start_sec,
+        duration_sec,
+        input,
+        &tmp_wav,
+        TARGET_SAMPLE_RATE,
+    ));
+    if let Err(err) = run_ffmpeg_cancellable(&mut cmd, cancelled) {
+        let _ = std::fs::remove_file(&tmp_wav);
+        return Err(err);
+    }
+    if let Err(err) = replace_file(&tmp_wav, out_wav) {
+        let _ = std::fs::remove_file(&tmp_wav);
+        return Err(err.into());
+    }
+    Ok(out_wav.to_path_buf())
+}
+
+/// 范围转换参数：`-ss` 放在 `-i` 前并带 `-t`，只输出 16 kHz 单声道，
+/// 不含整片转换。抽成纯函数便于测试锁定“只解码选区”。
+fn range_ffmpeg_args(
+    start_sec: f64,
+    duration_sec: f64,
+    input: &Path,
+    out: &Path,
+    target_rate: u32,
+) -> Vec<std::ffi::OsString> {
+    use std::ffi::OsString;
+    let mut args: Vec<OsString> = [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-y",
+        "-ss",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    args.push(OsString::from(format!("{:.3}", start_sec.max(0.0))));
+    args.push(OsString::from("-i"));
+    args.push(input.as_os_str().to_os_string());
+    args.extend(
+        [
+            "-t".to_owned(),
+            format!("{:.3}", duration_sec.max(0.0)),
+            "-vn".to_owned(),
+            "-ac".to_owned(),
+            "1".to_owned(),
+            "-ar".to_owned(),
+            target_rate.to_string(),
+            "-c:a".to_owned(),
+            "pcm_s16le".to_owned(),
+        ]
+        .into_iter()
+        .map(OsString::from),
+    );
+    args.push(out.as_os_str().to_os_string());
+    args
+}
+
 fn run_ffmpeg_cancellable(
     cmd: &mut Command,
     cancelled: &dyn Fn() -> bool,
@@ -1028,6 +1120,59 @@ mod tests {
     fn parse_duration_line() {
         let s = "  Duration: 00:01:30.05, start: 0.000000, bitrate: 128 kb/s\n";
         assert!((parse_duration_from_ffmpeg_stderr(s).unwrap() - 90.05).abs() < 0.01);
+    }
+
+    #[test]
+    fn range_convert_argv_seeks_before_input_and_limits_duration() {
+        let argv: Vec<String> =
+            super::range_ffmpeg_args(1.25, 2.5, Path::new("in.mp4"), Path::new("out.wav"), 16_000)
+                .into_iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+        let ss = argv.iter().position(|a| a == "-ss").unwrap();
+        let i = argv.iter().position(|a| a == "-i").unwrap();
+        let t = argv.iter().position(|a| a == "-t").unwrap();
+        assert!(ss < i, "-ss 必须在 -i 前，避免解码整片: {argv:?}");
+        assert_eq!(argv[i + 1], "in.mp4");
+        assert!(i < t, "-t 在输入之后限制时长: {argv:?}");
+        assert_eq!(argv[ss + 1], "1.250");
+        assert_eq!(argv[t + 1], "2.500");
+        let ar = argv.iter().position(|a| a == "-ar").unwrap();
+        assert_eq!(argv[ar + 1], "16000");
+        let ac = argv.iter().position(|a| a == "-ac").unwrap();
+        assert_eq!(argv[ac + 1], "1");
+        assert!(argv.iter().any(|a| a == "-vn"));
+        assert!(argv.iter().any(|a| a == "pcm_s16le"));
+        assert_eq!(argv.last().map(String::as_str), Some("out.wav"));
+    }
+
+    #[test]
+    fn range_convert_slices_target_pcm_without_ffmpeg() {
+        let dir = std::env::temp_dir().join(format!("oneasr_range_wav_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        struct Guard(std::path::PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = Guard(dir.clone());
+        let src = dir.join("src.wav");
+        let out = dir.join("slice.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&src, spec).unwrap();
+        for i in 0..16_000i16 {
+            writer.write_sample(i).unwrap();
+        }
+        writer.finalize().unwrap();
+        super::convert_range_to_16k_mono_wav(&src, 0.25, 0.5, &out).unwrap();
+        let dur = super::wav_duration_sec(&out).unwrap();
+        assert!((dur - 0.5).abs() < 0.02, "只保留选区 0.5s，实际 {dur}");
     }
 
     #[test]

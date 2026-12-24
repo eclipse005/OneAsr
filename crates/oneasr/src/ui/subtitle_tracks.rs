@@ -55,6 +55,54 @@ fn ruler_label_aligns_right(fraction: f32, width_px: f32) -> bool {
     width * (1.0 - fraction) < RULER_LABEL_END_PAD_PX
 }
 
+fn ruler_label_width_px(label: &str) -> f32 {
+    label
+        .chars()
+        .map(|ch| if ch.is_ascii_digit() { 7.5 } else { 4.5 })
+        .sum::<f32>()
+        + 2.0
+}
+
+/// 计算可见标尺标签并消除相邻重叠：末端右对齐标签会向左回收，窄窗下
+/// 可能压到前一标签（如 0:28 与 0:30），此时优先保留末端标签、丢掉被压住的。
+fn ruler_visible_labels(ticks: &[RulerTick], width_px: f32) -> Vec<(String, f32, bool)> {
+    let width = if width_px.is_finite() && width_px > 0. {
+        width_px
+    } else {
+        1.
+    };
+    let mut boxes: Vec<(String, f32, bool, f32, f32)> = Vec::new();
+    for tick in ticks {
+        let Some(label) = tick.label.as_ref() else {
+            continue;
+        };
+        let right = ruler_label_aligns_right(tick.fraction, width);
+        let w = ruler_label_width_px(label);
+        let tick_x = width * tick.fraction.clamp(0.0, 1.0);
+        let (x0, x1) = if right {
+            (tick_x - 4.0 - w, tick_x - 4.0)
+        } else {
+            (tick_x + 4.0, tick_x + 4.0 + w)
+        };
+        let overlaps =
+            |last: &(String, f32, bool, f32, f32)| x0 < last.4 + 4.0 && x1 > last.3 - 4.0;
+        if boxes.last().is_some_and(overlaps) {
+            if right {
+                while boxes.last().is_some_and(overlaps) {
+                    boxes.pop();
+                }
+            } else {
+                continue;
+            }
+        }
+        boxes.push((label.clone(), tick.fraction, right, x0, x1));
+    }
+    boxes
+        .into_iter()
+        .map(|(label, fraction, right, _, _)| (label, fraction, right))
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RulerTick {
     pub(crate) ms: u64,
@@ -651,9 +699,9 @@ pub(super) fn tracks(
             (f32::from(window.viewport_size().width) - 200.0).max(120.0)
         }
     };
-    for tick in ruler_ticks(span, track_w) {
+    let ticks = ruler_ticks(span, track_w);
+    for tick in &ticks {
         let at_end = tick.fraction >= 0.999;
-        let label_right = ruler_label_aligns_right(tick.fraction, track_w);
         ruler = ruler.child(
             div()
                 .absolute()
@@ -667,22 +715,22 @@ pub(super) fn tracks(
                 .h(px(if tick.major { 9. } else { 4. }))
                 .bg(ink.faint.alpha(0.6)),
         );
-        if let Some(label) = tick.label {
-            ruler = ruler.child(
-                div()
-                    .absolute()
-                    .when_else(
-                        label_right,
-                        |el| el.right(relative(1.0 - tick.fraction)).pr(px(4.)),
-                        |el| el.left(relative(tick.fraction)).pl(px(4.)),
-                    )
-                    .top(px(1.))
-                    .text_size(px(fs::META))
-                    .text_color(ink.muted)
-                    .font_features(crate::design::tabular())
-                    .child(label),
-            );
-        }
+    }
+    for (label, fraction, label_right) in ruler_visible_labels(&ticks, track_w) {
+        ruler = ruler.child(
+            div()
+                .absolute()
+                .when_else(
+                    label_right,
+                    |el| el.right(relative(1.0 - fraction)).pr(px(4.)),
+                    |el| el.left(relative(fraction)).pl(px(4.)),
+                )
+                .top(px(1.))
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .font_features(crate::design::tabular())
+                .child(label),
+        );
     }
     let mut blocks = div().relative().h(px(38.)).w_full().overflow_hidden();
     if let Some(doc) = app.subtitle_state() {
@@ -690,25 +738,50 @@ pub(super) fn tracks(
         let karaoke_enabled = style.karaoke_enabled;
         let sung = crate::app::subtitle_style::hsla_of(style.karaoke_color);
         let cues = doc.doc.cues();
+        let drag_group = &app.style_state().drag_group;
+        let shift_preview = |ms: u64, delta: i64| -> u64 {
+            if delta >= 0 {
+                ms.saturating_add(delta as u64)
+            } else {
+                ms.saturating_sub(delta.unsigned_abs())
+            }
+        };
+        let preview_times = |ix: usize, cue: &oneasr_core::Cue| -> (u64, u64) {
+            if let Some(drag) = state.timeline.cue_drag {
+                if drag.ix == ix {
+                    return (drag.preview_start_ms, drag.preview_end_ms);
+                }
+                if drag_group.contains(&ix) {
+                    return (
+                        shift_preview(cue.start_ms, drag.group_delta_ms),
+                        shift_preview(cue.end_ms, drag.group_delta_ms),
+                    );
+                }
+            }
+            (cue.start_ms, cue.end_ms)
+        };
         let mut indices: Vec<usize> = visible_cue_indices(cues, span, doc.cues_monotonic())
             .into_iter()
             .collect();
         // 被拖的块即使预览区间已不在原可见集合里（或乱序），也要保持渲染。
-        if let Some(drag) = state.timeline.cue_drag
-            && drag.ix < cues.len()
-            && !indices.contains(&drag.ix)
-            && drag.preview_end_ms > span.from
-            && drag.preview_start_ms < span.end()
-        {
-            indices.push(drag.ix);
+        if let Some(drag) = state.timeline.cue_drag {
+            for ix in std::iter::once(drag.ix).chain(drag_group.iter().copied()) {
+                if ix < cues.len() && !indices.contains(&ix) {
+                    let (ps, pe) = preview_times(ix, &cues[ix]);
+                    if pe > span.from && ps < span.end() {
+                        indices.push(ix);
+                    }
+                }
+            }
         }
+        indices.sort_unstable();
         for ix in indices {
             let cue = &cues[ix];
             let drag = state.timeline.cue_drag.filter(|drag| drag.ix == ix);
+            let is_dragging =
+                drag.is_some() || (state.timeline.cue_drag.is_some() && drag_group.contains(&ix));
             // 拖拽期间一律按预览时间画；预览态不碰文档。
-            let (cue_start, cue_end) = drag
-                .map(|d| (d.preview_start_ms, d.preview_end_ms))
-                .unwrap_or((cue.start_ms, cue.end_ms));
+            let (cue_start, cue_end) = preview_times(ix, cue);
             let left = span.fraction(cue_start);
             let edge_inset = (2.0 / track_w.max(1.0)).min(0.05);
             let right = span.fraction(cue_end).min(1.0 - edge_inset);
@@ -716,11 +789,25 @@ pub(super) fn tracks(
                 continue;
             }
             let active = cue_start <= now && now < cue_end;
+            let selected = doc.is_selected(ix);
+            let primary = doc.selected == Some(ix);
             // 卡拉OK块与列表同节奏：已唱与当前词同色、只文字变色（不加粗、
-            // 词不设背景）；普通块无逐字（空表）。整块活动底色保持不变。
-            // 颜色取样式里的卡拉 OK 色；浅底上看不清时压暗或退到块的前景色。
-            let block_bg = if active { ink.accent } else { ink.accent_soft };
-            let block_fg = if active { ink.on_accent } else { ink.accent_fg };
+            // 词不设背景）；普通块无逐字（空表）。选中统一浅青底，焦点条目描边，
+            // 播放中另用实色强调并保留小标记，不改块尺寸。
+            let block_bg = if active {
+                ink.accent
+            } else if selected {
+                ink.accent_soft
+            } else {
+                ink.raised
+            };
+            let block_fg = if active {
+                ink.on_accent
+            } else if selected {
+                ink.accent_fg
+            } else {
+                ink.fg
+            };
             let block_highlights = timeline_block_highlights(
                 karaoke_enabled,
                 doc.highlight_range(cue, now),
@@ -728,7 +815,6 @@ pub(super) fn tracks(
                 block_bg,
                 block_fg,
             );
-            let is_dragging = drag.is_some();
             let mut pill = div()
                 .id(ElementId::Name(format!("se-block-{ix}").into()))
                 .test_support()
@@ -740,24 +826,38 @@ pub(super) fn tracks(
                 )
                 .size_full()
                 .rounded(px(radius::CONTROL))
-                .bg(if active { ink.accent } else { ink.accent_soft })
+                .bg(block_bg)
                 .border_1()
-                .border_color(if active || doc.selected == Some(ix) {
+                .border_color(if primary && !active {
                     ink.accent
+                } else if selected {
+                    ink.accent.alpha(0.35)
                 } else {
-                    ink.accent.alpha(0.25)
+                    ink.border
                 })
                 .hover(|el| el.border_color(ink.accent))
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_color(if active { ink.on_accent } else { ink.accent_fg })
+                .text_color(block_fg)
                 .text_size(px(fs::BODY))
                 .line_height(px(30.))
                 .px(px(space::S2))
                 .child(
                     StyledText::new(cue.text.replace('\n', " ")).with_highlights(block_highlights),
-                );
+                )
+                .when(active, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(px(3.))
+                            .top(px(3.))
+                            .w(px(4.))
+                            .h(px(4.))
+                            .rounded_full()
+                            .bg(ink.on_accent),
+                    )
+                });
             // 修边手柄放在圆角块内部（紧贴内容边缘并随圆角裁切，不伸进块间 2px 缝隙），
             // 只在块足够宽（占视口 2.5% 以上）时出现；悬停仅改透明度，不改边框/尺寸。
             if right - left >= 0.025 {
@@ -807,6 +907,12 @@ pub(super) fn tracks(
                         return;
                     }
                     cx.stop_propagation();
+                    let shift = e.modifiers.shift;
+                    let ctrl = e.modifiers.control || e.modifiers.platform;
+                    if shift || ctrl {
+                        this.click_subtitle_cue(ix, shift, ctrl, cx);
+                        return;
+                    }
                     this.begin_cue_drag(ix, CueDragKind::Move, f32::from(e.position.x), cx);
                 }),
             );
@@ -1062,8 +1168,9 @@ pub(super) fn tracks(
 mod tests {
     use super::{
         MIN_THUMB_FRACTION, PAN_BAR_HEIGHT, format_ruler_label, pan_click_start_ms,
-        pan_drag_target_ms, pan_thumb_layout, ruler_label_aligns_right, ruler_major_step_ms,
-        ruler_ticks, timeline_block_highlights, wave_bar_half_heights,
+        pan_drag_target_ms, pan_thumb_layout, ruler_label_aligns_right, ruler_label_width_px,
+        ruler_major_step_ms, ruler_ticks, ruler_visible_labels, timeline_block_highlights,
+        wave_bar_half_heights,
     };
     use crate::app::subtitle_timeline::{TimelineSpan, TimelineViewport};
     use crate::app::subtitle_waveform::WaveSample;
@@ -1104,6 +1211,38 @@ mod tests {
         );
         assert!(shifted.iter().all(|tick| tick.ms >= 3_300));
         assert_eq!(shifted.first().map(|tick| tick.ms), Some(3_400));
+    }
+
+    #[test]
+    fn ruler_labels_never_overlap_near_the_end_edge() {
+        let span = TimelineSpan {
+            from: 0,
+            len: 30_000,
+        };
+        let ticks = ruler_ticks(span, 840.);
+        let labels = ruler_visible_labels(&ticks, 840.);
+        assert!(
+            labels.iter().any(|(label, _, _)| label == "0:30"),
+            "末端 0:30 必须保留"
+        );
+        assert!(
+            !labels.iter().any(|(label, _, _)| label == "0:28"),
+            "会与右对齐的 0:30 重叠的 0:28 应让位，而不是叠字"
+        );
+        let mut last_right: Option<f32> = None;
+        for (label, fraction, right) in &labels {
+            let width = ruler_label_width_px(label);
+            let tick_x = 840.0 * fraction;
+            let (x0, x1) = if *right {
+                (tick_x - 4.0 - width, tick_x - 4.0)
+            } else {
+                (tick_x + 4.0, tick_x + 4.0 + width)
+            };
+            if let Some(prev) = last_right {
+                assert!(x0 >= prev, "{label} 与前一标签重叠：{x0} < {prev}");
+            }
+            last_right = Some(x1);
+        }
     }
 
     #[test]

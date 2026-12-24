@@ -240,6 +240,7 @@ pub fn inspector(
                 .overflow_y_scroll()
                 .when(state.video.is_some(), |el| el.child(video_card(app, cx)))
                 .child(style_card(app, window, cx))
+                .child(local_style_card(app, window, cx))
                 .child(sample_card(app, cx))
                 .child(output_card(app, has_doc, burn_reason, cx)),
         )
@@ -478,7 +479,7 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .inset_0()
             .size_full(),
         )
-        .when_some(active, |el, (_, cue)| {
+        .when_some(active, |el, (active_ix, cue)| {
             let (w, h) = state.preview_stage_size.get();
             let dims = state.video.as_ref().and_then(|v| v.dimensions).or_else(|| {
                 state.frame_image.as_ref().map(|frame| {
@@ -495,7 +496,10 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             let highlight = app
                 .subtitle_state()
                 .and_then(|doc| doc.highlight_range(cue, now));
-            let style = app.effective_style();
+            let style = app
+                .subtitle_state()
+                .map(|doc| doc.doc.effective_style_for(active_ix).clone())
+                .unwrap_or_else(|| app.effective_style());
             let preview_family = app.preview_font_family(&style.font_name);
             el.child(super::subtitle_overlay::render_subtitle_overlay(
                 &style,
@@ -618,18 +622,24 @@ fn transport_controls(
                 |this, _w, cx| this.seek_by_ms(5_000, _w, cx),
             ))
         })
-        .child(
-            btn::icon("se-loop-cue", IconName::Repeat1, loop_tip)
+        .child({
+            let blocked = app.range_playback_blocked();
+            let tip = if blocked {
+                t(L::SE_RANGE_NEEDS_CONTIGUOUS)
+            } else {
+                loop_tip
+            };
+            btn::icon("se-loop-cue", IconName::Repeat1, tip)
                 .small()
-                .disabled(duration_ms == 0)
+                .disabled(duration_ms == 0 || blocked)
                 .toggled(state.timeline.loop_cue)
                 .selected(state.timeline.loop_cue)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     if this.commit_and_focus_subtitles(window, cx) {
                         this.toggle_loop_cue(cx);
                     }
-                })),
-        )
+                }))
+        })
         .child(
             div()
                 .relative()
@@ -2367,6 +2377,89 @@ fn alignment_grid(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrA
         .gap(px(space::S1))
         .children(rows)
         .into_any_element()
+}
+
+fn local_style_card(
+    app: &OneAsrApp,
+    _window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let ink = ink(cx);
+    let Some(state) = app.subtitle_state() else {
+        return div().into_any_element();
+    };
+    let selected = state.selection_count();
+    let overrides = app.selected_style_override_count();
+    let scope = app.style_state().local_style_scope;
+    let lang = app.ui_lang();
+    let count_text = if overrides == 0 {
+        t(L::SE_STYLE_LOCAL_NONE).to_owned()
+    } else {
+        crate::i18n::se_style_local_count(selected, overrides, lang)
+    };
+    let disabled = selected == 0;
+    card(
+        "se-local-style-card",
+        t(L::SE_STYLE_LOCAL_TITLE),
+        &ink,
+        vec![
+            div()
+                .id("se-local-style-count")
+                .test_support()
+                .aria_label(count_text.clone())
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(count_text)
+                .into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S1))
+                .flex_wrap()
+                .child(
+                    btn::secondary("se-local-style-scope")
+                        .small()
+                        .label(t(L::SE_STYLE_LOCAL_TITLE))
+                        .toggled(scope)
+                        .selected(scope)
+                        .tooltip(t(L::SE_STYLE_LOCAL_TITLE))
+                        .disabled(disabled)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.toggle_local_style_scope(cx);
+                            this.flush_stale_style_controls(window, cx);
+                        })),
+                )
+                .child(
+                    btn::ghost("se-local-style-apply")
+                        .small()
+                        .label(t(L::SE_STYLE_APPLY_SELECTED))
+                        .disabled(disabled)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.subtitle_apply_style_to_selection(cx);
+                        })),
+                )
+                .child(
+                    btn::ghost("se-local-style-clear")
+                        .small()
+                        .label(t(L::SE_STYLE_CLEAR_SELECTED))
+                        .disabled(disabled || overrides == 0)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.subtitle_clear_selected_style(cx);
+                        })),
+                )
+                .child(
+                    btn::ghost("se-local-style-preview")
+                        .small()
+                        .label(t(L::SE_STYLE_PREVIEW_SELECTED))
+                        .disabled(disabled)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.subtitle_preview_selected(window, cx);
+                        })),
+                )
+                .into_any_element(),
+            hint_line(&ink, t(L::SE_STYLE_NOT_IN_FORMAT)),
+        ],
+    )
 }
 
 fn sample_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {

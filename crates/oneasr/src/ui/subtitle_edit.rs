@@ -6,12 +6,13 @@ use crate::ui::menu::{ContextMenuExt, DropdownMenuExt, OneAsrMenu, OneAsrMenuIte
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::input::{IndentInline, Input, OutdentInline, Textarea};
-use gpui_kit::component::{Disableable, Selectable as _, Sizable};
+use gpui_kit::component::{Disableable, Icon, Selectable as _, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use oneasr_core::subtitle::quality::QualityIssueKind;
 
 use crate::app::OneAsrApp;
-use crate::app::subtitle_edit::SubtitleOpenRequest;
+use crate::app::subtitle_edit::{SubtitleLocalKind, SubtitleOpenRequest};
 use crate::design::ink;
 use crate::design::motion;
 use crate::design::tokens::{fs, layout, radius, size, space};
@@ -260,180 +261,227 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let ink = ink(cx);
     let width = layout::Width::from_px(f32::from(window.viewport_size().width));
     let tw = time_w(width);
-    let Some(state) = app.subtitle_state() else {
-        // 空文档不挂检查器，预览宽度跟「检查器关闭」同一条规则，避免再写一个 0.44。
-        let layout = subtitle_style::settled_body_layout(app, window, false);
-        return div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .h_full()
-                            .w(px(layout.preview_w))
-                            .flex_shrink_0()
-                            .min_w_0()
-                            .child(subtitle_style::preview(app, layout, window, cx)),
-                    )
-                    .child(empty_body(app, &ink, window, cx)),
-            )
-            .child(super::subtitle_tracks::tracks(app, window, cx))
-            .into_any_element();
-    };
+    if app.subtitle_state().is_none() {
+        return render_empty_document(app, &ink, window, cx);
+    }
     let layout = subtitle_style::editor_body_layout(app, window);
+    let toolbar = render_toolbar(app, width, &ink, window, cx);
+    let list_area = render_cue_list_area(app, &layout, &ink, tw, window, cx);
+    let body_row = render_body_row(app, &layout, list_area, window, cx);
+    render_editor_root(app, toolbar, body_row, window, cx)
+}
 
-    let title = state.title.clone();
-    let kind_label = state.source_kind_label().to_owned();
-    let cue_summary =
-        i18n::se_cue_summary(state.doc.len(), state.total_units(), state.is_char_based());
-    let doc_meta = format!("{kind_label} · {cue_summary}");
-    let char_based = state.is_char_based();
-    // dirty 含未回车的活动编辑输入（app.subtitle_dirty）。
-    let dirty = app.subtitle_dirty();
-    let edit_hint_sample = motion::presence_sample(
-        "se-edit-hint-presence",
-        app.subtitle_edit.is_some(),
-        cx.theme().motion_tokens().duration_fast,
-        window,
-        cx,
-    );
-    let dirty_sample = motion::presence_sample(
-        "se-dirty-presence",
-        dirty,
-        cx.theme().motion_tokens().duration_fast,
-        window,
-        cx,
-    );
-    let selected = state.selected;
-    let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
-        state
-            .doc
-            .cues()
-            .iter()
-            .map(|cue| {
-                // 编辑态与展示态同口径按原文折行算高，多行条目不缩行。
-                let lines = wrapped_line_count(&cue.text, cue_text_width_px(app, window, tw));
-                size(px(0.0), px(cue_row_height(lines)))
-            })
-            .collect(),
-    );
-
-    let toolbar = div()
-        .id("subtitle-toolbar")
-        .test_support()
-        .w_full()
-        .flex_shrink_0()
+/// 空文档不挂检查器，预览宽度跟「检查器关闭」同一条规则，避免再写一个 0.44。
+fn render_empty_document(
+    app: &OneAsrApp,
+    ink: &crate::design::Ink,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let layout = subtitle_style::settled_body_layout(app, window, false);
+    div()
+        .flex_1()
+        .min_h_0()
         .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .px(px(space::S4))
-        .py(px(space::S2))
-        .border_b_1()
-        .border_color(ink.border)
-        .bg(ink.raised)
+        .flex_col()
         .child(
             div()
-                .id("subtitle-doc-title")
-                .test_support()
-                .min_w_0()
-                .flex_1()
                 .flex()
-                .flex_col()
-                .gap(px(1.0))
+                .flex_1()
+                .min_h_0()
                 .child(
                     div()
+                        .h_full()
+                        .w(px(layout.preview_w))
+                        .flex_shrink_0()
                         .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(fs::BODY))
-                        .font_weight(FontWeight(600.0))
-                        .text_color(ink.fg)
-                        .child(title),
+                        .child(subtitle_style::preview(app, layout, window, cx)),
                 )
-                .child(
-                    div()
-                        .id("subtitle-doc-meta")
-                        .test_support()
-                        .aria_label(doc_meta.clone())
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(fs::META))
-                        .text_color(ink.muted)
-                        .child(doc_meta),
-                ),
+                .child(empty_body(app, ink, window, cx)),
         )
-        .when(edit_hint_sample.should_render(), |this| {
-            this.child(
-                div()
-                    .id("subtitle-edit-hint")
-                    .test_support()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .px(px(space::S2))
-                    .py(px(2.0))
-                    .rounded(px(radius::PILL))
-                    .border_1()
-                    .border_color(ink.border)
-                    .bg(ink.surface)
-                    .text_size(px(fs::META))
-                    .text_color(ink.muted)
-                    .opacity(edit_hint_sample.progress)
-                    .child(t(L::SE_EDITING_HINT)),
-            )
-        })
-        .when(dirty_sample.should_render(), |this| {
-            this.child(
-                div()
-                    .id("subtitle-dirty")
-                    .test_support()
-                    .flex_shrink_0()
-                    .px(px(space::S2))
-                    .py(px(2.0))
-                    .rounded(px(radius::PILL))
-                    .bg(ink.warn_soft)
-                    .text_size(px(fs::META))
-                    .text_color(ink.warn)
-                    .opacity(dirty_sample.progress)
-                    .child(t(L::TR_UNSAVED)),
-            )
-        })
+        .child(super::subtitle_tracks::tracks(app, window, cx))
+        .into_any_element()
+}
+
+fn toolbar_title(title: String, doc_meta: String, ink: &crate::design::Ink) -> AnyElement {
+    div()
+        .id("subtitle-doc-title")
+        .test_support()
+        .min_w_0()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(px(1.0))
         .child(
-            btn::ghost("se-close-subtitle")
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(title),
+        )
+        .child(
+            div()
+                .id("subtitle-doc-meta")
+                .test_support()
+                .aria_label(doc_meta.clone())
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(doc_meta),
+        )
+        .into_any_element()
+}
+
+fn toolbar_edit_hint(ink: &crate::design::Ink, progress: f32) -> AnyElement {
+    div()
+        .id("subtitle-edit-hint")
+        .test_support()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .px(px(space::S2))
+        .py(px(2.0))
+        .rounded(px(radius::PILL))
+        .border_1()
+        .border_color(ink.border)
+        .bg(ink.surface)
+        .text_size(px(fs::META))
+        .text_color(ink.muted)
+        .opacity(progress)
+        .child(t(L::SE_EDITING_HINT))
+        .into_any_element()
+}
+
+fn toolbar_dirty_pill(ink: &crate::design::Ink, progress: f32) -> AnyElement {
+    div()
+        .id("subtitle-dirty")
+        .test_support()
+        .flex_shrink_0()
+        .px(px(space::S2))
+        .py(px(2.0))
+        .rounded(px(radius::PILL))
+        .bg(ink.warn_soft)
+        .text_size(px(fs::META))
+        .text_color(ink.warn)
+        .opacity(progress)
+        .child(t(L::TR_UNSAVED))
+        .into_any_element()
+}
+
+fn toolbar_close_button(compact: bool, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let button = btn::ghost("se-close-subtitle")
+        .small()
+        .icon(IconName::Close)
+        .accessibility_label(t(L::SE_CLOSE_SUBTITLE))
+        .tooltip(t(L::SE_CLOSE_SUBTITLE))
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.request_close_subtitle(window, cx);
+        }));
+    if compact {
+        button.into_any_element()
+    } else {
+        button.label(t(L::SE_CLOSE_SUBTITLE)).into_any_element()
+    }
+}
+
+fn toolbar_style_button(app: &OneAsrApp, compact: bool, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let inspector_open = app.style_state().inspector_open;
+    let button = btn::secondary("se-style-toggle")
+        .when(!inspector_open, |b| {
+            b.bg(ink(cx).surface).border_color(ink(cx).control)
+        })
+        .small()
+        .icon(IconName::SlidersHorizontal)
+        .accessibility_label(t(L::SE_STYLE_TOGGLE))
+        .tooltip(t(L::SE_STYLE_TOGGLE))
+        .selected(inspector_open)
+        .toggled(inspector_open)
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.toggle_style_inspector(window, cx);
+        }));
+    if compact {
+        button.into_any_element()
+    } else {
+        button.label(t(L::SE_STYLE_TOGGLE)).into_any_element()
+    }
+}
+
+fn multi_select_actions(
+    app: &OneAsrApp,
+    merge_available: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let offset_open = app.subtitle_offset_open;
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(space::S1))
+        .child(
+            btn::secondary("se-merge-selected")
                 .small()
-                .icon(IconName::Close)
-                .label(t(L::SE_CLOSE_SUBTITLE))
-                .accessibility_label(t(L::SE_CLOSE_SUBTITLE))
-                .tooltip(t(L::SE_CLOSE_SUBTITLE))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.request_close_subtitle(window, cx);
+                .icon(IconName::Merge)
+                .label(t(L::SE_MERGE_SELECTED))
+                .tooltip(t(L::SE_MERGE_SELECTED))
+                .disabled(!merge_available)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.subtitle_merge_cue(cx);
                 })),
         )
         .child(
-            btn::secondary("se-style-toggle")
-                .when(!app.style_state().inspector_open, |b| {
-                    b.bg(ink.surface).border_color(ink.control)
-                })
+            btn::danger_ghost("se-delete-selected")
                 .small()
-                .icon(IconName::SlidersHorizontal)
-                .label(t(L::SE_STYLE_TOGGLE))
-                .accessibility_label(t(L::SE_STYLE_TOGGLE))
-                .tooltip(t(L::SE_STYLE_TOGGLE))
-                .selected(app.style_state().inspector_open)
-                .toggled(app.style_state().inspector_open)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.toggle_style_inspector(window, cx);
+                .icon(IconName::Trash)
+                .label(t(L::SE_DELETE_SELECTED))
+                .tooltip(t(L::SE_DELETE_SELECTED))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.subtitle_delete_cue(cx);
                 })),
         )
-        .child(div().flex_shrink_0().w(px(1.0)).h(px(16.0)).bg(ink.control))
+        .child(
+            btn::secondary("se-copy-selected")
+                .small()
+                .icon(IconName::Copy)
+                .label(t(L::SE_COPY_TEXT))
+                .tooltip(t(L::SE_COPY_TEXT))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.subtitle_copy_text(cx);
+                })),
+        )
+        .child(
+            btn::secondary("se-offset-selected")
+                .small()
+                .icon(IconName::Clock)
+                .label(t(L::SE_ADJUST_TIME))
+                .tooltip(t(L::SE_ADJUST_TIME))
+                .toggled(offset_open)
+                .selected(offset_open)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    let open = !this.subtitle_offset_open;
+                    this.pick_offset_panel(open, window, cx);
+                })),
+        )
+        .into_any_element()
+}
+
+fn single_select_actions(
+    ink: &crate::design::Ink,
+    selection_count: usize,
+    selected: Option<usize>,
+    merge_available: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(space::S1))
         .child(
             btn::secondary("se-add-cue")
                 .bg(ink.surface)
@@ -451,7 +499,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             btn::danger_ghost("se-delete-cue"),
             t(L::SE_DELETE_CUE),
             IconName::Trash,
-            selected.is_none(),
+            selection_count == 0,
             cx,
             |this, cx| this.subtitle_delete_cue(cx),
         ))
@@ -467,71 +515,342 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             btn::ghost("se-merge-cue"),
             t(L::SE_MERGE_CUE),
             IconName::Merge,
-            selected.is_none() || selected.is_some_and(|ix| ix + 1 >= state.doc.len()),
+            !merge_available,
             cx,
             |this, cx| this.subtitle_merge_cue(cx),
-        ));
+        ))
+        .into_any_element()
+}
 
-    let list_area: AnyElement = if state.doc.is_empty() {
-        div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(space::S4))
-            .child(
-                btn::secondary("se-add-first-cue")
-                    .icon(IconName::Plus)
-                    .label(t(L::SE_ADD_CUE))
-                    .tooltip(t(L::SE_ADD_CUE))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.subtitle_add_cue(window, cx);
-                    })),
-            )
-            .into_any_element()
+fn toolbar_actions(
+    app: &OneAsrApp,
+    ink: &crate::design::Ink,
+    selection_count: usize,
+    selected: Option<usize>,
+    merge_available: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    if selection_count >= 2 {
+        multi_select_actions(app, merge_available, cx)
     } else {
-        div()
-            .id("subtitle-list-wrap")
-            .test_support()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(header_row(&ink, tw, char_based, layout.compact_list))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        v_virtual_list(cx.entity(), "subtitle-cues", item_sizes, {
-                            move |app, range, window, cx| {
-                                let mut rows = Vec::with_capacity(range.len());
-                                for ix in range {
-                                    rows.push(cue_row(app, ix, tw, window, cx));
-                                }
-                                rows
-                            }
-                        })
-                        .track_scroll(&app.subtitle_scroll)
-                        .bg(ink.surface),
-                    )
-                    .child(Scrollbar::vertical(&app.subtitle_scroll)),
-            )
-            .into_any_element()
-    };
+        single_select_actions(ink, selection_count, selected, merge_available, cx)
+    }
+}
 
+fn build_tools_menu(
+    app_entity: Entity<OneAsrApp>,
+    selection_count: usize,
+    has_media: bool,
+    menu: OneAsrMenu,
+) -> OneAsrMenu {
+    let mut menu = menu
+        .item(
+            OneAsrMenuItem::new(crate::i18n::shortcut(t(L::SE_FIND_TIP)))
+                .icon(IconName::Search)
+                .on_click({
+                    let app = app_entity.clone();
+                    move |_, window, cx| {
+                        app.update(cx, |this, cx| {
+                            this.open_subtitle_find(false, window, cx);
+                        });
+                    }
+                }),
+        )
+        .item(
+            OneAsrMenuItem::new(t(L::SE_QUALITY_TOGGLE).to_owned())
+                .icon(IconName::ListChecks)
+                .on_click({
+                    let app = app_entity.clone();
+                    move |_, _, cx| {
+                        app.update(cx, |this, cx| this.toggle_subtitle_quality(cx));
+                    }
+                }),
+        )
+        .item(OneAsrMenuItem::separator());
+    for (label, icon, kind, disabled) in [
+        (
+            t(L::SE_LOCAL_SMART),
+            IconName::WandSparkles,
+            SubtitleLocalKind::SmartSegment,
+            selection_count == 0,
+        ),
+        (
+            t(L::SE_LOCAL_RETRANSCRIBE),
+            IconName::RefreshCw,
+            SubtitleLocalKind::Retranscribe,
+            selection_count == 0 || !has_media,
+        ),
+        (
+            t(L::SE_LOCAL_REGEN_TIMELINE),
+            IconName::Clock,
+            SubtitleLocalKind::RegenerateTimeline,
+            selection_count == 0 || !has_media,
+        ),
+    ] {
+        let app = app_entity.clone();
+        menu = menu.item(
+            OneAsrMenuItem::new(label.to_owned())
+                .icon(icon)
+                .disabled(disabled)
+                .on_click(move |_, _, cx| {
+                    app.update(cx, |this, cx| this.subtitle_local_start(kind, cx));
+                }),
+        );
+    }
+    menu = menu.item(OneAsrMenuItem::separator());
+    for (label, format) in [
+        (
+            t(L::SE_EXPORT_SELECTED_SRT),
+            oneasr_core::subtitle::finished::FinishedFormat::Srt,
+        ),
+        (
+            t(L::SE_EXPORT_SELECTED_VTT),
+            oneasr_core::subtitle::finished::FinishedFormat::Vtt,
+        ),
+        (
+            t(L::SE_EXPORT_SELECTED_ASS),
+            oneasr_core::subtitle::finished::FinishedFormat::Ass,
+        ),
+    ] {
+        let app = app_entity.clone();
+        menu = menu.item(
+            OneAsrMenuItem::new(label.to_owned())
+                .disabled(selection_count == 0)
+                .on_click(move |_, _, cx| {
+                    app.update(cx, |this, cx| {
+                        this.pick_subtitle_export_selected(format, cx)
+                    });
+                }),
+        );
+    }
+    menu
+}
+
+fn tools_menu_button(
+    app_entity: Entity<OneAsrApp>,
+    selection_count: usize,
+    has_media: bool,
+) -> AnyElement {
+    btn::icon("se-tools-menu", IconName::Ellipsis, t(L::SE_TOOLS))
+        .small()
+        .tooltip(t(L::SE_TOOLS))
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            build_tools_menu(app_entity.clone(), selection_count, has_media, menu)
+        })
+        .into_any_element()
+}
+
+fn render_toolbar(
+    app: &OneAsrApp,
+    width: layout::Width,
+    ink: &crate::design::Ink,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let Some(state) = app.subtitle_state() else {
+        return div().into_any_element();
+    };
+    let title = state.title.clone();
+    let kind_label = state.source_kind_label().to_owned();
+    let cue_summary =
+        i18n::se_cue_summary(state.doc.len(), state.total_units(), state.is_char_based());
+    let doc_meta = format!("{kind_label} · {cue_summary}");
+    let dirty = app.subtitle_dirty();
+    let edit_hint_sample = motion::presence_sample(
+        "se-edit-hint-presence",
+        app.subtitle_edit.is_some(),
+        cx.theme().motion_tokens().duration_fast,
+        window,
+        cx,
+    );
+    let dirty_sample = motion::presence_sample(
+        "se-dirty-presence",
+        dirty,
+        cx.theme().motion_tokens().duration_fast,
+        window,
+        cx,
+    );
+    let selected = state.selected;
+    let selection_count = state.selection_count();
+    let selection_contiguous = state.contiguous_selection();
+    let merge_available = if selection_count >= 2 {
+        matches!(selection_contiguous, Some((start, end)) if end > start)
+    } else {
+        selected.is_some_and(|ix| ix + 1 < state.doc.len())
+    };
+    let has_media = app.style_state().video.is_some() || state.media_path.is_some();
+    let compact = matches!(width, layout::Width::Compact);
+    let actions = toolbar_actions(app, ink, selection_count, selected, merge_available, cx);
+    let tools = tools_menu_button(cx.entity(), selection_count, has_media);
+    div()
+        .id("subtitle-toolbar")
+        .test_support()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .px(px(space::S4))
+        .py(px(space::S2))
+        .border_b_1()
+        .border_color(ink.border)
+        .bg(ink.raised)
+        .child(toolbar_title(title, doc_meta, ink))
+        .when(edit_hint_sample.should_render(), |this| {
+            this.child(toolbar_edit_hint(ink, edit_hint_sample.progress))
+        })
+        .when(dirty_sample.should_render(), |this| {
+            this.child(toolbar_dirty_pill(ink, dirty_sample.progress))
+        })
+        .child(toolbar_close_button(compact, cx))
+        .child(toolbar_style_button(app, compact, cx))
+        .child(div().flex_shrink_0().w(px(1.0)).h(px(16.0)).bg(ink.control))
+        .child(actions)
+        .child(tools)
+        .into_any_element()
+}
+
+fn empty_cue_list(cx: &mut Context<OneAsrApp>) -> AnyElement {
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(space::S4))
+        .child(
+            btn::secondary("se-add-first-cue")
+                .icon(IconName::Plus)
+                .label(t(L::SE_ADD_CUE))
+                .tooltip(t(L::SE_ADD_CUE))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.subtitle_add_cue(window, cx);
+                })),
+        )
+        .into_any_element()
+}
+
+fn cue_item_sizes(
+    app: &OneAsrApp,
+    state: &crate::app::subtitle_edit::SubtitleDocState,
+    window: &Window,
+    tw: f32,
+) -> Rc<Vec<Size<Pixels>>> {
+    Rc::new(
+        state
+            .doc
+            .cues()
+            .iter()
+            .map(|cue| {
+                // 编辑态与展示态同口径按原文折行算高，多行条目不缩行。
+                let lines = wrapped_line_count(&cue.text, cue_text_width_px(app, window, tw));
+                size(px(0.0), px(cue_row_height(lines)))
+            })
+            .collect(),
+    )
+}
+
+fn cue_virtual_list(
+    app: &OneAsrApp,
+    tw: f32,
+    item_sizes: Rc<Vec<Size<Pixels>>>,
+    ink: &crate::design::Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(
+            v_virtual_list(cx.entity(), "subtitle-cues", item_sizes, {
+                move |app, range, window, cx| {
+                    let mut rows = Vec::with_capacity(range.len());
+                    for ix in range {
+                        rows.push(cue_row(app, ix, tw, window, cx));
+                    }
+                    rows
+                }
+            })
+            .track_scroll(&app.subtitle_scroll)
+            .bg(ink.surface),
+        )
+        .child(Scrollbar::vertical(&app.subtitle_scroll))
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn populated_cue_list(
+    app: &OneAsrApp,
+    state: &crate::app::subtitle_edit::SubtitleDocState,
+    layout: &subtitle_style::SubtitleBodyLayout,
+    ink: &crate::design::Ink,
+    tw: f32,
+    item_sizes: Rc<Vec<Size<Pixels>>>,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let char_based = state.is_char_based();
+    let mut list_wrap = div()
+        .id("subtitle-list-wrap")
+        .test_support()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(selection_bar(app, layout, window, cx));
+    if let Some(card) = find_card(app, window, cx) {
+        list_wrap = list_wrap.child(card);
+    }
+    list_wrap = list_wrap
+        .child(header_row(ink, tw, char_based, layout.compact_list))
+        .child(cue_virtual_list(app, tw, item_sizes, ink, cx));
+    if let Some(card) = offset_card(app, window, cx) {
+        list_wrap = list_wrap.child(card);
+    }
+    if let Some(card) = quality_panel(app, window, cx) {
+        list_wrap = list_wrap.child(card);
+    }
+    if let Some(card) = local_preview_card(app, window, cx) {
+        list_wrap = list_wrap.child(card);
+    }
+    list_wrap.into_any_element()
+}
+
+fn render_cue_list_area(
+    app: &OneAsrApp,
+    layout: &subtitle_style::SubtitleBodyLayout,
+    ink: &crate::design::Ink,
+    tw: f32,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let Some(state) = app.subtitle_state() else {
+        return div().into_any_element();
+    };
+    if state.doc.is_empty() {
+        return empty_cue_list(cx);
+    }
+    let item_sizes = cue_item_sizes(app, state, window, tw);
+    populated_cue_list(app, state, layout, ink, tw, item_sizes, window, cx)
+}
+
+fn render_body_row(
+    app: &OneAsrApp,
+    layout: &subtitle_style::SubtitleBodyLayout,
+    list_area: AnyElement,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
     let inspector_open = app.style_state().inspector_open;
     let (inspector_visible, inspector_opacity) =
         subtitle_style::inspector_presence(app, window, cx);
-    let body_row = div()
+    div()
         .relative()
         .flex_1()
         .min_h_0()
@@ -544,7 +863,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .w(px(layout.preview_w))
                 .flex_shrink_0()
                 .min_w_0()
-                .child(subtitle_style::preview(app, layout, window, cx)),
+                .child(subtitle_style::preview(app, *layout, window, cx)),
         )
         .when(layout.show_list, |row| {
             row.child(
@@ -574,7 +893,127 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             } else {
                 row.child(div().absolute().right_0().top_0().bottom_0().child(panel))
             }
-        });
+        })
+        .into_any_element()
+}
+
+fn handle_subtitle_shortcut(
+    this: &mut OneAsrApp,
+    ev: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) {
+    let key = &ev.keystroke;
+    let m = &key.modifiers;
+    // Esc 优先：拖拽 → 浮层 → 多选，文档与撤销栈丝毫不动。
+    if key.key.eq_ignore_ascii_case("escape") {
+        if this.style_state().timeline.cue_drag.is_some() {
+            this.cancel_cue_drag(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if this.subtitle_find.as_ref().is_some_and(|find| find.open) {
+            this.close_subtitle_find(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if this.subtitle_offset_open {
+            this.pick_offset_panel(false, window, cx);
+            this.subtitle_focus.focus(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if this.subtitle_quality_open {
+            this.toggle_subtitle_quality(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if !this.subtitle_text_input_focused(window, cx) && this.collapse_subtitle_selection(cx) {
+            cx.stop_propagation();
+            return;
+        }
+    }
+    if this.subtitle_text_input_focused(window, cx) {
+        return;
+    }
+    // 播放键在捕获阶段处理，避免空格同时激活子按钮。
+    if this.handle_player_key(key, window, cx) {
+        cx.stop_propagation();
+        return;
+    }
+    let list_focused = this.subtitle_focus.is_focused(window);
+    if (m.control || m.platform)
+        && !m.alt
+        && !m.shift
+        && key.key.eq_ignore_ascii_case("c")
+        && list_focused
+    {
+        this.subtitle_copy_text(cx);
+        cx.stop_propagation();
+        return;
+    }
+    if m.shift && !m.control && !m.platform && !m.alt && list_focused {
+        match key.key.as_str() {
+            "up" | "down" => {
+                let delta = if key.key == "down" { 1 } else { -1 };
+                this.extend_subtitle_selection(delta, cx);
+                cx.stop_propagation();
+                return;
+            }
+            "home" | "end" => {
+                this.select_subtitle_to_edge(key.key == "end", cx);
+                cx.stop_propagation();
+                return;
+            }
+            _ => {}
+        }
+    }
+    if m.control
+        || m.alt
+        || m.platform
+        || m.shift
+        || (!list_focused && this.style_state().inspector_open)
+    {
+        return;
+    }
+    match key.key.as_str() {
+        "enter" | "f2" if list_focused => {
+            if let Some(ix) = this.subtitle_state().and_then(|state| state.selected) {
+                this.begin_subtitle_edit(ix, window, cx);
+            }
+        }
+        "up" | "down" if list_focused => {
+            let delta = if key.key == "down" { 1 } else { -1 };
+            this.move_subtitle_selection(delta, cx);
+            if let Some(ms) = this
+                .subtitle_state()
+                .and_then(|s| s.selected.and_then(|ix| s.doc.get(ix)).map(|c| c.start_ms))
+            {
+                this.seek_to_ms(ms as i64, window, cx);
+            }
+        }
+        "delete" | "backspace" if list_focused => this.subtitle_delete_cue(cx),
+        "[" => {
+            this.subtitle_align_cue_edge_to_playhead(true, cx);
+        }
+        "]" => {
+            this.subtitle_align_cue_edge_to_playhead(false, cx);
+        }
+        "s" | "S" => {
+            this.subtitle_split_at_playhead(cx);
+        }
+        _ => return,
+    }
+    cx.stop_propagation();
+}
+
+fn render_editor_root(
+    app: &OneAsrApp,
+    toolbar: AnyElement,
+    body_row: AnyElement,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
     div()
         .flex_1()
         .min_h_0()
@@ -583,63 +1022,17 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex_col()
         .track_focus(&app.subtitle_focus)
         .key_context("SubtitleEdit")
+        .on_action(cx.listener(|this, _: &crate::TranscriptFind, window, cx| {
+            this.open_subtitle_find(false, window, cx);
+        }))
+        .on_action(
+            cx.listener(|this, _: &crate::TranscriptReplace, window, cx| {
+                this.open_subtitle_find(true, window, cx);
+            }),
+        )
         .child(toolbar)
         .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-            // Esc 优先：拖拽中放弃预览，文档与撤销栈丝毫不动。
-            if ev.keystroke.key.eq_ignore_ascii_case("escape")
-                && this.style_state().timeline.cue_drag.is_some()
-            {
-                this.cancel_cue_drag(cx);
-                cx.stop_propagation();
-                return;
-            }
-            if this.subtitle_text_input_focused(window, cx) {
-                return;
-            }
-            // 播放键在捕获阶段处理，避免空格同时激活子按钮。
-            if this.handle_player_key(&ev.keystroke, window, cx) {
-                cx.stop_propagation();
-                return;
-            }
-            let m = &ev.keystroke.modifiers;
-            let list_focused = this.subtitle_focus.is_focused(window);
-            if m.control
-                || m.alt
-                || m.platform
-                || m.shift
-                || (!list_focused && this.style_state().inspector_open)
-            {
-                return;
-            }
-            match ev.keystroke.key.as_str() {
-                "enter" | "f2" if list_focused => {
-                    if let Some(ix) = this.subtitle_state().and_then(|state| state.selected) {
-                        this.begin_subtitle_edit(ix, window, cx);
-                    }
-                }
-                "up" | "down" if list_focused => {
-                    let delta = if ev.keystroke.key == "down" { 1 } else { -1 };
-                    this.move_subtitle_selection(delta, cx);
-                    if let Some(ms) = this
-                        .subtitle_state()
-                        .and_then(|s| s.selected.and_then(|ix| s.doc.get(ix)).map(|c| c.start_ms))
-                    {
-                        this.seek_to_ms(ms as i64, window, cx);
-                    }
-                }
-                "delete" if list_focused => this.subtitle_delete_cue(cx),
-                "[" => {
-                    this.subtitle_align_cue_edge_to_playhead(true, cx);
-                }
-                "]" => {
-                    this.subtitle_align_cue_edge_to_playhead(false, cx);
-                }
-                "s" | "S" => {
-                    this.subtitle_split_at_playhead(cx);
-                }
-                _ => return,
-            }
-            cx.stop_propagation();
+            handle_subtitle_shortcut(this, ev, window, cx);
         }))
         .child(body_row)
         .child(super::subtitle_tracks::tracks(app, window, cx))
@@ -802,6 +1195,95 @@ fn karaoke_highlight_range(enabled: bool, range: Option<Range<usize>>) -> Option
     if enabled { range } else { None }
 }
 
+fn cue_find_highlights(
+    app: &OneAsrApp,
+    ix: usize,
+    cue: &oneasr_core::Cue,
+    ink: &crate::design::Ink,
+    cx: &App,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some(find) = app.subtitle_find.as_ref().filter(|find| find.open) else {
+        return Vec::new();
+    };
+    let query = find.query.read(cx).value().to_string();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let current = app.subtitle_find_current_match(cx);
+    oneasr_core::subtitle::search::find_in_text(&cue.text, &query, find.case_sensitive)
+        .into_iter()
+        .map(|(start, end)| {
+            let is_current = current
+                .as_ref()
+                .is_some_and(|m| m.cue_ix == ix && m.start == start && m.end == end);
+            (
+                start..end,
+                if is_current {
+                    HighlightStyle {
+                        color: Some(ink.on_accent),
+                        background_color: Some(ink.accent),
+                        ..Default::default()
+                    }
+                } else {
+                    HighlightStyle {
+                        background_color: Some(ink.warn_soft),
+                        ..Default::default()
+                    }
+                },
+            )
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cue_row_base(
+    ix: usize,
+    height: f32,
+    compact: bool,
+    bg: gpui_kit::Hsla,
+    index_color: gpui_kit::Hsla,
+    index_bold: bool,
+    leading_bar_px: f32,
+    ink: &crate::design::Ink,
+) -> Stateful<Div> {
+    div()
+        .id(ElementId::Name(format!("cue-{ix}").into()))
+        .relative()
+        .w_full()
+        .h(px(height))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(if compact { space::S2 } else { space::S3 }))
+        .pl(px(space::S4))
+        .pr(px(size::SCROLLBAR_GUTTER + space::S1))
+        .border_b_1()
+        .border_color(ink.border)
+        .bg(bg)
+        .when(leading_bar_px > 0.0, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(leading_bar_px))
+                    .bg(ink.accent),
+            )
+        })
+        .child(
+            div()
+                .w(px(NUM_W))
+                .flex_shrink_0()
+                .text_size(px(fs::META))
+                .text_color(index_color)
+                .when(index_bold, |el| el.font_weight(FontWeight(600.0)))
+                .font_features(crate::design::tabular())
+                .whitespace_nowrap()
+                .child(format!("{}", ix + 1)),
+        )
+}
+
 fn cue_row(
     app: &OneAsrApp,
     ix: usize,
@@ -818,13 +1300,11 @@ fn cue_row(
     };
     let cue = cue.clone();
     let units = state.cue_units(ix);
-    let selected = state.selected == Some(ix);
+    let selected = state.is_selected(ix);
+    let primary = state.selected == Some(ix);
     let now = app.style_state().position_ms;
     let active = cue.start_ms <= now && now < cue.end_ms;
-    // 只有带真实卡拉OK计时的条目才有逐字高亮；普通条目只靠行底色示意播放行，
-    // 绝不按字数估算进度。已唱与当前词同色、只文字变色（不加粗、词不设
-    // 背景——移动小色块即原来的当前词底色）。
-    let highlights: Vec<(Range<usize>, HighlightStyle)> = karaoke_highlight_range(
+    let mut highlights: Vec<(Range<usize>, HighlightStyle)> = karaoke_highlight_range(
         app.effective_style().karaoke_enabled,
         state.highlight_range(&cue, now),
     )
@@ -838,6 +1318,7 @@ fn cue_row(
         )]
     })
     .unwrap_or_default();
+    highlights.extend(cue_find_highlights(app, ix, &cue, &ink, cx));
     let editing = app
         .subtitle_edit
         .as_ref()
@@ -848,9 +1329,6 @@ fn cue_row(
         &cue.text,
         cue_text_width_px(app, window, tw),
     ));
-
-    // 播放中、选中、两者同时：填充、描边和序号各不相同，且都不用左侧色条。
-    // 描边绝对定位，行高不跟着状态跳。
     let chrome = crate::ui::policy::cue_chrome(editing.is_some(), active, selected);
     let bg = match chrome.fill {
         crate::ui::policy::CueFill::Raised => ink.raised,
@@ -864,125 +1342,250 @@ fn cue_row(
     } else {
         ink.faint
     };
-    let mut row = div()
-        .id(ElementId::Name(format!("cue-{ix}").into()))
-        .test_support()
-        .relative()
-        .w_full()
-        .h(px(height))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(if compact { space::S2 } else { space::S3 }))
-        .pl(px(space::S4))
-        .pr(px(size::SCROLLBAR_GUTTER + space::S1))
-        .border_b_1()
-        .border_color(ink.border)
-        .bg(bg)
-        .when(chrome.leading_bar_px > 0.0, |el| {
-            el.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(px(chrome.leading_bar_px))
-                    .bg(ink.accent),
+    let row = cue_row_base(
+        ix,
+        height,
+        compact,
+        bg,
+        index_color,
+        chrome.index_bold,
+        chrome.leading_bar_px,
+        &ink,
+    );
+    if let Some((start_state, end_state, text_state)) = editing {
+        return cue_row_editing(
+            row,
+            ix,
+            tw,
+            compact,
+            height,
+            units,
+            &ink,
+            start_state,
+            end_state,
+            text_state,
+            window,
+            cx,
+        );
+    }
+    let no_primary = app
+        .subtitle_state()
+        .is_some_and(|state| state.selected.is_none());
+    cue_row_view(
+        row, ix, cue, tw, compact, height, active, selected, primary, no_primary, units,
+        highlights, &ink, window, cx,
+    )
+}
+
+fn handle_cue_edit_key(
+    this: &mut OneAsrApp,
+    ev: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) {
+    let key = &ev.keystroke;
+    if key.modifiers.alt
+        && !key.modifiers.control
+        && !key.modifiers.platform
+        && !key.modifiers.shift
+        && matches!(key.key.as_str(), "up" | "down")
+    {
+        cx.stop_propagation();
+        let delta = if key.key == "down" { 1 } else { -1 };
+        this.continue_subtitle_edit(delta, window, cx);
+    } else if key.key.eq_ignore_ascii_case("escape") {
+        cx.stop_propagation();
+        this.cancel_subtitle_edit(cx);
+        this.subtitle_focus.focus(window, cx);
+    } else if key.key == "enter"
+        && (key.modifiers.control || key.modifiers.platform)
+        && !key.modifiers.alt
+    {
+        cx.stop_propagation();
+        this.subtitle_split_edit_at_cursor(window, cx);
+    } else if key.key == "tab"
+        && !key.modifiers.control
+        && !key.modifiers.platform
+        && !key.modifiers.alt
+        && key.modifiers.shift
+    {
+        cycle_edit_field(this, true, window, cx);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cue_row_editing(
+    row: Stateful<Div>,
+    ix: usize,
+    tw: f32,
+    compact: bool,
+    height: f32,
+    units: usize,
+    ink: &crate::design::Ink,
+    start_state: Entity<gpui_kit::component::input::InputState>,
+    end_state: Entity<gpui_kit::component::input::InputState>,
+    text_state: Entity<gpui_kit::component::input::TextareaState>,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let fields = [
+        start_state.read(cx).focus_handle(cx),
+        end_state.read(cx).focus_handle(cx),
+        text_state.read(cx).focus_handle(cx),
+    ];
+    let field = |index: usize| {
+        div()
+            .bg(ink.surface)
+            .rounded(px(radius::CONTROL))
+            .border_1()
+            .border_color(if fields[index].is_focused(window) {
+                ink.accent
+            } else {
+                ink.control
+            })
+    };
+    let time_input = |index, state: &Entity<gpui_kit::component::input::InputState>| {
+        field(index)
+            .w(px(tw))
+            .flex_shrink_0()
+            .px(px(space::S1))
+            .child(
+                Input::new(state)
+                    .px(px(0.))
+                    .text_size(px(fs::META))
+                    .appearance(false)
+                    .focus_bordered(false)
+                    .h(px(28.0)),
             )
-        })
+    };
+    row.test_support()
+        .child(time_input(0, &start_state))
+        .child(time_input(1, &end_state))
+        .child(
+            field(2).flex_1().min_w_0().child(
+                Textarea::new(&text_state)
+                    .small()
+                    .text_size(px(fs::BODY))
+                    .pt(px(2.0))
+                    .appearance(false)
+                    .bordered(false)
+                    .h(px((height - 12.0).max(28.0))),
+            ),
+        )
+        .child(
+            btn::icon(
+                "se-split-at-cursor",
+                IconName::Scissors,
+                t(L::SE_SPLIT_AT_CURSOR),
+            )
+            .small()
+            .tooltip(crate::i18n::shortcut(t(L::SE_SPLIT_AT_CURSOR_TIP)))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.subtitle_split_edit_at_cursor(window, cx);
+            })),
+        )
+        .when(!compact, |row| row.child(count_cell(ix, units, ink.muted)))
         .child(
             div()
-                .w(px(NUM_W))
-                .flex_shrink_0()
-                .text_size(px(fs::META))
-                .text_color(index_color)
-                .when(chrome.index_bold, |el| el.font_weight(FontWeight(600.0)))
-                .font_features(crate::design::tabular())
-                .whitespace_nowrap()
-                .child(format!("{}", ix + 1)),
-        );
-
-    if let Some((start_state, end_state, text_state)) = editing {
-        let fields = [
-            start_state.read(cx).focus_handle(cx),
-            end_state.read(cx).focus_handle(cx),
-            text_state.read(cx).focus_handle(cx),
-        ];
-        let field = |index: usize| {
-            div()
-                .bg(ink.surface)
-                .rounded(px(radius::CONTROL))
+                .absolute()
+                .inset_0()
                 .border_1()
-                .border_color(if fields[index].is_focused(window) {
-                    ink.accent
-                } else {
-                    ink.control
-                })
-        };
-        let time_input = |index, state: &Entity<gpui_kit::component::input::InputState>| {
-            field(index)
-                .w(px(tw))
-                .flex_shrink_0()
-                .px(px(space::S1))
-                .child(
-                    Input::new(state)
-                        .px(px(0.))
-                        .text_size(px(fs::META))
-                        .appearance(false)
-                        .focus_bordered(false)
-                        .h(px(28.0)),
-                )
-        };
-        row = row
-            .child(time_input(0, &start_state))
-            .child(time_input(1, &end_state))
-            .child(
-                field(2).flex_1().min_w_0().child(
-                    Textarea::new(&text_state)
-                        .small()
-                        .text_size(px(fs::BODY))
-                        .pt(px(2.0))
-                        .appearance(false)
-                        .bordered(false)
-                        .h(px((height - 12.0).max(28.0))),
-                ),
-            )
-            .when(!compact, |row| row.child(count_cell(ix, units, ink.muted)))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .border_1()
-                    .border_color(ink.accent.alpha(0.35)),
-            )
-            // Kit 输入框优先分发缩进动作；未绑定动作时由原始按键处理。
-            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                cycle_edit_field(this, false, window, cx)
-            }))
-            .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
-                cycle_edit_field(this, true, window, cx)
-            }))
-            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                let key = &ev.keystroke;
-                if key.key.eq_ignore_ascii_case("escape") {
-                    cx.stop_propagation();
-                    this.cancel_subtitle_edit(cx);
-                    this.subtitle_focus.focus(window, cx);
-                } else if key.key == "tab"
-                    && !key.modifiers.control
-                    && !key.modifiers.platform
-                    && !key.modifiers.alt
-                {
-                    cycle_edit_field(this, key.modifiers.shift, window, cx);
-                }
-            }));
-        return row.into_any_element();
-    }
+                .border_color(ink.accent.alpha(0.35)),
+        )
+        // Kit 输入框优先分发缩进动作；未绑定动作时由原始按键处理。
+        .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+            cycle_edit_field(this, false, window, cx)
+        }))
+        .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
+            cycle_edit_field(this, true, window, cx)
+        }))
+        .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            handle_cue_edit_key(this, ev, window, cx);
+        }))
+        .into_any_element()
+}
 
+fn handle_cue_row_key(
+    this: &mut OneAsrApp,
+    ix: usize,
+    ev: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) {
+    let mods = &ev.keystroke.modifiers;
+    if mods.shift && !mods.control && !mods.platform && !mods.alt {
+        match ev.keystroke.key.as_str() {
+            "up" | "down" => {
+                let delta = if ev.keystroke.key == "down" { 1 } else { -1 };
+                this.extend_subtitle_selection(delta, cx);
+                this.subtitle_focus.focus(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            "home" | "end" => {
+                this.select_subtitle_to_edge(ev.keystroke.key == "end", cx);
+                this.subtitle_focus.focus(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            _ => {}
+        }
+    }
+    match ev.keystroke.key.as_str() {
+        "enter" | "f2" => this.begin_subtitle_edit(ix, window, cx),
+        "delete" | "backspace" => {
+            if !this
+                .subtitle_state()
+                .is_some_and(|state| state.is_selected(ix))
+            {
+                this.select_subtitle_cue(ix, cx);
+            }
+            this.subtitle_delete_cue(cx);
+        }
+        // 行自己拿到焦点时，上下键仍要换条，然后把焦点交回列表。
+        // 下一记方向键走列表的捕获处理，不必每行都停在 Tab 序里。
+        "up" | "down" => {
+            if mods.modified() {
+                return;
+            }
+            let delta = if ev.keystroke.key == "down" { 1 } else { -1 };
+            this.move_subtitle_selection(delta, cx);
+            if let Some(ms) = this.subtitle_state().and_then(|s| {
+                s.selected
+                    .and_then(|index| s.doc.get(index))
+                    .map(|cue| cue.start_ms)
+            }) {
+                this.seek_to_ms(ms as i64, window, cx);
+            }
+            this.subtitle_focus.focus(window, cx);
+        }
+        _ => return,
+    }
+    cx.stop_propagation();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cue_row_view(
+    row: Stateful<Div>,
+    ix: usize,
+    cue: oneasr_core::Cue,
+    tw: f32,
+    compact: bool,
+    height: f32,
+    active: bool,
+    selected: bool,
+    primary: bool,
+    no_primary: bool,
+    units: usize,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    ink: &crate::design::Ink,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
     let aria_label = format!("{} · {}", cue.text.replace('\n', " "), t(L::SE_EDIT_TIP));
     // 只有当前选中行（没有选中时第一条）进 Tab 序。每行都是 Tab 站会把焦点困在列表里。
     // 句柄按条目下标保留：元素上的 tab_index 建的是测试看不见的隐式句柄。
-    let primary_tab = selected || (state.selected.is_none() && ix == 0);
+    let primary_tab = primary || (no_primary && ix == 0);
     let focus = window
         .use_keyed_state(
             ElementId::Name(format!("cue-focus-{ix}").into()),
@@ -993,7 +1596,10 @@ fn cue_row(
         .clone()
         .tab_index(0)
         .tab_stop(primary_tab);
-    row = row
+    let cue_start_ms = cue.start_ms;
+    let cue_text = cue.text.clone();
+    let app_entity = cx.entity();
+    row.test_support()
         .track_focus(&focus)
         .role(Role::Button)
         .aria_label(aria_label)
@@ -1006,58 +1612,53 @@ fn cue_row(
             el.hover(|style| style.bg(ink.hover))
         })
         .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
-            match ev.keystroke.key.as_str() {
-                "enter" | "f2" => this.begin_subtitle_edit(ix, window, cx),
-                "delete" => {
-                    this.select_subtitle_cue(ix, cx);
-                    this.subtitle_delete_cue(cx);
-                }
-                // 行自己拿到焦点时，上下键仍要换条，然后把焦点交回列表。
-                // 下一记方向键走列表的捕获处理，不必每行都停在 Tab 序里。
-                "up" | "down" => {
-                    if ev.keystroke.modifiers.modified() {
-                        return;
-                    }
-                    let delta = if ev.keystroke.key == "down" { 1 } else { -1 };
-                    this.move_subtitle_selection(delta, cx);
-                    if let Some(ms) = this.subtitle_state().and_then(|s| {
-                        s.selected
-                            .and_then(|index| s.doc.get(index))
-                            .map(|cue| cue.start_ms)
-                    }) {
-                        this.seek_to_ms(ms as i64, window, cx);
-                    }
-                    this.subtitle_focus.focus(window, cx);
-                }
-                _ => return,
-            }
-            cx.stop_propagation();
+            handle_cue_row_key(this, ix, ev, window, cx);
         }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                this.prepare_subtitle_context_selection(ix, cx);
+            }),
+        )
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             if matches!(ev,ClickEvent::Keyboard(k) if k.button==KeyboardButton::Space)
                 || !this.commit_and_focus_subtitles(window, cx)
             {
                 return;
             }
-            this.select_subtitle_cue(ix, cx);
-            this.seek_to_ms(cue.start_ms as i64, window, cx);
-            if ev.click_count() >= 2 {
-                this.begin_subtitle_edit(ix, window, cx);
+            let mods = ev.modifiers();
+            let shift = mods.shift;
+            let ctrl_or_cmd = mods.control || mods.platform;
+            let plain = this.click_subtitle_cue(ix, shift, ctrl_or_cmd, cx);
+            if plain {
+                this.seek_to_ms(cue_start_ms as i64, window, cx);
+                if ev.click_count() >= 2 {
+                    this.begin_subtitle_edit(ix, window, cx);
+                }
             }
         }))
-        .when(
-            chrome.border == crate::ui::policy::CueBorder::Accent,
-            |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_1()
-                        .border_color(ink.accent),
-                )
-            },
-        )
-        .child(time_cell(cue.start_ms, tw, ink.muted))
+        .when(active, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .left(px(4.))
+                    .top(px((height / 2.0 - 2.5).max(0.0)))
+                    .w(px(5.))
+                    .h(px(5.))
+                    .rounded_full()
+                    .bg(ink.accent),
+            )
+        })
+        .when(primary, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(ink.accent),
+            )
+        })
+        .child(time_cell(cue_start_ms, tw, ink.muted))
         .child(time_cell(cue.end_ms, tw, ink.muted))
         .child(
             div()
@@ -1066,81 +1667,1056 @@ fn cue_row(
                 .text_size(px(fs::BODY))
                 .text_color(ink.fg)
                 .overflow_hidden()
-                .child(StyledText::new(cue.text.clone()).with_highlights(highlights)),
+                .child(StyledText::new(cue_text).with_highlights(highlights)),
         )
-        .when(!compact, |row| row.child(count_cell(ix, units, ink.muted)));
+        .when(!compact, |row| row.child(count_cell(ix, units, ink.muted)))
+        .context_menu(move |menu, _, cx| cue_context_menu(app_entity.clone(), ix, menu, cx))
+        .into_any_element()
+}
 
-    let edit_at = ix;
-    let edit_handler: MenuHandler =
-        Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.begin_subtitle_edit(edit_at, window, cx)
-        }));
-    let split_at = ix;
-    let split_handler: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.select_subtitle_cue(split_at, cx);
-        this.subtitle_split_cue(cx);
-    }));
-    let merge_at = ix;
-    let merge_handler: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.select_subtitle_cue(merge_at, cx);
-        this.subtitle_merge_cue(cx);
-    }));
-    let align_handler = |start| -> MenuHandler {
-        Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.select_subtitle_cue(ix, cx);
-            this.subtitle_align_cue_edge_to_playhead(start, cx);
-        }))
-    };
-    let align_start = align_handler(true);
-    let align_end = align_handler(false);
-    let delete_at = ix;
-    let delete_handler: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.select_subtitle_cue(delete_at, cx);
-        this.subtitle_delete_cue(cx);
-    }));
-    let has_next = state.doc.get(ix + 1).is_some();
-    row.context_menu(move |menu, _, _| {
-        let edit = edit_handler.clone();
-        let split = split_handler.clone();
-        let merge = merge_handler.clone();
-        let delete = delete_handler.clone();
-        let start = align_start.clone();
-        let end = align_end.clone();
-        menu.item(
-            OneAsrMenuItem::new(t(L::TR_EDIT_LINE))
-                .icon(IconName::PenLine)
-                .on_click(move |e, w, cx| (*edit)(e, w, cx)),
-        )
-        .item(
-            OneAsrMenuItem::new(t(L::SE_SPLIT_CUE))
-                .icon(IconName::Scissors)
-                .on_click(move |e, w, cx| (*split)(e, w, cx)),
-        )
-        .item(
-            OneAsrMenuItem::new(t(L::SE_MERGE_CUE))
-                .icon(IconName::Merge)
-                .disabled(!has_next)
-                .on_click(move |e, w, cx| (*merge)(e, w, cx)),
-        )
-        .item(
-            OneAsrMenuItem::new(t(L::SE_ALIGN_START))
-                .icon(IconName::ArrowLeftToLine)
-                .on_click(move |e, w, cx| (*start)(e, w, cx)),
-        )
-        .item(
-            OneAsrMenuItem::new(t(L::SE_ALIGN_END))
-                .icon(IconName::ArrowRightToLine)
-                .on_click(move |e, w, cx| (*end)(e, w, cx)),
-        )
+fn cue_context_menu_edit_items(
+    app_entity: Entity<OneAsrApp>,
+    ix: usize,
+    menu: OneAsrMenu,
+    sel_count: usize,
+    merge_ready: bool,
+) -> OneAsrMenu {
+    menu.item(
+        OneAsrMenuItem::new(t(L::TR_EDIT_LINE))
+            .icon(IconName::PenLine)
+            .on_click({
+                let app = app_entity.clone();
+                move |_, window, cx| {
+                    app.update(cx, |this, cx| this.begin_subtitle_edit(ix, window, cx));
+                }
+            }),
+    )
+    .item(
+        OneAsrMenuItem::new(t(L::SE_SPLIT_CUE))
+            .icon(IconName::Scissors)
+            .disabled(sel_count >= 2)
+            .on_click({
+                let app = app_entity.clone();
+                move |_, _, cx| {
+                    app.update(cx, |this, cx| {
+                        this.select_subtitle_cue(ix, cx);
+                        this.subtitle_split_cue(cx);
+                    });
+                }
+            }),
+    )
+    .item(
+        OneAsrMenuItem::new(if sel_count >= 2 {
+            t(L::SE_MERGE_SELECTED)
+        } else {
+            t(L::SE_MERGE_CUE)
+        })
+        .icon(IconName::Merge)
+        .disabled(!merge_ready)
+        .on_click({
+            let app = app_entity.clone();
+            move |_, _, cx| {
+                app.update(cx, |this, cx| this.subtitle_merge_cue(cx));
+            }
+        }),
+    )
+    .item(
+        OneAsrMenuItem::new(t(L::SE_ALIGN_START))
+            .icon(IconName::ArrowLeftToLine)
+            .on_click({
+                let app = app_entity.clone();
+                move |_, _, cx| {
+                    app.update(cx, |this, cx| {
+                        this.select_subtitle_cue(ix, cx);
+                        this.subtitle_align_cue_edge_to_playhead(true, cx);
+                    });
+                }
+            }),
+    )
+    .item(
+        OneAsrMenuItem::new(t(L::SE_ALIGN_END))
+            .icon(IconName::ArrowRightToLine)
+            .on_click({
+                let app = app_entity;
+                move |_, _, cx| {
+                    app.update(cx, |this, cx| {
+                        this.select_subtitle_cue(ix, cx);
+                        this.subtitle_align_cue_edge_to_playhead(false, cx);
+                    });
+                }
+            }),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cue_context_menu_actions(
+    app_entity: Entity<OneAsrApp>,
+    menu: OneAsrMenu,
+    sel_count: usize,
+    has_selection: bool,
+    has_media: bool,
+    range_blocked: bool,
+) -> OneAsrMenu {
+    let mut menu = menu
         .item(OneAsrMenuItem::separator())
         .item(
-            OneAsrMenuItem::new(t(L::SE_DELETE_CUE))
-                .icon(IconName::Trash)
-                .danger()
-                .on_click(move |e, w, cx| (*delete)(e, w, cx)),
+            OneAsrMenuItem::new(t(L::SE_COPY_TEXT))
+                .icon(IconName::Copy)
+                .disabled(!has_selection)
+                .on_click({
+                    let app = app_entity.clone();
+                    move |_, _, cx| {
+                        app.update(cx, |this, cx| this.subtitle_copy_text(cx));
+                    }
+                }),
         )
-    })
-    .into_any_element()
+        .item(
+            OneAsrMenuItem::new(t(L::SE_SELECT_ALL))
+                .disabled(!has_selection)
+                .on_click({
+                    let app = app_entity.clone();
+                    move |_, _, cx| {
+                        app.update(cx, |this, cx| this.subtitle_select_all(cx));
+                    }
+                }),
+        )
+        .item(
+            OneAsrMenuItem::new(t(L::SE_COLLAPSE_SELECTION))
+                .disabled(sel_count <= 1)
+                .on_click({
+                    let app = app_entity.clone();
+                    move |_, _, cx| {
+                        app.update(cx, |this, cx| {
+                            this.collapse_subtitle_selection(cx);
+                        });
+                    }
+                }),
+        )
+        .item(
+            OneAsrMenuItem::new(t(L::SE_SELECT_TO_START))
+                .disabled(!has_selection)
+                .on_click({
+                    let app = app_entity.clone();
+                    move |_, _, cx| {
+                        app.update(cx, |this, cx| this.select_subtitle_to_edge(false, cx));
+                    }
+                }),
+        )
+        .item(
+            OneAsrMenuItem::new(t(L::SE_SELECT_TO_END))
+                .disabled(!has_selection)
+                .on_click({
+                    let app = app_entity.clone();
+                    move |_, _, cx| {
+                        app.update(cx, |this, cx| this.select_subtitle_to_edge(true, cx));
+                    }
+                }),
+        )
+        .item(
+            OneAsrMenuItem::new(t(L::SE_PLAY_SELECTION))
+                .icon(IconName::Play)
+                .disabled(!has_selection || range_blocked)
+                .on_click({
+                    let app = app_entity.clone();
+                    move |_, window, cx| {
+                        app.update(cx, |this, cx| this.play_subtitle_selection(window, cx));
+                    }
+                }),
+        )
+        .item(OneAsrMenuItem::separator());
+    for (label, icon, kind, disabled) in [
+        (
+            t(L::SE_LOCAL_SMART),
+            IconName::WandSparkles,
+            SubtitleLocalKind::SmartSegment,
+            !has_selection,
+        ),
+        (
+            t(L::SE_LOCAL_RETRANSCRIBE),
+            IconName::RefreshCw,
+            SubtitleLocalKind::Retranscribe,
+            !has_selection || !has_media,
+        ),
+        (
+            t(L::SE_LOCAL_REGEN_TIMELINE),
+            IconName::Clock,
+            SubtitleLocalKind::RegenerateTimeline,
+            !has_selection || !has_media,
+        ),
+    ] {
+        let app = app_entity.clone();
+        menu = menu.item(
+            OneAsrMenuItem::new(label.to_owned())
+                .icon(icon)
+                .disabled(disabled)
+                .on_click(move |_, _, cx| {
+                    app.update(cx, |this, cx| this.subtitle_local_start(kind, cx));
+                }),
+        );
+    }
+    menu.item(OneAsrMenuItem::separator()).item(
+        OneAsrMenuItem::new(t(L::SE_DELETE_CUE))
+            .icon(IconName::Trash)
+            .danger()
+            .disabled(!has_selection)
+            .on_click({
+                let app = app_entity;
+                move |_, _, cx| {
+                    app.update(cx, |this, cx| this.subtitle_delete_cue(cx));
+                }
+            }),
+    )
+}
+
+fn cue_context_menu(
+    app_entity: Entity<OneAsrApp>,
+    ix: usize,
+    menu: OneAsrMenu,
+    cx: &App,
+) -> OneAsrMenu {
+    let (sel_count, merge_ready, has_selection, has_media, range_blocked) = {
+        let app = app_entity.read(cx);
+        let Some(state) = app.subtitle_state() else {
+            return menu;
+        };
+        let contiguous = state.contiguous_selection();
+        let merge_ready = if state.selection_count() >= 2 {
+            matches!(contiguous, Some((a, b)) if b > a)
+        } else {
+            state.selected.is_some_and(|ix| ix + 1 < state.doc.len())
+        };
+        (
+            state.selection_count(),
+            merge_ready,
+            state.selection_count() > 0,
+            app.style_state().video.is_some() || state.media_path.is_some(),
+            state.selection_count() >= 2 && contiguous.is_none(),
+        )
+    };
+    let menu = cue_context_menu_edit_items(app_entity.clone(), ix, menu, sel_count, merge_ready);
+    cue_context_menu_actions(
+        app_entity,
+        menu,
+        sel_count,
+        has_selection,
+        has_media,
+        range_blocked,
+    )
+}
+
+fn overlay_slide(
+    id: &'static str,
+    open: bool,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> (bool, f32, Pixels) {
+    let rest = px(space::S3);
+    let distance = cx
+        .theme()
+        .motion_tokens()
+        .distance_medium
+        .to_pixels(window.rem_size());
+    let slide = if distance > rest { rest } else { distance };
+    let sample = motion::presence_sample(
+        id,
+        open,
+        cx.theme().motion_tokens().duration_fast,
+        window,
+        cx,
+    );
+    let offset = motion::overlay_slide_offset(id, open, sample.should_render(), -slide, window, cx);
+    (sample.should_render(), sample.progress, offset)
+}
+
+fn selection_bar(
+    app: &OneAsrApp,
+    layout: &subtitle_style::SubtitleBodyLayout,
+    _window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let ink = ink(cx);
+    let Some(state) = app.subtitle_state() else {
+        return div().into_any_element();
+    };
+    let total = state.doc.len();
+    let selected = state.selection_count();
+    let count_text = i18n::se_status_selection(selected, total, app.ui_lang());
+    let range_text = state
+        .selection_time_bounds()
+        .filter(|_| selected >= 2)
+        .map(|(start, end)| i18n::se_status_range(start, end, app.ui_lang()));
+    let job_running = app.subtitle_local_job.is_some();
+    let has_selection = selected > 0;
+    let range_blocked = app.range_playback_blocked();
+    let play_tip = if range_blocked {
+        t(L::SE_RANGE_NEEDS_CONTIGUOUS)
+    } else {
+        t(L::SE_PLAY_SELECTION)
+    };
+    let find_tip = crate::i18n::shortcut(t(L::SE_FIND_TIP));
+    let quality_open = app.subtitle_quality_open;
+    let bar = div()
+        .id("se-selection-bar")
+        .test_support()
+        .aria_label(t(L::SE_SELECTION_ACTIONS))
+        .w_full()
+        .flex_shrink_0()
+        .h(px(34.))
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .pl(px(space::S4))
+        .pr(px(size::SCROLLBAR_GUTTER + space::S1))
+        .border_b_1()
+        .border_color(ink.border)
+        .bg(ink.surface)
+        .child(
+            div()
+                .id("se-selection-count")
+                .test_support()
+                .aria_label(count_text.clone())
+                .flex_shrink_0()
+                .text_size(px(fs::META))
+                .text_color(if selected >= 2 {
+                    ink.accent_fg
+                } else {
+                    ink.muted
+                })
+                .font_features(crate::design::tabular())
+                .child(count_text),
+        )
+        .when_some(range_text.filter(|_| !layout.compact_list), |row, text| {
+            row.child(
+                div()
+                    .id("se-selection-range")
+                    .test_support()
+                    .aria_label(text.clone())
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(fs::META))
+                    .text_color(ink.faint)
+                    .font_features(crate::design::tabular())
+                    .child(text),
+            )
+        })
+        .when(job_running, |row| {
+            row.child(
+                div()
+                    .id("se-local-status")
+                    .test_support()
+                    .flex_shrink_0()
+                    .text_size(px(fs::META))
+                    .text_color(ink.warn)
+                    .child(t(L::SE_LOCAL_RUNNING)),
+            )
+        })
+        .child(div().flex_1().min_w_0())
+        .child(
+            btn::icon("se-selection-find", IconName::Search, find_tip.clone())
+                .small()
+                .w(px(24.))
+                .h(px(24.))
+                .tab_stop(true)
+                .tooltip(find_tip)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.open_subtitle_find(false, window, cx);
+                })),
+        )
+        .child(
+            btn::icon("se-selection-play", IconName::Play, play_tip)
+                .small()
+                .w(px(24.))
+                .h(px(24.))
+                .tab_stop(true)
+                .tooltip(play_tip)
+                .disabled(!has_selection || range_blocked)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.play_subtitle_selection(window, cx);
+                })),
+        )
+        .child(
+            btn::icon(
+                "se-selection-quality",
+                IconName::ListChecks,
+                t(L::SE_QUALITY_TOGGLE),
+            )
+            .small()
+            .w(px(24.))
+            .h(px(24.))
+            .tab_stop(true)
+            .tooltip(t(L::SE_QUALITY_TOGGLE))
+            .toggled(quality_open)
+            .selected(quality_open)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.toggle_subtitle_quality(cx);
+            })),
+        );
+    bar.into_any_element()
+}
+
+fn card_field(
+    input: &Entity<gpui_kit::component::input::InputState>,
+    label: &'static str,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let ink = ink(cx);
+    let focused = input.read(cx).focus_handle(cx).is_focused(window);
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(px(28.))
+        .px(px(space::S2))
+        .flex()
+        .items_center()
+        .rounded(px(radius::CONTROL))
+        .border_1()
+        .border_color(if focused { ink.accent } else { ink.control })
+        .bg(ink.raised)
+        .child(
+            div().flex_1().min_w_0().child(
+                Input::new(input)
+                    .appearance(false)
+                    .focus_bordered(false)
+                    .small()
+                    .px_0()
+                    .aria_label(label),
+            ),
+        )
+}
+
+fn find_card(
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> Option<AnyElement> {
+    let find = app.subtitle_find.as_ref()?;
+    let open = find.open;
+    let (mounted, progress, offset) = overlay_slide("se-find-presence", open, window, cx);
+    if !mounted {
+        return None;
+    }
+    let ink = ink(cx);
+    let query = find.query.read(cx).value().to_string();
+    let matches = app.subtitle_find_matches(cx);
+    let total = matches.len();
+    let current = find.current.min(total.saturating_sub(1));
+    let count_text = if query.is_empty() {
+        String::new()
+    } else if total == 0 {
+        t(L::SE_FIND_NO_MATCH).to_owned()
+    } else {
+        format!("{} / {}", current + 1, total)
+    };
+    let replace = find.replace;
+    let case_sensitive = find.case_sensitive;
+    let selection_only = find.selection_only;
+    let replacement_input = find.replacement.clone();
+    let query_input = find.query.clone();
+    let exiting = !open;
+    let nav_disabled = total == 0 || exiting;
+    let icon_btn = |id: &'static str, icon: IconName, label: &'static str| {
+        btn::icon(id, icon, label)
+            .small()
+            .w(px(24.))
+            .h(px(24.))
+            .tooltip(label)
+    };
+    let _ = offset;
+    let mut card = div()
+        .id("se-find-card")
+        .test_support()
+        .relative()
+        .flex_shrink_0()
+        .w_full()
+        .opacity(progress)
+        .bg(ink.surface)
+        .border_b_1()
+        .border_color(ink.border)
+        .px(px(space::S4))
+        .py(px(space::S2))
+        .flex()
+        .flex_col()
+        .gap(px(space::S2))
+        .when(!exiting, |el| el.occlude())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S1))
+                .child(Icon::new(IconName::Search).xsmall().text_color(ink.faint))
+                .child(card_field(
+                    &find.query,
+                    t(L::SE_FIND_PLACEHOLDER),
+                    window,
+                    cx,
+                ))
+                .when(!count_text.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .id("se-find-count")
+                            .test_support()
+                            .aria_label(count_text.clone())
+                            .flex_shrink_0()
+                            .px(px(space::S1))
+                            .text_size(px(fs::META))
+                            .font_features(crate::design::tabular())
+                            .text_color(if total == 0 { ink.danger } else { ink.muted })
+                            .child(count_text),
+                    )
+                })
+                .child(
+                    icon_btn("se-find-prev", IconName::ChevronUp, t(L::SE_FIND_PREV))
+                        .disabled(nav_disabled)
+                        .when(!exiting, |el| {
+                            el.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.navigate_subtitle_find(true, window, cx);
+                            }))
+                        }),
+                )
+                .child(
+                    icon_btn("se-find-next", IconName::ChevronDown, t(L::SE_FIND_NEXT))
+                        .disabled(nav_disabled)
+                        .when(!exiting, |el| {
+                            el.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.navigate_subtitle_find(false, window, cx);
+                            }))
+                        }),
+                )
+                .child(
+                    icon_btn("se-find-close", IconName::Close, t(L::SE_FIND_CLOSE)).when(
+                        !exiting,
+                        |el| {
+                            el.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.close_subtitle_find(window, cx);
+                            }))
+                        },
+                    ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S1))
+                .flex_wrap()
+                .child(
+                    btn::icon(
+                        "se-find-case",
+                        IconName::CaseSensitive,
+                        t(L::TR_CASE_SENSITIVE),
+                    )
+                    .small()
+                    .w(px(24.))
+                    .h(px(24.))
+                    .tooltip(t(L::TR_CASE_SENSITIVE))
+                    .toggled(case_sensitive)
+                    .selected(case_sensitive)
+                    .when(!exiting, |el| {
+                        el.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            if let Some(find) = this.subtitle_find.as_mut() {
+                                find.case_sensitive = !find.case_sensitive;
+                                find.current = 0;
+                            }
+                            this.locate_subtitle_find_first(window, cx);
+                        }))
+                    }),
+                )
+                .child(
+                    btn::secondary("se-find-selection-only")
+                        .small()
+                        .label(t(L::SE_FIND_SELECTION_ONLY))
+                        .toggled(selection_only)
+                        .selected(selection_only)
+                        .when(!exiting, |el| {
+                            el.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                if let Some(find) = this.subtitle_find.as_mut() {
+                                    find.selection_only = !find.selection_only;
+                                    find.current = 0;
+                                }
+                                this.locate_subtitle_find_first(window, cx);
+                            }))
+                        }),
+                )
+                .child(
+                    btn::secondary("se-find-replace-toggle")
+                        .small()
+                        .label(t(L::SE_FIND_REPLACE_TOGGLE))
+                        .toggled(replace)
+                        .selected(replace)
+                        .tab_stop(true)
+                        .when(!exiting, |el| {
+                            el.on_click(cx.listener({
+                                let replacement_input = replacement_input.clone();
+                                let query_input = query_input.clone();
+                                move |this, _: &ClickEvent, window, cx| {
+                                    let open_replace =
+                                        if let Some(find) = this.subtitle_find.as_mut() {
+                                            find.replace = !find.replace;
+                                            find.replace
+                                        } else {
+                                            return;
+                                        };
+                                    cx.notify();
+                                    if open_replace {
+                                        replacement_input
+                                            .read(cx)
+                                            .focus_handle(cx)
+                                            .focus(window, cx);
+                                    } else {
+                                        query_input.read(cx).focus_handle(cx).focus(window, cx);
+                                    }
+                                }
+                            }))
+                        }),
+                ),
+        )
+        .when(replace, |card| {
+            card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S1))
+                    .child(card_field(
+                        &find.replacement,
+                        t(L::SE_REPLACE_PLACEHOLDER),
+                        window,
+                        cx,
+                    ))
+                    .child(
+                        btn::secondary("se-find-replace-one")
+                            .small()
+                            .label(t(L::SE_FIND_REPLACE_ONE))
+                            .disabled(exiting)
+                            .when(!exiting, |el| {
+                                el.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.replace_subtitle_matches(false, window, cx);
+                                }))
+                            }),
+                    )
+                    .child(
+                        btn::secondary("se-find-replace-all")
+                            .small()
+                            .label(t(L::SE_FIND_REPLACE_ALL))
+                            .disabled(exiting)
+                            .when(!exiting, |el| {
+                                el.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.replace_subtitle_matches(true, window, cx);
+                                }))
+                            }),
+                    ),
+            )
+        });
+    let _ = &mut card;
+    Some(card.into_any_element())
+}
+
+fn offset_card(
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> Option<AnyElement> {
+    let input = app.subtitle_offset_input.as_ref()?;
+    let open = app.subtitle_offset_open;
+    let (mounted, progress, offset) = overlay_slide("se-offset-presence", open, window, cx);
+    if !mounted {
+        return None;
+    }
+    let ink = ink(cx);
+    let exiting = !open;
+    Some(
+        div()
+            .id("se-offset-card")
+            .test_support()
+            .absolute()
+            .opacity(progress)
+            .top(px(space::S2) + offset)
+            .right(px(space::S3))
+            .w(px(300.))
+            .max_w_full()
+            .bg(ink.surface)
+            .border_1()
+            .border_color(ink.border)
+            .rounded(px(radius::CARD))
+            .shadow_md()
+            .p(px(space::S3))
+            .flex()
+            .flex_col()
+            .gap(px(space::S2))
+            .when(!exiting, |el| el.occlude())
+            .child(
+                div()
+                    .text_size(px(fs::META))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(ink.fg)
+                    .child(t(L::SE_OFFSET_TITLE)),
+            )
+            .child(
+                div()
+                    .text_size(px(fs::META))
+                    .text_color(ink.muted)
+                    .child(t(L::SE_OFFSET_HINT)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S1))
+                    .child(card_field(input, t(L::SE_OFFSET_PLACEHOLDER), window, cx))
+                    .child(
+                        btn::ghost("se-offset-minus")
+                            .small()
+                            .label("-100 ms")
+                            .accessibility_label(t(L::SE_SHIFT_EARLIER))
+                            .tooltip(t(L::SE_SHIFT_EARLIER))
+                            .tab_stop(true)
+                            .disabled(exiting)
+                            .when(!exiting, |el| {
+                                el.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.step_subtitle_offset_input(-100, window, cx);
+                                }))
+                            }),
+                    )
+                    .child(
+                        btn::ghost("se-offset-plus")
+                            .small()
+                            .label("+100 ms")
+                            .accessibility_label(t(L::SE_SHIFT_LATER))
+                            .tooltip(t(L::SE_SHIFT_LATER))
+                            .tab_stop(true)
+                            .disabled(exiting)
+                            .when(!exiting, |el| {
+                                el.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.step_subtitle_offset_input(100, window, cx);
+                                }))
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(space::S1))
+                    .child(
+                        btn::ghost("se-offset-cancel")
+                            .small()
+                            .label(t(L::SE_LOCAL_CANCEL))
+                            .tab_stop(true)
+                            .when(!exiting, |el| {
+                                el.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.pick_offset_panel(false, window, cx);
+                                }))
+                            }),
+                    )
+                    .child(
+                        btn::primary("se-offset-apply")
+                            .small()
+                            .label(t(L::SE_OFFSET_APPLY))
+                            .tab_stop(true)
+                            .disabled(exiting)
+                            .when(!exiting, |el| {
+                                el.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.apply_subtitle_offset_input(window, cx);
+                                }))
+                            }),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+fn quality_kind_label(kind: QualityIssueKind) -> &'static str {
+    match kind {
+        QualityIssueKind::EmptyText => t(L::SE_QUALITY_EMPTY_TEXT),
+        QualityIssueKind::TimeOrder => t(L::SE_QUALITY_TIME_ORDER),
+        QualityIssueKind::TooShort => t(L::SE_QUALITY_TOO_SHORT),
+        QualityIssueKind::Overlap => t(L::SE_QUALITY_OVERLAP),
+        QualityIssueKind::TooLong => t(L::SE_QUALITY_TOO_LONG),
+        QualityIssueKind::FastReading => t(L::SE_QUALITY_FAST_READING),
+    }
+}
+
+fn quality_panel(
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> Option<AnyElement> {
+    let open = app.subtitle_quality_open;
+    let (mounted, progress, offset) = overlay_slide("se-quality-presence", open, window, cx);
+    if !mounted {
+        return None;
+    }
+    let ink = ink(cx);
+    let issues = app.subtitle_quality_issues();
+    let count_text = if issues.is_empty() {
+        t(L::SE_QUALITY_CLEAN).to_owned()
+    } else {
+        i18n::se_quality_count(issues.len(), app.ui_lang())
+    };
+    let exiting = !open;
+    let mut rows = div().flex().flex_col().gap(px(2.));
+    if issues.is_empty() {
+        rows = rows.child(
+            div()
+                .id("se-quality-empty")
+                .test_support()
+                .py(px(space::S2))
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(t(L::SE_QUALITY_EMPTY)),
+        );
+    } else {
+        for (n, issue) in issues.iter().enumerate() {
+            let ix = issue.cue_ix;
+            rows = rows.child(
+                div()
+                    .id(ElementId::Name(format!("se-quality-issue-{n}").into()))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(format!("#{} · {}", ix + 1, quality_kind_label(issue.kind)))
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S2))
+                    .px(px(space::S2))
+                    .py(px(4.))
+                    .rounded(px(radius::CONTROL))
+                    .hover(|s| s.bg(ink.hover))
+                    .when(!exiting, |el| {
+                        el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.jump_to_subtitle_issue(ix, window, cx);
+                        }))
+                    })
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(fs::META))
+                            .text_color(ink.accent_fg)
+                            .font_features(crate::design::tabular())
+                            .child(format!("#{}", ix + 1)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(fs::META))
+                            .text_color(ink.fg)
+                            .child(quality_kind_label(issue.kind)),
+                    ),
+            );
+        }
+    }
+    Some(
+        div()
+            .id("se-quality-panel")
+            .test_support()
+            .absolute()
+            .opacity(progress)
+            .top(px(space::S2) + offset)
+            .right(px(space::S3))
+            .w(px(300.))
+            .max_w_full()
+            .bg(ink.surface)
+            .border_1()
+            .border_color(ink.border)
+            .rounded(px(radius::CARD))
+            .shadow_md()
+            .p(px(space::S2))
+            .flex()
+            .flex_col()
+            .gap(px(space::S2))
+            .when(!exiting, |el| el.occlude())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S2))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(fs::META))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(ink.fg)
+                            .child(t(L::SE_QUALITY_TITLE)),
+                    )
+                    .child(
+                        div()
+                            .id("se-quality-count")
+                            .test_support()
+                            .aria_label(count_text.clone())
+                            .flex_shrink_0()
+                            .text_size(px(fs::META))
+                            .text_color(if issues.is_empty() {
+                                ink.muted
+                            } else {
+                                ink.warn
+                            })
+                            .font_features(crate::design::tabular())
+                            .child(count_text),
+                    )
+                    .child(
+                        btn::icon("se-quality-close", IconName::Close, t(L::SE_FIND_CLOSE))
+                            .small()
+                            .w(px(22.))
+                            .h(px(22.))
+                            .when(!exiting, |el| {
+                                el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.toggle_subtitle_quality(cx);
+                                }))
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("se-quality-scroll")
+                    .max_h(px(280.))
+                    .overflow_y_scroll()
+                    .child(rows),
+            )
+            .into_any_element(),
+    )
+}
+
+fn local_preview_card(
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> Option<AnyElement> {
+    let preview = app.subtitle_local_preview.as_ref()?;
+    let (mounted, progress, offset) = overlay_slide("se-local-preview-presence", true, window, cx);
+    if !mounted {
+        return None;
+    }
+    let ink = ink(cx);
+    let kind_label = preview.kind.label();
+    let lang = app.ui_lang();
+    let (start, end) = preview.range;
+    let range_label = i18n::se_status_range(
+        preview.original.first().map(|c| c.start_ms).unwrap_or(0),
+        preview.original.last().map(|c| c.end_ms).unwrap_or(0),
+        lang,
+    );
+    let before_count = i18n::se_local_cues(preview.original.len(), lang);
+    let after_count = i18n::se_local_cues(preview.new_cues.len(), lang);
+    let mut preview_rows = div().flex().flex_col().gap(px(2.));
+    for (n, cue) in preview.new_cues.iter().take(12).enumerate() {
+        preview_rows = preview_rows.child(
+            div()
+                .id(ElementId::Name(format!("se-local-preview-row-{n}").into()))
+                .test_support()
+                .flex()
+                .items_start()
+                .gap(px(space::S2))
+                .text_size(px(fs::META))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(ink.faint)
+                        .font_features(crate::design::tabular())
+                        .child(format!("{}", n + 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(ink.fg)
+                        .child(cue.text.replace('\n', " ")),
+                ),
+        );
+    }
+    Some(
+        div()
+            .id("se-local-preview")
+            .test_support()
+            .absolute()
+            .opacity(progress)
+            .top(px(space::S2) + offset)
+            .right(px(space::S3))
+            .w(px(360.))
+            .max_w_full()
+            .bg(ink.surface)
+            .border_1()
+            .border_color(ink.border)
+            .rounded(px(radius::CARD))
+            .shadow_md()
+            .p(px(space::S3))
+            .flex()
+            .flex_col()
+            .gap(px(space::S2))
+            .occlude()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S2))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(fs::META))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(ink.fg)
+                            .child(format!("{} · {kind_label}", t(L::SE_LOCAL_PREVIEW))),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(fs::META))
+                            .text_color(ink.muted)
+                            .font_features(crate::design::tabular())
+                            .child(format!("#{}–#{} · {range_label}", start + 1, end + 1)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S3))
+                    .text_size(px(fs::META))
+                    .text_color(ink.muted)
+                    .child(format!(
+                        "{} {before_count} → {after_count}",
+                        t(L::SE_LOCAL_AFTER)
+                    )),
+            )
+            .child(
+                div()
+                    .id("se-local-preview-scroll")
+                    .max_h(px(180.))
+                    .overflow_y_scroll()
+                    .child(preview_rows),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(space::S2))
+                    .child(
+                        btn::ghost("se-local-cancel")
+                            .small()
+                            .label(t(L::SE_LOCAL_CANCEL))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.cancel_subtitle_local(cx);
+                            })),
+                    )
+                    .child(
+                        btn::primary("se-local-apply")
+                            .small()
+                            .label(t(L::SE_LOCAL_APPLY))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.confirm_subtitle_local(cx);
+                            })),
+                    ),
+            )
+            .into_any_element(),
+    )
 }
 
 fn time_cell(ms: u64, tw: f32, color: gpui_kit::Hsla) -> Div {

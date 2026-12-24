@@ -48,6 +48,8 @@ pub(crate) struct CueDragState {
     pub preview_end_ms: u64,
     pub moved: bool,
     pub snap: Option<SnapHit>,
+    /// 整组拖动时的已钳制位移（单条拖动为 0）。
+    pub group_delta_ms: i64,
 }
 
 /// 一段左闭右闭的可见时间范围（毫秒）。
@@ -765,6 +767,7 @@ mod tests {
             preview_end_ms: end,
             moved: true,
             snap: None,
+            group_delta_ms: 0,
         }
     }
 

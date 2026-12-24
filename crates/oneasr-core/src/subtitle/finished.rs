@@ -13,6 +13,8 @@
 //! timeline JSON 重新生成一次成品条目（或在编辑器里点「重新生成」），
 //! 生成后一切编辑都只动本模块的条目，不再回 timeline。
 
+use std::collections::BTreeMap;
+
 use crate::subtitle::styled::{AssStyle, oneasr_style_comment};
 use crate::text_script::TextScript;
 use crate::timeline::{Cue, Timeline};
@@ -473,6 +475,327 @@ impl FinishedDoc {
             ],
         );
         true
+    }
+
+    /// 批量删除若干条（任意下标；重复与越界忽略）：整批只记一步撤销，
+    /// 未删条目的逐条样式与逐字计时键原样保留。
+    pub fn delete_many(&mut self, indices: &[usize]) -> bool {
+        let mut idxs: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&ix| ix < self.cues.len())
+            .collect();
+        idxs.sort_unstable();
+        idxs.dedup();
+        if idxs.is_empty() {
+            return false;
+        }
+        let start = idxs[0];
+        let end = *idxs.last().unwrap_or(&start);
+        let mut removed = idxs.into_iter().peekable();
+        let mut before = Vec::with_capacity(end - start + 1);
+        let mut after = Vec::new();
+        let mut before_styles = Vec::with_capacity(end - start + 1);
+        let mut after_styles = Vec::new();
+        for ix in start..=end {
+            before.push(self.cues[ix].clone());
+            before_styles.push(self.cue_styles[ix].clone());
+            if removed.peek() == Some(&ix) {
+                removed.next();
+                continue;
+            }
+            after.push(self.cues[ix].clone());
+            after_styles.push(self.cue_styles[ix].clone());
+        }
+        self.apply_patch(Patch::Cues {
+            start,
+            before,
+            after,
+            before_styles,
+            after_styles,
+        });
+        true
+    }
+
+    /// 连续合并 `start..=end`：时间取并集、文字按书写体系拼接，样式沿用
+    /// 区间内第一条非空覆盖（与两条合并的规则一致）。整段只记一步撤销。
+    pub fn merge_range(&mut self, start: usize, end: usize) -> bool {
+        if start >= end || end >= self.cues.len() {
+            return false;
+        }
+        let before: Vec<Cue> = self.cues[start..=end].to_vec();
+        let before_styles: Vec<Option<AssStyle>> = self.cue_styles[start..=end].to_vec();
+        let mut merged = before[0].clone();
+        merged.start_ms = before.iter().map(|c| c.start_ms).min().unwrap_or(0);
+        merged.end_ms = before.iter().map(|c| c.end_ms).max().unwrap_or(0);
+        merged.text = before
+            .iter()
+            .map(|c| c.text.as_str())
+            .fold(String::new(), |acc, text| join_texts(&acc, text));
+        let style = before_styles.iter().find_map(|s| s.clone());
+        self.apply_patch(Patch::Cues {
+            start,
+            before,
+            after: vec![merged],
+            before_styles,
+            after_styles: vec![style],
+        });
+        true
+    }
+
+    /// 批量改正文（查找替换全部）：只替换给定条目，时间、样式覆盖与
+    /// 其它条目的逐字计时都不动；整批只记一步撤销。
+    pub fn set_texts(&mut self, edits: &[(usize, String)]) -> bool {
+        let mut map: BTreeMap<usize, String> = BTreeMap::new();
+        for (ix, text) in edits {
+            if *ix < self.cues.len() {
+                map.insert(*ix, text.clone());
+            }
+        }
+        let changed: Vec<usize> = map
+            .iter()
+            .filter(|(ix, text)| self.cues[**ix].text != **text)
+            .map(|(ix, _)| *ix)
+            .collect();
+        if changed.is_empty() {
+            return false;
+        }
+        let start = changed[0];
+        let end = *changed.last().unwrap_or(&start);
+        let before = self.cues[start..=end].to_vec();
+        let before_styles = self.cue_styles[start..=end].to_vec();
+        let mut after = before.clone();
+        for (ix, text) in map {
+            if (start..=end).contains(&ix) {
+                after[ix - start].text = text;
+            }
+        }
+        let after_styles = before_styles.clone();
+        self.apply_patch(Patch::Cues {
+            start,
+            before,
+            after,
+            before_styles,
+            after_styles,
+        });
+        true
+    }
+
+    /// 给一组条目设置或清除逐条样式覆盖：整批只记一步撤销，其余条目不动。
+    pub fn set_cue_styles(&mut self, indices: &[usize], style: Option<AssStyle>) -> bool {
+        let mut idxs: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&ix| ix < self.cues.len())
+            .collect();
+        idxs.sort_unstable();
+        idxs.dedup();
+        if idxs.is_empty() {
+            return true;
+        }
+        let after_one = style.map(AssStyle::clamped);
+        let before: Vec<Option<AssStyle>> =
+            idxs.iter().map(|&ix| self.cue_styles[ix].clone()).collect();
+        let after: Vec<Option<AssStyle>> = idxs.iter().map(|_| after_one.clone()).collect();
+        if before == after {
+            return true;
+        }
+        self.apply_patch(Patch::CueStyles {
+            indices: idxs,
+            before,
+            after,
+        });
+        true
+    }
+
+    /// 把一组条目整体平移 `delta_ms` 时允许的位移：不能把任何条目推到负时间，
+    /// 不能穿透未选中的相邻条目，也不能加重已有重叠。已有重叠时只允许朝
+    /// 消除重叠的方向移动（左压到前一条则禁左，右压到后一条则禁右）。
+    /// 返回值钳在安全区间内；非法输入回 0。
+    pub fn clamp_group_shift(cues: &[Cue], indices: &[usize], delta_ms: i64) -> i64 {
+        let mut idxs: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&ix| ix < cues.len())
+            .collect();
+        idxs.sort_unstable();
+        idxs.dedup();
+        if idxs.is_empty() {
+            return 0;
+        }
+        let mut selected_mask = vec![false; cues.len()];
+        for &ix in &idxs {
+            selected_mask[ix] = true;
+        }
+        let mut prefix_max_end: Vec<Option<u64>> = vec![None; cues.len()];
+        let mut max_end: Option<u64> = None;
+        for (ix, cue) in cues.iter().enumerate() {
+            prefix_max_end[ix] = max_end;
+            if !selected_mask[ix] {
+                max_end = Some(max_end.map_or(cue.end_ms, |end| end.max(cue.end_ms)));
+            }
+        }
+        let mut suffix_min_start: Vec<Option<u64>> = vec![None; cues.len()];
+        let mut min_start: Option<u64> = None;
+        for ix in (0..cues.len()).rev() {
+            suffix_min_start[ix] = min_start;
+            if !selected_mask[ix] {
+                min_start =
+                    Some(min_start.map_or(cues[ix].start_ms, |start| start.min(cues[ix].start_ms)));
+            }
+        }
+        let mut lo = i64::MIN / 4;
+        let mut hi = i64::MAX / 4;
+        for &ix in &idxs {
+            let cue = &cues[ix];
+            lo = lo.max(-(cue.start_ms as i64));
+            if let Some(prev_end) = prefix_max_end[ix] {
+                let boundary = prev_end as i64 - cue.start_ms as i64;
+                // 已与前面的未选条目重叠/相接时禁止继续向左；有间隙时可左移
+                // 到刚好贴上，不能穿过去。
+                lo = lo.max(if boundary >= 0 { 0 } else { boundary });
+            }
+            if let Some(next_start) = suffix_min_start[ix] {
+                let boundary = next_start as i64 - cue.end_ms as i64;
+                // 已与后面的未选条目重叠/相接时禁止继续向右；有间隙时可右移
+                // 到刚好贴上，不能穿过去。
+                hi = hi.min(if boundary <= 0 { 0 } else { boundary });
+            }
+        }
+        if lo > hi {
+            return 0;
+        }
+        delta_ms.clamp(lo, hi)
+    }
+
+    /// 批量平移一组条目的时间（同一补丁、一步撤销）。返回实际位移；
+    /// 位移被钳成 0 或没有有效条目时返回 None，不留痕。
+    pub fn shift_times(&mut self, indices: &[usize], delta_ms: i64) -> Option<i64> {
+        let mut idxs: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&ix| ix < self.cues.len())
+            .collect();
+        idxs.sort_unstable();
+        idxs.dedup();
+        if idxs.is_empty() {
+            return None;
+        }
+        let applied = Self::clamp_group_shift(&self.cues, &idxs, delta_ms);
+        if applied == 0 {
+            return None;
+        }
+        let start = idxs[0];
+        let end = *idxs.last().unwrap_or(&start);
+        let before = self.cues[start..=end].to_vec();
+        let before_styles = self.cue_styles[start..=end].to_vec();
+        let mut after = before.clone();
+        for &ix in &idxs {
+            let slot = &mut after[ix - start];
+            slot.start_ms = (slot.start_ms as i64 + applied) as u64;
+            slot.end_ms = (slot.end_ms as i64 + applied) as u64;
+        }
+        let after_styles = before_styles.clone();
+        self.apply_patch(Patch::Cues {
+            start,
+            before,
+            after,
+            before_styles,
+            after_styles,
+        });
+        Some(applied)
+    }
+
+    /// 用新条目替换 `start..=end`（局部重新断句/转写/生成时间轴共用）：
+    /// 新条目继承区间首条的逐条样式覆盖，整段只记一步撤销；未涉及的条目
+    /// 及其逐字计时原样保留。
+    pub fn replace_range(&mut self, start: usize, end: usize, new_cues: Vec<Cue>) -> bool {
+        if start >= self.cues.len() || end < start || end >= self.cues.len() {
+            return false;
+        }
+        let before = self.cues[start..=end].to_vec();
+        let before_styles = self.cue_styles[start..=end].to_vec();
+        let inherited = self.cue_styles[start].clone();
+        // 同条数替换（如局部重算时间轴）逐条保留原样式；条数变化时
+        // 新条目继承区间首条样式，与拆分口径一致。
+        let after_styles = if new_cues.len() == before.len() {
+            before_styles.clone()
+        } else {
+            vec![inherited; new_cues.len()]
+        };
+        if before == new_cues && before_styles == after_styles {
+            return false;
+        }
+        self.apply_patch(Patch::Cues {
+            start,
+            before,
+            after: new_cues,
+            before_styles,
+            after_styles,
+        });
+        true
+    }
+
+    /// 在正文的字节光标处把一条拆成两条：时间按光标前字符占比切分，
+    /// 样式覆盖复制给两段，只记一步撤销；切不出非空两段时返回 None。
+    pub fn split_at_text(&mut self, ix: usize, byte_offset: usize) -> Option<usize> {
+        let cue = self.cues.get(ix)?.clone();
+        self.split_at_text_with(ix, &cue.text, byte_offset, cue.start_ms, cue.end_ms)
+    }
+
+    /// 同上，但用编辑框里尚未提交的正文与时间作为切分输入（一次补丁落地）。
+    pub fn split_at_text_with(
+        &mut self,
+        ix: usize,
+        text: &str,
+        byte_offset: usize,
+        start_ms: u64,
+        end_ms: u64,
+    ) -> Option<usize> {
+        let original = self.cues.get(ix)?.clone();
+        if end_ms < start_ms {
+            return None;
+        }
+        let dur = end_ms.saturating_sub(start_ms);
+        if dur < 2 {
+            return None;
+        }
+        let mut offset = byte_offset.min(text.len());
+        while offset > 0 && !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let left = text[..offset].trim().to_string();
+        let right = text[offset..].trim().to_string();
+        if left.is_empty() || right.is_empty() {
+            return None;
+        }
+        let total_chars = text.chars().count().max(1) as u128;
+        let left_chars = text[..offset].chars().count() as u128;
+        let at_ms = start_ms + ((dur as u128 * left_chars) / total_chars) as u64;
+        let at_ms = at_ms.clamp(start_ms + 1, end_ms - 1);
+        let style = self.cue_styles[ix].clone();
+        let after = vec![
+            Cue {
+                index: original.index,
+                start_ms,
+                end_ms: at_ms,
+                text: left,
+            },
+            Cue {
+                index: ix + 2,
+                start_ms: at_ms,
+                end_ms,
+                text: right,
+            },
+        ];
+        self.apply_patch(Patch::Cues {
+            start: ix,
+            before: vec![original],
+            after,
+            before_styles: vec![style.clone()],
+            after_styles: vec![style.clone(), style],
+        });
+        Some(ix + 1)
     }
 
     /// 整表替换（从 timeline 重新生成时用）：补丁范围是整表（唯一例外，
@@ -1241,6 +1564,189 @@ mod tests {
             end_ms,
             text: text.to_string(),
         }
+    }
+
+    #[test]
+    fn batch_delete_merge_and_texts_are_one_undo_step_and_keep_styles() {
+        let style = AssStyle {
+            font_size: 80.0,
+            ..Default::default()
+        };
+        let mut d = FinishedDoc::new_with_styles(
+            vec![
+                cue(0, 1000, "一"),
+                cue(1000, 2000, "二"),
+                cue(2000, 3000, "三"),
+                cue(3000, 4000, "四"),
+            ],
+            AssStyle::default(),
+            vec![Some(style.clone()), None, None, None],
+        );
+        // 批删两条（非连续）只一步撤销，且保留剩余条目的样式覆盖。
+        assert!(d.delete_many(&[1, 3]));
+        assert_eq!(d.len(), 2);
+        assert_eq!(d.cue_style(0), Some(&style));
+        assert!(d.undo());
+        assert_eq!(d.len(), 4);
+        assert_eq!(d.cue_style(0), Some(&style));
+        assert!(!d.can_undo());
+
+        // 连续合并 0..=2 只一步撤销，文字按中文直接相连、时间取并集、沿用首条样式。
+        assert!(d.merge_range(0, 2));
+        assert_eq!(d.len(), 2);
+        assert_eq!(d.get(0).unwrap().text, "一二三");
+        assert_eq!(d.get(0).unwrap().start_ms, 0);
+        assert_eq!(d.get(0).unwrap().end_ms, 3000);
+        assert_eq!(d.cue_style(0), Some(&style));
+        assert!(d.undo());
+        assert_eq!(d.len(), 4);
+
+        // 批量改正文（替换全部）保留时间与样式、只一步撤销。
+        assert!(d.set_texts(&[(0, "改一".into()), (2, "改三".into())]));
+        assert_eq!(d.get(0).unwrap().text, "改一");
+        assert_eq!(d.get(2).unwrap().text, "改三");
+        assert_eq!(d.get(0).unwrap().start_ms, 0);
+        assert_eq!(d.cue_style(0), Some(&style));
+        assert!(d.undo());
+        assert_eq!(d.get(0).unwrap().text, "一");
+    }
+
+    #[test]
+    fn batch_style_and_shift_are_single_patches_with_bounds() {
+        let style = AssStyle {
+            bold: true,
+            ..Default::default()
+        };
+        let mut d = FinishedDoc::new(vec![
+            cue(1000, 2000, "a"),
+            cue(2000, 3000, "b"),
+            cue(3000, 4000, "c"),
+        ]);
+        assert!(d.set_cue_styles(&[0, 2], Some(style.clone())));
+        assert_eq!(d.cue_style(0), Some(&style));
+        assert_eq!(d.cue_style(1), None);
+        assert_eq!(d.cue_style(2), Some(&style));
+        assert!(d.undo());
+        assert!(d.cue_style(0).is_none() && d.cue_style(2).is_none());
+
+        // 负时间与相邻未选条目都限制整组位移；整组只一步撤销。
+        let clamped = FinishedDoc::clamp_group_shift(d.cues(), &[0, 1], -5000);
+        assert_eq!(clamped, -1000, "不能把首条推到负时间");
+        assert_eq!(
+            FinishedDoc::clamp_group_shift(d.cues(), &[1], 5000),
+            0,
+            "不能撞进下一条"
+        );
+        assert_eq!(d.shift_times(&[0, 1], 5000), None);
+        assert_eq!(d.shift_times(&[0, 1], -500), Some(-500));
+        assert_eq!(d.get(0).unwrap().start_ms, 500);
+        assert_eq!(d.get(1).unwrap().end_ms, 2500);
+        assert!(d.undo());
+        assert_eq!(d.get(0).unwrap().start_ms, 1000);
+    }
+
+    #[test]
+    fn clamp_group_shift_relieves_existing_overlap_without_crossing_neighbors() {
+        // 选中条 500..1500 已与前面的未选条 0..1000 重叠：向左会加重重叠，必须钳 0；
+        // 向右是消除重叠的方向，允许到刚好贴上后一条 2000..3000。
+        let cues = vec![
+            cue(0, 1000, "前"),
+            cue(500, 1500, "选"),
+            cue(2000, 3000, "后"),
+        ];
+        assert_eq!(FinishedDoc::clamp_group_shift(&cues, &[1], -100), 0);
+        assert_eq!(FinishedDoc::clamp_group_shift(&cues, &[1], 200), 200);
+        assert_eq!(FinishedDoc::clamp_group_shift(&cues, &[1], 2000), 500);
+
+        // 选中条已与后一条重叠：向右加重/穿透必须钳 0；向左可消除重叠。
+        let cues = vec![
+            cue(0, 500, "前"),
+            cue(1000, 2000, "选"),
+            cue(1700, 2600, "后"),
+        ];
+        assert_eq!(FinishedDoc::clamp_group_shift(&cues, &[1], 100), 0);
+        assert_eq!(FinishedDoc::clamp_group_shift(&cues, &[1], -100), -100);
+        // 左移受前一条间隙与负时间双重约束：前条到 500，选中 1000..2000，
+        // 可左移到 500（-500），再往前不行。
+        assert_eq!(FinishedDoc::clamp_group_shift(&cues, &[1], -500), -500);
+        assert_eq!(FinishedDoc::clamp_group_shift(&cues, &[1], -900), -500);
+
+        // 两侧都已有重叠：任何方向都会加重一侧，只能原地不动。
+        let cues = vec![
+            cue(0, 1200, "前"),
+            cue(500, 1500, "选"),
+            cue(1300, 2000, "后"),
+        ];
+        assert_eq!(FinishedDoc::clamp_group_shift(&cues, &[1], -100), 0);
+        assert_eq!(FinishedDoc::clamp_group_shift(&cues, &[1], 100), 0);
+
+        // 非连续多选：中间未选条挡住右移，左移不能穿过前一条。
+        let cues = vec![
+            cue(0, 400, "前"),
+            cue(600, 900, "选1"),
+            cue(1000, 1300, "中"),
+            cue(1400, 1700, "选2"),
+        ];
+        assert_eq!(FinishedDoc::clamp_group_shift(&cues, &[1, 3], 100), 100);
+        assert_eq!(FinishedDoc::clamp_group_shift(&cues, &[1, 3], 300), 100);
+        assert_eq!(FinishedDoc::clamp_group_shift(&cues, &[1, 3], -100), -100);
+        assert_eq!(FinishedDoc::clamp_group_shift(&cues, &[1, 3], -500), -100);
+    }
+
+    #[test]
+    fn replace_range_and_split_at_text_preserve_styles_and_undo() {
+        let style = AssStyle {
+            italic: true,
+            ..Default::default()
+        };
+        let mut d = FinishedDoc::new_with_styles(
+            vec![cue(0, 2000, "甲乙丙丁"), cue(2000, 3000, "保留")],
+            AssStyle::default(),
+            vec![Some(style.clone()), None],
+        );
+        // 按正文光标拆：时间按字符比例切，样式复制给两段，一步撤销。
+        let split = d.split_at_text(0, 9).expect("split at byte 9");
+        assert_eq!(split, 1);
+        assert_eq!(d.len(), 3);
+        assert_eq!(d.get(0).unwrap().text, "甲乙丙");
+        assert_eq!(d.get(1).unwrap().text, "丁");
+        assert_eq!(d.get(0).unwrap().end_ms, 1500);
+        assert_eq!(d.get(1).unwrap().start_ms, 1500);
+        assert_eq!(d.cue_style(0), Some(&style));
+        assert_eq!(d.cue_style(1), Some(&style));
+        assert_eq!(d.get(2).unwrap().text, "保留");
+        assert!(d.undo());
+        assert_eq!(d.len(), 2);
+        assert_eq!(d.get(0).unwrap().text, "甲乙丙丁");
+
+        // 局部替换区间：新条目继承区间首条样式，未涉及条目不动。
+        assert!(d.replace_range(
+            0,
+            0,
+            vec![
+                cue(0, 800, "新一"),
+                cue(800, 1600, "新二"),
+                cue(1600, 2000, "新三")
+            ]
+        ));
+        assert_eq!(d.len(), 4);
+        assert_eq!(d.get(0).unwrap().text, "新一");
+        assert_eq!(d.cue_style(0), Some(&style));
+        assert_eq!(d.cue_style(1), Some(&style));
+        assert_eq!(d.cue_style(2), Some(&style));
+        assert_eq!(d.get(3).unwrap().text, "保留");
+        assert!(d.undo());
+        assert_eq!(d.len(), 2);
+        // 同条数局部替换（重算时间轴）：逐条保留各自样式。
+        let mut d2 = FinishedDoc::new_with_styles(
+            vec![cue(0, 1000, "一"), cue(1000, 2000, "二")],
+            AssStyle::default(),
+            vec![Some(style.clone()), None],
+        );
+        assert!(d2.replace_range(0, 1, vec![cue(50, 950, "一"), cue(1050, 1950, "二")]));
+        assert_eq!(d2.cue_style(0), Some(&style));
+        assert_eq!(d2.cue_style(1), None);
+        assert_eq!(d2.get(0).unwrap().start_ms, 50);
     }
 
     #[test]

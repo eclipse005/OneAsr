@@ -1,19 +1,25 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use oneasr_core::subtitle::finished::{
     FinishedDoc, FinishedFormat, KaraokeSegment, cues_and_karaoke_from_timeline,
     format_srt_timestamp, parse_ass_karaoke, parse_finished, parse_timestamp,
     srt_safe_to_overwrite,
 };
+use oneasr_core::subtitle::quality::{QualityIssue, check_cues};
+use oneasr_core::subtitle::search::{
+    FindMatch, FindOptions, find_matches, replace_all_text, replace_one, step_match,
+};
 
 use crate::app::confirm::Confirm;
 use crate::app::effects::AppCommand;
 use crate::app::task::{Task, TaskStatus};
-use crate::app::{AppEffects, Notice, OneAsrApp};
+use crate::app::{AppEffects, Msg, Notice, OneAsrApp};
 use crate::history::HistoryEntry;
 use crate::i18n::L;
 use crate::ui::Screen;
@@ -163,6 +169,76 @@ fn compute_cue_measurement(
     (measure, cue_units, total_units, cues_monotonic)
 }
 
+static NEXT_DOC_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_doc_id() -> u64 {
+    NEXT_DOC_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubtitleLocalKind {
+    SmartSegment,
+    Retranscribe,
+    RegenerateTimeline,
+}
+
+impl SubtitleLocalKind {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::SmartSegment => crate::i18n::t(L::SE_LOCAL_SMART),
+            Self::Retranscribe => crate::i18n::t(L::SE_LOCAL_RETRANSCRIBE),
+            Self::RegenerateTimeline => crate::i18n::t(L::SE_LOCAL_REGEN_TIMELINE),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SubtitleLocalJob {
+    pub(crate) job_id: u64,
+    pub(crate) kind: SubtitleLocalKind,
+    pub(crate) doc_id: u64,
+    pub(crate) range: (usize, usize),
+    pub(crate) original: Vec<oneasr_core::Cue>,
+    pub(crate) media_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SubtitleLocalPreview {
+    pub(crate) kind: SubtitleLocalKind,
+    pub(crate) doc_id: u64,
+    pub(crate) range: (usize, usize),
+    pub(crate) original: Vec<oneasr_core::Cue>,
+    pub(crate) new_cues: Vec<oneasr_core::Cue>,
+    pub(crate) karaoke: Vec<(oneasr_core::Cue, Vec<KaraokeSegment>)>,
+    pub(crate) media_path: Option<PathBuf>,
+}
+
+/// 组合输入（IME）期间不提交、不切换行，也不改文档。
+fn subtitle_edit_is_composing(
+    edit: &(
+        usize,
+        Entity<gpui_kit::component::input::InputState>,
+        Entity<gpui_kit::component::input::InputState>,
+        Entity<gpui_kit::component::input::TextareaState>,
+    ),
+    cx: &App,
+) -> bool {
+    edit.1.read(cx).is_composing()
+        || edit.2.read(cx).is_composing()
+        || edit.3.read(cx).is_composing()
+}
+
+pub(crate) struct SubtitleFindState {
+    pub(crate) open: bool,
+    pub(crate) replace: bool,
+    pub(crate) case_sensitive: bool,
+    pub(crate) selection_only: bool,
+    pub(crate) current: usize,
+    pub(crate) query: Entity<gpui_kit::component::input::InputState>,
+    pub(crate) replacement: Entity<gpui_kit::component::input::InputState>,
+    _subs: Vec<Subscription>,
+}
+
 pub(crate) struct SubtitleDocState {
     pub(crate) doc: FinishedDoc,
     pub(crate) title: String,
@@ -176,7 +252,16 @@ pub(crate) struct SubtitleDocState {
     pub(crate) source_format: FinishedFormat,
     /// 原始 timeline 的再生成凭据；没有就不能「重新生成」。
     pub(crate) regen: Option<SubtitleRegenInfo>,
+    /// 本次载入的唯一编号：异步局部结果靠它判断是否还属于同一份文档。
+    pub(crate) doc_id: u64,
+    /// 任务/历史来源的媒体路径（外部打开时可能为空，靠关联音视频补）。
+    pub(crate) media_path: Option<PathBuf>,
+    /// 主选中条（焦点/当前条目）；多选集合见 `selection`。
     pub(crate) selected: Option<usize>,
+    /// 多选集合（与任务列表一致：主选中始终在集合内）。
+    pub(crate) selection: BTreeSet<usize>,
+    /// Shift 范围选择的锚点。
+    pub(crate) selection_anchor: Option<usize>,
     /// ASS 卡拉OK逐字计时：按条目的 `(起, 止, 正文)` 精确键存放，与条目文本
     /// 分开。改掉任一条的文字/时间后键自然不命中（只失效受影响条目），
     /// 撤销恢复原文后又重新命中；查表是哈希命中，不按下标串行、不是 O(n²)。
@@ -241,7 +326,7 @@ fn render_document(
         oneasr_core::subtitle::styled::render_styled_ass_with_overrides(
             state.doc.cues(),
             style,
-            &[],
+            state.doc.cue_styles(),
             &|cue| state.karaoke_for(cue),
         )
     } else {
@@ -387,6 +472,10 @@ fn doc_from_parsed_text_with_language(
         (parse_finished(text, format)?, Arc::new(HashMap::new()))
     };
     let selected = (!cues.is_empty()).then_some(0);
+    let mut selection = BTreeSet::new();
+    if let Some(ix) = selected {
+        selection.insert(ix);
+    }
     // VTT 的注释、定位和 ASS 的样式、特效不在条目中，只允许另存；
     // SRT 只有往返无损（srt_safe_to_overwrite）才可原地回写，有损的
     // 原件路径只留作 blocked 提示与另存默认名避让，强制走另存为。
@@ -417,7 +506,11 @@ fn doc_from_parsed_text_with_language(
         blocked_source_path: blocked_source,
         source_format: format,
         regen: None,
+        doc_id: next_doc_id(),
+        media_path: None,
         selected,
+        selection,
+        selection_anchor: selected,
         fallback_language: fallback_language.to_owned(),
         measure,
         cue_units,
@@ -470,7 +563,11 @@ fn doc_from_history_entry(
                 blocked_source_path: None,
                 source_format: FinishedFormat::Srt,
                 regen: None,
+                doc_id: next_doc_id(),
+                media_path: None,
                 selected: Some(0),
+                selection: BTreeSet::from([0]),
+                selection_anchor: Some(0),
                 karaoke: Arc::new(karaoke),
                 fallback_language: entry.language.clone(),
                 measure,
@@ -579,6 +676,16 @@ fn suggested_name_for(
         format!("{stem}-edited.{extension}")
     } else {
         format!("{stem}.{extension}")
+    }
+}
+
+/// 导出所选默认名：在扩展名前插 `-selection`，不覆盖整份导出文件。
+fn selected_export_name(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
+            format!("{stem}-selection.{ext}")
+        }
+        _ => format!("{name}-selection"),
     }
 }
 
@@ -709,6 +816,14 @@ impl OneAsrApp {
         self.subtitle = None;
         self.subtitle_edit_dirty = false;
         self.subtitle_pending_open = None;
+        if let Some(find) = self.subtitle_find.as_mut() {
+            find.open = false;
+        }
+        self.subtitle_offset_open = false;
+        self.subtitle_quality_open = false;
+        self.invalidate_subtitle_local_result(false, cx);
+        self.subtitle_local_job = None;
+        self.subtitle_local_preview = None;
         self.reset_preview(None, cx);
         self.subtitle_focus.focus(window, cx);
         cx.notify();
@@ -719,6 +834,7 @@ impl OneAsrApp {
         if self.subtitle_style.video.is_none() && self.subtitle_style.frame_image.is_none() {
             return;
         }
+        self.invalidate_subtitle_local_result(true, cx);
         self.reset_preview(None, cx);
         cx.notify();
     }
@@ -823,9 +939,11 @@ impl OneAsrApp {
                 let title = state.title.clone();
                 let blocked = state.blocked_source_path.clone();
                 let has_cues = !state.doc.is_empty();
+                self.invalidate_subtitle_local_result(false, cx);
                 self.cancel_subtitle_edit(cx);
                 let keep_media = matches!(request, SubtitleOpenRequest::External(_));
                 self.subtitle = Some(state);
+                self.subtitle_style.local_style_scope = false;
                 // 成功载入（含换文档）后把文档样式同步回界面镜像。
                 self.sync_style_from_doc(cx);
                 let media = match &request {
@@ -842,8 +960,17 @@ impl OneAsrApp {
                         .find(|entry| entry.id == *id)
                         .map(|entry| entry.source.clone()),
                 };
+                if let Some(state) = self.subtitle.as_mut() {
+                    state.media_path = media.clone();
+                }
                 if !keep_media {
                     self.reset_preview(media, cx);
+                }
+                self.subtitle_local_job = None;
+                self.subtitle_local_preview = None;
+                self.subtitle_offset_open = false;
+                if let Some(find) = self.subtitle_find.as_mut() {
+                    find.current = 0;
                 }
                 if has_cues {
                     self.subtitle_scroll
@@ -995,7 +1122,7 @@ impl OneAsrApp {
                     state.doc.replace_all(cues);
                     state.karaoke = Arc::new(karaoke);
                     state.refresh_measurement();
-                    state.selected = Some(0);
+                    state.select_single(0);
                     self.sync_style_from_doc(cx);
                 }
                 self.clamp_playhead_to_duration();
@@ -1027,10 +1154,43 @@ impl OneAsrApp {
         if let Some(state) = self.subtitle.as_mut()
             && ix < state.doc.len()
         {
-            state.selected = Some(ix);
+            state.select_single(ix);
             self.sync_style_from_doc(cx);
         }
         cx.notify();
+    }
+
+    /// 列表/时间轴行点击的统一选择入口：与任务列表一致的修饰键契约。
+    /// 返回 true 表示这次是普通点击（调用方可以 seek）；带修饰键不 seek。
+    pub(crate) fn click_subtitle_cue(
+        &mut self,
+        ix: usize,
+        shift: bool,
+        ctrl_or_cmd: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self
+            .subtitle_editing_ix()
+            .is_some_and(|editing| editing != ix)
+            && !self.try_commit_subtitle_edit(cx)
+        {
+            cx.notify();
+            return false;
+        }
+        if let Some(state) = self.subtitle.as_mut()
+            && ix < state.doc.len()
+        {
+            if shift {
+                state.range_select(ix, ctrl_or_cmd);
+            } else if ctrl_or_cmd {
+                state.toggle_select(ix);
+            } else {
+                state.select_single(ix);
+            }
+            self.sync_style_from_doc(cx);
+        }
+        cx.notify();
+        !shift && !ctrl_or_cmd
     }
 
     pub(crate) fn move_subtitle_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -1049,10 +1209,110 @@ impl OneAsrApp {
         }
         let current = state.selected.unwrap_or(0) as isize;
         let next = (current + delta).clamp(0, state.doc.len() as isize - 1) as usize;
-        state.selected = Some(next);
+        state.select_single(next);
         self.sync_style_from_doc(cx);
         self.subtitle_scroll
             .scroll_to_item(next, ScrollStrategy::Center);
+        cx.notify();
+    }
+
+    /// Shift+↑/↓：从锚点扩选到新位置，不 seek（修饰键不改变播放头）。
+    pub(crate) fn extend_subtitle_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.subtitle_edit.is_some() {
+            self.commit_subtitle_edit(cx);
+            if self.subtitle_edit.is_some() {
+                return;
+            }
+        }
+        let Some(state) = self.subtitle.as_mut() else {
+            return;
+        };
+        if let Some(next) = state.extend_selection(delta) {
+            self.sync_style_from_doc(cx);
+            self.subtitle_scroll
+                .scroll_to_item(next, ScrollStrategy::Center);
+            cx.notify();
+        }
+    }
+
+    /// Shift+Home/End：从锚点选到首条/末条，不 seek。
+    pub(crate) fn select_subtitle_to_edge(&mut self, to_end: bool, cx: &mut Context<Self>) {
+        if !self.try_commit_subtitle_edit(cx) {
+            cx.notify();
+            return;
+        }
+        let Some(state) = self.subtitle.as_mut() else {
+            return;
+        };
+        let Some(last) = state.doc.len().checked_sub(1) else {
+            return;
+        };
+        let target = if to_end { last } else { 0 };
+        state.range_select(target, false);
+        self.sync_style_from_doc(cx);
+        self.subtitle_scroll
+            .scroll_to_item(target, ScrollStrategy::Center);
+        cx.notify();
+    }
+
+    pub(crate) fn subtitle_select_all(&mut self, cx: &mut Context<Self>) {
+        if self.subtitle_edit.is_some() {
+            self.commit_subtitle_edit(cx);
+            if self.subtitle_edit.is_some() {
+                return;
+            }
+        }
+        if let Some(state) = self.subtitle.as_mut() {
+            state.select_all();
+        }
+        cx.notify();
+    }
+
+    /// Esc 退出多选：只保留主选中条目。
+    pub(crate) fn collapse_subtitle_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let collapsed = self
+            .subtitle
+            .as_mut()
+            .is_some_and(|state| state.collapse_selection());
+        if collapsed {
+            cx.notify();
+        }
+        collapsed
+    }
+
+    /// 右键命中行：该行已在多选集合里就保留多选，否则单选该行。
+    pub(crate) fn prepare_subtitle_context_selection(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(state) = self.subtitle.as_mut()
+            && ix < state.doc.len()
+        {
+            if state.selection_count() >= 2 && state.is_selected(ix) {
+                return;
+            }
+            state.select_single(ix);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn subtitle_copy_text(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.subtitle.as_ref() else {
+            return;
+        };
+        let idxs = state.selected_indices();
+        let Some(last) = idxs.last().copied() else {
+            return;
+        };
+        let _ = last;
+        let text = idxs
+            .iter()
+            .filter_map(|&ix| state.doc.get(ix))
+            .map(|cue| cue.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.notice = Some(Notice::ok(crate::i18n::se_copied(idxs.len())));
         cx.notify();
     }
 
@@ -1064,7 +1324,7 @@ impl OneAsrApp {
     ) {
         if self.subtitle_editing_ix() == Some(ix) {
             if let Some(state) = self.subtitle.as_mut() {
-                state.selected = Some(ix);
+                state.select_single(ix);
                 self.sync_style_from_doc(cx);
             }
             cx.notify();
@@ -1084,7 +1344,7 @@ impl OneAsrApp {
             return;
         };
         if let Some(state) = self.subtitle.as_mut() {
-            state.selected = Some(ix);
+            state.select_single(ix);
             self.sync_style_from_doc(cx);
         }
         let mut make_input = |value: String, cx: &mut Context<Self>| {
@@ -1219,13 +1479,75 @@ impl OneAsrApp {
         }
     }
 
+    /// 连续校对：校验提交当前行后，直接进入下/上一条的正文编辑。
+    /// 时间不合法、首尾无相邻行时停在原地保留输入，不覆盖也不回绕。
+    pub(crate) fn continue_subtitle_edit(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.subtitle_edit.clone() else {
+            return;
+        };
+        let ix = edit.0;
+        // IME 组合中按键属于输入法，不提交也不切行。
+        if subtitle_edit_is_composing(&edit, cx) {
+            return;
+        }
+        // 首尾没有相邻行时先返回：输入框和草稿原样保留，连当前行也不提交。
+        let total = self
+            .subtitle_state()
+            .map(|state| state.doc.len())
+            .unwrap_or(0);
+        let Some(next) = ix.checked_add_signed(delta).filter(|&n| n < total) else {
+            self.notice = Some(Notice::info(if delta > 0 {
+                crate::i18n::t(L::SE_CONTINUE_EDIT_LAST)
+            } else {
+                crate::i18n::t(L::SE_CONTINUE_EDIT_FIRST)
+            }));
+            cx.notify();
+            return;
+        };
+        if !self.try_commit_subtitle_edit(cx) {
+            cx.notify();
+            return;
+        }
+        self.begin_subtitle_edit(next, window, cx);
+        if self.subtitle_editing_ix() != Some(next) {
+            return;
+        }
+        self.subtitle_scroll
+            .scroll_to_item(next, ScrollStrategy::Center);
+        let Some(cue) = self
+            .subtitle_state()
+            .and_then(|state| state.doc.get(next))
+            .cloned()
+        else {
+            return;
+        };
+        self.seek_to_ms(cue.start_ms as i64, window, cx);
+        let has_media = self.subtitle_style.video.is_some()
+            || self
+                .subtitle
+                .as_ref()
+                .is_some_and(|state| state.media_path.is_some());
+        if has_media {
+            // 与 play_subtitle_selection 同序：先启动播放并确认 playing，
+            // 再写入目标条边界；toggle_play 会把 selection_playback 清为 None。
+            self.stop_preview();
+            self.subtitle_style.selection_playback = None;
+            self.toggle_play(cx);
+            if self.subtitle_style.playing {
+                self.subtitle_style.selection_playback = Some((cue.start_ms, cue.end_ms));
+            }
+        }
+        cx.notify();
+    }
+
     fn clamp_subtitle_selection(&mut self, cx: &mut Context<Self>) {
         if let Some(state) = self.subtitle.as_mut() {
-            state.selected = match (state.selected, state.doc.is_empty()) {
-                (_, true) => None,
-                (Some(ix), false) => Some(ix.min(state.doc.len() - 1)),
-                (None, false) => Some(0),
-            };
+            state.clamp_selection();
         }
         self.sync_style_from_doc(cx);
     }
@@ -1244,7 +1566,7 @@ impl OneAsrApp {
         if let Some(ix) = inserted {
             if let Some(state) = self.subtitle.as_mut() {
                 state.refresh_measurement();
-                state.selected = Some(ix);
+                state.select_single(ix);
                 self.sync_style_from_doc(cx);
             }
             self.subtitle_scroll
@@ -1260,30 +1582,157 @@ impl OneAsrApp {
             cx.notify();
             return;
         }
-        let selected = self.subtitle_state().and_then(|state| state.selected);
-        let Some(ix) = selected else {
+        let Some(state) = self.subtitle.as_ref() else {
             return;
         };
+        let mut idxs = state.selected_indices();
+        if idxs.is_empty()
+            && let Some(ix) = state.selected
+        {
+            idxs.push(ix);
+        }
+        if idxs.is_empty() {
+            return;
+        }
+        let count = idxs.len();
+        let first_ix = idxs[0];
         let deleted = self
             .subtitle
             .as_mut()
-            .is_some_and(|state| state.doc.delete(ix));
+            .is_some_and(|state| state.doc.delete_many(&idxs));
         if deleted {
             if let Some(state) = self.subtitle.as_mut() {
                 state.refresh_measurement();
+                let next = first_ix.min(state.doc.len().saturating_sub(1));
+                if state.doc.is_empty() {
+                    state.selected = None;
+                    state.selection.clear();
+                    state.selection_anchor = None;
+                } else {
+                    state.select_single(next);
+                }
             }
             self.clamp_subtitle_selection(cx);
             self.clamp_playhead_to_duration();
-            self.notice = Some(Notice::info(crate::i18n::t(L::SE_CUE_DELETED)));
+            self.notice = Some(Notice::info(if count == 1 {
+                crate::i18n::t(L::SE_CUE_DELETED).to_owned()
+            } else {
+                crate::i18n::se_cues_deleted(count)
+            }));
         }
         cx.notify();
     }
 
+    /// 只改时间不改正文后，把原键上的逐字计时复制到新时间键；旧键保留，
+    /// 所以撤销回原时间后逐字高亮仍能命中。
+    pub(crate) fn remap_karaoke_times(&mut self, before: &[(usize, oneasr_core::Cue)]) {
+        let Some(state) = self.subtitle.as_mut() else {
+            return;
+        };
+        type KaraokeKey = (u64, u64, String);
+        let mut added: Vec<(KaraokeKey, Arc<[KaraokeSegment]>)> = Vec::new();
+        for (ix, old) in before {
+            let Some(new) = state.doc.get(*ix) else {
+                continue;
+            };
+            if old.text != new.text || (old.start_ms == new.start_ms && old.end_ms == new.end_ms) {
+                continue;
+            }
+            let old_key = (old.start_ms, old.end_ms, old.text.clone());
+            if let Some(segments) = state.karaoke.get(&old_key) {
+                let new_key = (new.start_ms, new.end_ms, new.text.clone());
+                if !state.karaoke.contains_key(&new_key) {
+                    added.push((new_key, segments.clone()));
+                }
+            }
+        }
+        if !added.is_empty() {
+            let mut map = (*state.karaoke).clone();
+            for (key, segments) in added {
+                map.insert(key, segments);
+            }
+            state.karaoke = Arc::new(map);
+        }
+    }
+
+    /// 批量时间偏移（毫秒）：按边界钳制，避免负时间与相邻未选条目重叠；
+    /// 整批只记一步撤销。
+    pub(crate) fn subtitle_shift_selected_times(
+        &mut self,
+        delta_ms: i64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.try_commit_subtitle_edit(cx) {
+            cx.notify();
+            return false;
+        }
+        let Some(state) = self.subtitle.as_ref() else {
+            return false;
+        };
+        let idxs = state.selected_indices();
+        if idxs.is_empty() {
+            return false;
+        }
+        let requested = delta_ms;
+        let before: Vec<(usize, oneasr_core::Cue)> = self
+            .subtitle
+            .as_ref()
+            .map(|state| {
+                idxs.iter()
+                    .filter_map(|&ix| state.doc.get(ix).map(|c| (ix, c.clone())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let applied = self.subtitle.as_mut().and_then(|state| {
+            let applied = state.doc.shift_times(&idxs, requested);
+            if applied.is_some() {
+                state.refresh_measurement();
+            }
+            applied
+        });
+        if applied.is_some() {
+            self.remap_karaoke_times(&before);
+        }
+        if let Some(applied) = applied {
+            self.clamp_playhead_to_duration();
+            let mut text = crate::i18n::t(L::SE_OFFSET_APPLIED).to_owned();
+            if applied != requested {
+                text.push_str(" · ");
+                text.push_str(crate::i18n::t(L::SE_OFFSET_BLOCKED));
+            }
+            self.notice = Some(Notice::info(text));
+            cx.notify();
+            true
+        } else {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_OFFSET_BLOCKED)));
+            cx.notify();
+            false
+        }
+    }
+
     pub(crate) fn subtitle_split_cue(&mut self, cx: &mut Context<Self>) {
+        if self
+            .subtitle
+            .as_ref()
+            .is_some_and(|state| state.selection_count() >= 2)
+        {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_SPLIT_SINGLE_ONLY)));
+            cx.notify();
+            return;
+        }
         self.split_subtitle(true, cx);
     }
 
     pub(crate) fn subtitle_split_at_playhead(&mut self, cx: &mut Context<Self>) -> bool {
+        if self
+            .subtitle
+            .as_ref()
+            .is_some_and(|state| state.selection_count() >= 2)
+        {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_SPLIT_SINGLE_ONLY)));
+            cx.notify();
+            return false;
+        }
         self.split_subtitle(false, cx)
     }
 
@@ -1315,7 +1764,7 @@ impl OneAsrApp {
             return false;
         }
         state.refresh_measurement();
-        state.selected = Some(ix);
+        state.select_single(ix);
         self.sync_style_from_doc(cx);
         self.clamp_playhead_to_duration();
         cx.notify();
@@ -1347,10 +1796,14 @@ impl OneAsrApp {
         ) else {
             return false;
         };
+        let before = state.doc.get(ix).cloned().map(|c| (ix, c));
         if state.doc.set_times(ix, start, end).is_err() {
             return false;
         }
         state.refresh_measurement();
+        if let Some(before) = before {
+            self.remap_karaoke_times(&[before]);
+        }
         self.clamp_playhead_to_duration();
         cx.notify();
         true
@@ -1363,17 +1816,108 @@ impl OneAsrApp {
                 return;
             }
         }
-        let selected = self.subtitle_state().and_then(|state| state.selected);
-        if let Some(ix) = selected
-            && let Some(state) = self.subtitle.as_mut()
-            && state.doc.merge_with_next(ix)
-        {
-            state.refresh_measurement();
-            state.selected = Some(ix);
+        let Some(state) = self.subtitle.as_ref() else {
+            return;
+        };
+        if state.selection_count() >= 2 && state.contiguous_selection().is_none() {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_MERGE_CONTIGUOUS)));
+            cx.notify();
+            return;
+        }
+        let contiguous = state.contiguous_selection();
+        let merged = match contiguous {
+            Some((start, end)) if end > start => self
+                .subtitle
+                .as_mut()
+                .is_some_and(|state| state.doc.merge_range(start, end))
+                .then_some(start),
+            _ => {
+                let selected = state.selected;
+                selected.filter(|&ix| {
+                    self.subtitle
+                        .as_mut()
+                        .is_some_and(|state| state.doc.merge_with_next(ix))
+                })
+            }
+        };
+        if let Some(ix) = merged {
+            if let Some(state) = self.subtitle.as_mut() {
+                state.refresh_measurement();
+                state.select_single(ix);
+            }
             self.sync_style_from_doc(cx);
             self.clamp_playhead_to_duration();
         }
         cx.notify();
+    }
+
+    /// 按正文光标拆分当前编辑条目：读取编辑框正文、时间与光标字节偏移，
+    /// 一次补丁拆成两段并退出编辑；时间/正文非法时保留编辑并报错。
+    pub(crate) fn subtitle_split_edit_at_cursor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self
+            .subtitle
+            .as_ref()
+            .is_some_and(|state| state.selection_count() >= 2)
+        {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_SPLIT_SINGLE_ONLY)));
+            cx.notify();
+            return false;
+        }
+        let Some((ix, start_state, end_state, text_state)) = self.subtitle_edit.as_ref() else {
+            return false;
+        };
+        let (ix, start_state, end_state, text_state) = (
+            *ix,
+            start_state.clone(),
+            end_state.clone(),
+            text_state.clone(),
+        );
+        let start_raw = start_state.read(cx).value().trim().to_owned();
+        let end_raw = end_state.read(cx).value().trim().to_owned();
+        let Some(start_ms) = parse_timestamp(&start_raw) else {
+            self.notice = Some(Notice::error(crate::i18n::se_bad_time(&start_raw)));
+            cx.notify();
+            return false;
+        };
+        let Some(end_ms) = parse_timestamp(&end_raw) else {
+            self.notice = Some(Notice::error(crate::i18n::se_bad_time(&end_raw)));
+            cx.notify();
+            return false;
+        };
+        if end_ms < start_ms {
+            self.notice = Some(Notice::error(crate::i18n::t(L::SE_TIME_ORDER)));
+            cx.notify();
+            return false;
+        }
+        let text = text_state.read(cx).value().to_string();
+        let offset = text_state.read(cx).cursor();
+        let Some(state) = self.subtitle.as_mut() else {
+            return false;
+        };
+        let Some(new_ix) = state
+            .doc
+            .split_at_text_with(ix, &text, offset, start_ms, end_ms)
+        else {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_NO_CUE)));
+            cx.notify();
+            return false;
+        };
+        state.refresh_measurement();
+        state.select_single(ix);
+        self.subtitle_edit = None;
+        self.subtitle_edit_subs.clear();
+        self.subtitle_edit_dirty = false;
+        self.sync_style_from_doc(cx);
+        self.clamp_playhead_to_duration();
+        self.subtitle_scroll
+            .scroll_to_item(new_ix, ScrollStrategy::Center);
+        self.subtitle_focus.focus(window, cx);
+        cx.notify();
+        true
     }
 
     pub(crate) fn subtitle_undo(&mut self, cx: &mut Context<Self>) {
@@ -1568,6 +2112,7 @@ impl OneAsrApp {
         &mut self,
         path: Option<PathBuf>,
         format: FinishedFormat,
+        selected_only: bool,
         cx: &mut Context<Self>,
     ) {
         self.picking = false;
@@ -1586,11 +2131,44 @@ impl OneAsrApp {
         // 导出用文档样式（镜像可能还没同步到），且不改变当前文档的
         // 来源、格式与脏状态——导出只是写一份副本。
         let style = state.doc.style().clone();
-        let text = render_document(state, format, &style);
+        let (text, style_dropped) = if selected_only {
+            let idxs = state.selected_indices();
+            if idxs.is_empty() {
+                self.notice = Some(Notice::warn(crate::i18n::t(L::SE_NO_CUE)));
+                cx.notify();
+                return;
+            }
+            let cues: Vec<oneasr_core::Cue> = idxs
+                .iter()
+                .filter_map(|&ix| state.doc.get(ix).cloned())
+                .collect();
+            let styles: Vec<Option<oneasr_core::subtitle::styled::AssStyle>> = idxs
+                .iter()
+                .map(|&ix| state.doc.cue_style(ix).cloned())
+                .collect();
+            let dropped = format != FinishedFormat::Ass && styles.iter().any(Option::is_some);
+            let text = if format == FinishedFormat::Ass {
+                oneasr_core::subtitle::styled::render_styled_ass_with_overrides(
+                    &cues,
+                    &style,
+                    &styles,
+                    &|cue| state.karaoke_for(cue),
+                )
+            } else {
+                oneasr_core::subtitle::finished::render_finished(&cues, format)
+            };
+            (text, dropped)
+        } else {
+            (render_document(state, format, &style), false)
+        };
         let target = ensure_subtitle_extension(&path, format);
         match write_subtitle_file(&target, &text) {
             Ok(()) => {
-                self.notice = Some(Notice::ok(crate::i18n::se_exported(&file_name_of(&target))));
+                self.notice = Some(if style_dropped {
+                    Notice::warn(crate::i18n::t(L::SE_STYLE_NOT_IN_FORMAT))
+                } else {
+                    Notice::ok(crate::i18n::se_exported(&file_name_of(&target)))
+                });
             }
             Err(err) => {
                 self.notice = Some(Notice::error(err));
@@ -1645,6 +2223,23 @@ impl OneAsrApp {
     }
 
     pub(crate) fn pick_subtitle_export(&mut self, format: FinishedFormat, cx: &mut Context<Self>) {
+        self.pick_subtitle_export_with(format, false, cx);
+    }
+
+    pub(crate) fn pick_subtitle_export_selected(
+        &mut self,
+        format: FinishedFormat,
+        cx: &mut Context<Self>,
+    ) {
+        self.pick_subtitle_export_with(format, true, cx);
+    }
+
+    fn pick_subtitle_export_with(
+        &mut self,
+        format: FinishedFormat,
+        selected_only: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.picking || self.subtitle.is_none() {
             return;
         }
@@ -1654,15 +2249,930 @@ impl OneAsrApp {
             return;
         }
         self.picking = true;
-        let name = self.suggested_subtitle_name(format.extension());
+        let base = self.suggested_subtitle_name(format.extension());
+        let name = if selected_only {
+            selected_export_name(&base)
+        } else {
+            base
+        };
         self.apply_effects(
-            AppEffects::command(AppCommand::PickSubtitleExport { name, format }),
+            AppEffects::command(AppCommand::PickSubtitleExport {
+                name,
+                format,
+                selected_only,
+            }),
             cx,
         );
     }
+
+    // ---- 查找替换 ----
+
+    pub(crate) fn subtitle_find_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.subtitle_find.as_ref().is_some_and(|find| {
+            find.query.read(cx).focus_handle(cx).is_focused(window)
+                || find
+                    .replacement
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+        })
+    }
+
+    pub(crate) fn open_subtitle_find(
+        &mut self,
+        replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let blocked = self.subtitle_edit.is_some()
+            || self
+                .subtitle_offset_input
+                .as_ref()
+                .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
+            || self
+                .subtitle_style
+                .controls()
+                .is_some_and(|c| c.text_input_focused(window, cx))
+            || window.has_active_dialog(cx);
+        if self.subtitle.is_none() || blocked {
+            return;
+        }
+        if self.subtitle_find.is_none() {
+            use gpui_kit::component::input::InputEvent;
+            let query = cx.new(|cx| {
+                gpui_kit::component::input::InputState::new(window, cx)
+                    .placeholder(crate::i18n::t(L::SE_FIND_PLACEHOLDER))
+            });
+            let replacement = cx.new(|cx| {
+                gpui_kit::component::input::InputState::new(window, cx)
+                    .placeholder(crate::i18n::t(L::SE_REPLACE_PLACEHOLDER))
+            });
+            let query_sub =
+                cx.subscribe_in(&query, window, |this, _, event: &InputEvent, window, cx| {
+                    match event {
+                        InputEvent::Change => {
+                            if let Some(find) = this.subtitle_find.as_mut() {
+                                find.current = 0;
+                            }
+                            this.locate_subtitle_find_first(window, cx);
+                        }
+                        InputEvent::PressEnter { shift, .. } => {
+                            this.navigate_subtitle_find(*shift, window, cx);
+                        }
+                        InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                    }
+                });
+            let replacement_sub = cx.subscribe_in(
+                &replacement,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        this.replace_subtitle_matches(false, window, cx);
+                    }
+                    InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                    InputEvent::Change => {}
+                },
+            );
+            self.subtitle_find = Some(SubtitleFindState {
+                open: true,
+                replace,
+                case_sensitive: false,
+                selection_only: false,
+                current: 0,
+                query,
+                replacement,
+                _subs: vec![query_sub, replacement_sub],
+            });
+        } else if let Some(find) = self.subtitle_find.as_mut() {
+            find.open = true;
+            if replace {
+                find.replace = true;
+            }
+            find.current = 0;
+        }
+        if let Some(find) = self.subtitle_find.as_ref() {
+            let target = if replace && !find.query.read(cx).value().is_empty() {
+                &find.replacement
+            } else {
+                &find.query
+            };
+            target.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.select_all(window, cx);
+            });
+        }
+        self.subtitle_offset_open = false;
+        self.subtitle_quality_open = false;
+        self.locate_subtitle_find_first(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn locate_subtitle_find_first(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_subtitle_find_at(0, false, window, cx);
+    }
+
+    /// 把查找游标定位到第 `index` 个匹配并滚动到该条（不改选区，保持
+    /// 选择范围稳定，仅选区模式下也不会越界/漂移）。
+    pub(crate) fn focus_subtitle_find_at(
+        &mut self,
+        index: usize,
+        seek: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let matches = self.subtitle_find_matches(cx);
+        let Some(state) = self.subtitle.as_ref() else {
+            return;
+        };
+        if matches.is_empty() {
+            if let Some(find) = self.subtitle_find.as_mut() {
+                find.current = 0;
+            }
+            cx.notify();
+            return;
+        }
+        let clamped = index.min(matches.len() - 1);
+        let cue_ix = matches[clamped].cue_ix;
+        if cue_ix >= state.doc.len() {
+            return;
+        }
+        if let Some(find) = self.subtitle_find.as_mut() {
+            find.current = clamped;
+        }
+        self.subtitle_scroll
+            .scroll_to_item(cue_ix, ScrollStrategy::Center);
+        if seek
+            && let Some(start) = self
+                .subtitle_state()
+                .and_then(|state| state.doc.get(cue_ix).map(|c| c.start_ms))
+        {
+            self.seek_to_ms(start as i64, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn close_subtitle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = self.subtitle_find.as_mut() {
+            find.open = false;
+        }
+        self.subtitle_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn subtitle_find_matches(&self, cx: &App) -> Vec<FindMatch> {
+        let Some(find) = self.subtitle_find.as_ref() else {
+            return Vec::new();
+        };
+        let Some(state) = self.subtitle.as_ref() else {
+            return Vec::new();
+        };
+        let query = find.query.read(cx).value().to_string();
+        let options = FindOptions {
+            case_sensitive: find.case_sensitive,
+            selection_only: find.selection_only,
+        };
+        let selected = state.selected_indices();
+        find_matches(state.doc.cues(), &query, options, Some(&selected))
+    }
+
+    pub(crate) fn subtitle_find_current_match(&self, cx: &App) -> Option<FindMatch> {
+        let find = self.subtitle_find.as_ref()?;
+        if !find.open {
+            return None;
+        }
+        let matches = self.subtitle_find_matches(cx);
+        if matches.is_empty() {
+            return None;
+        }
+        let current = find.current.min(matches.len() - 1);
+        matches.get(current).cloned()
+    }
+
+    pub(crate) fn navigate_subtitle_find(
+        &mut self,
+        previous: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.try_commit_subtitle_edit(cx) {
+            cx.notify();
+            return;
+        }
+        let matches = self.subtitle_find_matches(cx);
+        if matches.is_empty() {
+            if let Some(find) = self.subtitle_find.as_mut() {
+                find.current = 0;
+            }
+            cx.notify();
+            return;
+        }
+        let current = self
+            .subtitle_find
+            .as_ref()
+            .map(|find| find.current)
+            .unwrap_or(0);
+        let next = step_match(Some(current), matches.len(), !previous).unwrap_or(0);
+        self.focus_subtitle_find_at(next, true, window, cx);
+    }
+
+    pub(crate) fn replace_subtitle_matches(
+        &mut self,
+        all: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.try_commit_subtitle_edit(cx) {
+            cx.notify();
+            return;
+        }
+        let Some(find) = self.subtitle_find.as_ref() else {
+            return;
+        };
+        if !find.open || !find.replace {
+            return;
+        }
+        let query = find.query.read(cx).value().to_string();
+        let replacement = find.replacement.read(cx).value().to_string();
+        let options = FindOptions {
+            case_sensitive: find.case_sensitive,
+            selection_only: find.selection_only,
+        };
+        if query.is_empty() {
+            return;
+        }
+        let Some(state) = self.subtitle.as_ref() else {
+            return;
+        };
+        let selected = state.selected_indices();
+        let count = if all {
+            let (edits, count) = replace_all_text(
+                state.doc.cues(),
+                &query,
+                &replacement,
+                options,
+                Some(&selected),
+            );
+            if count > 0
+                && let Some(state) = self.subtitle.as_mut()
+                && state.doc.set_texts(&edits)
+            {
+                state.refresh_measurement();
+            }
+            count
+        } else {
+            let matches = find_matches(state.doc.cues(), &query, options, Some(&selected));
+            let current = self
+                .subtitle_find
+                .as_ref()
+                .map(|find| find.current)
+                .unwrap_or(0);
+            if let Some(m) = matches.get(current).cloned()
+                && let Some(cue) = state.doc.get(m.cue_ix)
+                && let Some(text) = replace_one(cue, &m, &replacement)
+            {
+                if let Some(state) = self.subtitle.as_mut()
+                    && state.doc.set_texts(&[(m.cue_ix, text)])
+                {
+                    state.refresh_measurement();
+                }
+                1
+            } else {
+                0
+            }
+        };
+        if count > 0 {
+            self.clamp_playhead_to_duration();
+            self.notice = Some(Notice::info(crate::i18n::se_replaced(count)));
+        }
+        let total = self.subtitle_find_matches(cx).len();
+        let current = self
+            .subtitle_find
+            .as_ref()
+            .map(|find| find.current)
+            .unwrap_or(0);
+        if total == 0 {
+            if let Some(find) = self.subtitle_find.as_mut() {
+                find.current = 0;
+            }
+        } else {
+            self.focus_subtitle_find_at(current.min(total - 1), false, window, cx);
+        }
+        cx.notify();
+    }
+
+    // ---- 局部处理（异步 + 预览确认 + 过期保护） ----
+
+    pub(crate) fn subtitle_current_media_path(&self) -> Option<PathBuf> {
+        self.subtitle_style
+            .video
+            .as_ref()
+            .map(|v| v.path.clone())
+            .or_else(|| {
+                self.subtitle
+                    .as_ref()
+                    .and_then(|state| state.media_path.clone())
+            })
+    }
+
+    /// 关联媒体变化/文档关闭时让在途或待确认的局部结果失效。
+    pub(crate) fn invalidate_subtitle_local_result(
+        &mut self,
+        notify_stale: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.subtitle_local_job.take().is_none() && self.subtitle_local_preview.take().is_none()
+        {
+            return;
+        }
+        self.subtitle_local_gen = self.subtitle_local_gen.wrapping_add(1);
+        if notify_stale {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_LOCAL_STALE)));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn subtitle_local_start(&mut self, kind: SubtitleLocalKind, cx: &mut Context<Self>) {
+        if !self.try_commit_subtitle_edit(cx) {
+            cx.notify();
+            return;
+        }
+        let Some(state) = self.subtitle.as_ref() else {
+            return;
+        };
+        let Some((start, end)) = state.contiguous_selection() else {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_LOCAL_NO_SELECTION)));
+            cx.notify();
+            return;
+        };
+        let original: Vec<oneasr_core::Cue> = state.doc.cues()[start..=end].to_vec();
+        let from_ms = original.first().map(|c| c.start_ms).unwrap_or(0);
+        let to_ms = original.iter().map(|c| c.end_ms).max().unwrap_or(0);
+        let media = self.subtitle_current_media_path();
+        if matches!(
+            kind,
+            SubtitleLocalKind::Retranscribe | SubtitleLocalKind::RegenerateTimeline
+        ) && media.is_none()
+        {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_LOCAL_NO_MEDIA)));
+            cx.notify();
+            return;
+        }
+        let doc_id = state.doc_id;
+        let language = state.language().to_owned();
+        let job_id = self.subtitle_local_gen.wrapping_add(1);
+        self.subtitle_local_gen = job_id;
+        self.subtitle_local_job = Some(SubtitleLocalJob {
+            job_id,
+            kind,
+            doc_id,
+            range: (start, end),
+            original: original.clone(),
+            media_path: media.clone(),
+        });
+        self.subtitle_local_preview = None;
+        self.notice = Some(Notice::info(crate::i18n::t(L::SE_LOCAL_RUNNING)));
+        let tx = self.tx.clone();
+        let settings = self.settings.current().clone();
+        let data_root = oneasr_core::data_dir();
+        let original_for_msg = original.clone();
+        std::thread::spawn(move || {
+            let result = match kind {
+                SubtitleLocalKind::SmartSegment => {
+                    oneasr_core::subtitle::local::resegment_cues_smart(
+                        &original,
+                        &language,
+                        Some(&settings.subtitle_length_preset),
+                    )
+                    .map(|cues| cues.into_iter().map(|cue| (cue, Vec::new())).collect())
+                }
+                SubtitleLocalKind::Retranscribe => match media {
+                    Some(path) => {
+                        let mut row = settings.clone();
+                        if !language.trim().is_empty() {
+                            row.language = language.clone();
+                        }
+                        oneasr_core::subtitle::local::retranscribe_range(
+                            &path, from_ms, to_ms, &row, &data_root,
+                        )
+                    }
+                    None => Err("no media".to_string()),
+                },
+                SubtitleLocalKind::RegenerateTimeline => match media {
+                    Some(path) => {
+                        let mut row = settings.clone();
+                        if !language.trim().is_empty() {
+                            row.language = language.clone();
+                        }
+                        oneasr_core::subtitle::local::realign_range(
+                            &path, from_ms, to_ms, &original, &row, &data_root,
+                        )
+                    }
+                    None => Err(crate::i18n::t(L::SE_LOCAL_NO_MEDIA).to_string()),
+                },
+            };
+            let _ = tx.send(Msg::SubtitleLocalDone {
+                job_id,
+                kind,
+                doc_id,
+                range: (start, end),
+                original: original_for_msg,
+                result,
+            });
+        });
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn on_subtitle_local_done(
+        &mut self,
+        job_id: u64,
+        kind: SubtitleLocalKind,
+        doc_id: u64,
+        range: (usize, usize),
+        original: Vec<oneasr_core::Cue>,
+        result: Result<Vec<(oneasr_core::Cue, Vec<KaraokeSegment>)>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(job) = self.subtitle_local_job.as_ref() else {
+            return;
+        };
+        let media_now = self.subtitle_current_media_path();
+        if job.job_id != job_id
+            || job.doc_id != doc_id
+            || job.kind != kind
+            || job.range != range
+            || job.original != original
+        {
+            return;
+        }
+        if job.media_path != media_now {
+            self.subtitle_local_job = None;
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_LOCAL_STALE)));
+            cx.notify();
+            return;
+        }
+        let job_media = job.media_path.clone();
+        self.subtitle_local_job = None;
+        let still_valid = self.subtitle.as_ref().is_some_and(|state| {
+            state.doc_id == doc_id
+                && range.1 < state.doc.len()
+                && state.doc.cues()[range.0..=range.1] == original[..]
+        });
+        if !still_valid {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_LOCAL_STALE)));
+            cx.notify();
+            return;
+        }
+        match result {
+            Ok(pairs) => {
+                let new_cues = pairs.iter().map(|(cue, _)| cue.clone()).collect();
+                self.subtitle_local_preview = Some(SubtitleLocalPreview {
+                    kind,
+                    doc_id,
+                    range,
+                    original,
+                    new_cues,
+                    karaoke: pairs,
+                    media_path: job_media,
+                });
+                self.notice = Some(Notice::info(crate::i18n::t(L::SE_LOCAL_READY)));
+            }
+            Err(err) => {
+                self.notice =
+                    Some(Notice::error(crate::i18n::t(L::SE_LOCAL_FAILED)).with_detail(err));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_subtitle_local(&mut self, cx: &mut Context<Self>) {
+        // 先校验提交活动编辑：不合法保留输入并中止，绝不用预览覆盖未提交输入。
+        if !self.try_commit_subtitle_edit(cx) {
+            cx.notify();
+            return;
+        }
+        let Some(preview) = self.subtitle_local_preview.take() else {
+            return;
+        };
+        let media_now = self.subtitle_current_media_path();
+        let still_valid = preview.media_path == media_now
+            && self.subtitle.as_ref().is_some_and(|state| {
+                state.doc_id == preview.doc_id
+                    && preview.range.1 < state.doc.len()
+                    && state.doc.cues()[preview.range.0..=preview.range.1] == preview.original[..]
+            });
+        if !still_valid {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_LOCAL_STALE)));
+            cx.notify();
+            return;
+        }
+        let Some(state) = self.subtitle.as_mut() else {
+            return;
+        };
+        let (start, end) = preview.range;
+        let new_len = preview.new_cues.len();
+        let unchanged = state.doc.cues()[start..=end] == preview.new_cues[..];
+        if !unchanged
+            && !state
+                .doc
+                .replace_range(start, end, preview.new_cues.clone())
+        {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_LOCAL_STALE)));
+            cx.notify();
+            return;
+        }
+        let mut map = (*state.karaoke).clone();
+        for (cue, segments) in preview.karaoke {
+            if !segments.is_empty() {
+                map.insert((cue.start_ms, cue.end_ms, cue.text), Arc::from(segments));
+            }
+        }
+        state.karaoke = Arc::new(map);
+        state.refresh_measurement();
+        state.selection = (start..start + new_len).collect();
+        state.selected = Some(start);
+        state.selection_anchor = Some(start);
+        self.sync_style_from_doc(cx);
+        self.clamp_playhead_to_duration();
+        self.notice = Some(Notice::ok(crate::i18n::t(L::SE_LOCAL_APPLIED)));
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_subtitle_local(&mut self, cx: &mut Context<Self>) {
+        self.subtitle_local_preview = None;
+        self.subtitle_local_job = None;
+        cx.notify();
+    }
+
+    // ---- 质量检查 / 局部样式 / 导出所选 ----
+
+    pub(crate) fn subtitle_quality_issues(&self) -> Vec<QualityIssue> {
+        self.subtitle
+            .as_ref()
+            .map(|state| check_cues(state.doc.cues(), state.language()))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn toggle_subtitle_quality(&mut self, cx: &mut Context<Self>) {
+        self.subtitle_quality_open = !self.subtitle_quality_open;
+        if self.subtitle_quality_open {
+            self.subtitle_offset_open = false;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn jump_to_subtitle_issue(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.try_commit_subtitle_edit(cx) {
+            cx.notify();
+            return;
+        }
+        let Some(state) = self.subtitle.as_mut() else {
+            return;
+        };
+        if ix >= state.doc.len() {
+            return;
+        }
+        state.select_single(ix);
+        let start = state.doc.get(ix).map(|c| c.start_ms).unwrap_or(0);
+        self.sync_style_from_doc(cx);
+        self.subtitle_scroll
+            .scroll_to_item(ix, ScrollStrategy::Center);
+        self.seek_to_ms(start as i64, window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn subtitle_apply_style_to_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(state) = self.subtitle.as_ref() else {
+            return false;
+        };
+        let idxs = state.selected_indices();
+        if idxs.is_empty() {
+            return false;
+        }
+        let style = state.doc.style().clone();
+        let changed = self
+            .subtitle
+            .as_mut()
+            .is_some_and(|state| state.doc.set_cue_styles(&idxs, Some(style)));
+        self.notice = Some(Notice::ok(crate::i18n::t(L::SE_STYLE_LOCAL_APPLIED)));
+        self.sync_style_from_doc(cx);
+        cx.notify();
+        changed
+    }
+
+    pub(crate) fn subtitle_clear_selected_style(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(state) = self.subtitle.as_ref() else {
+            return false;
+        };
+        let idxs = state.selected_indices();
+        if idxs.is_empty() {
+            return false;
+        }
+        let changed = self
+            .subtitle
+            .as_mut()
+            .is_some_and(|state| state.doc.set_cue_styles(&idxs, None));
+        self.notice = Some(Notice::ok(crate::i18n::t(L::SE_STYLE_LOCAL_CLEARED)));
+        self.sync_style_from_doc(cx);
+        cx.notify();
+        changed
+    }
+
+    pub(crate) fn subtitle_preview_selected(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((start, _)) = self
+            .subtitle
+            .as_ref()
+            .and_then(|state| state.selection_time_bounds())
+        else {
+            return;
+        };
+        self.seek_to_ms(start as i64, window, cx);
+    }
+
+    pub(crate) fn selected_style_override_count(&self) -> usize {
+        let Some(state) = self.subtitle.as_ref() else {
+            return 0;
+        };
+        state
+            .selected_indices()
+            .into_iter()
+            .filter(|&ix| state.doc.cue_style(ix).is_some())
+            .count()
+    }
+
+    pub(crate) fn pick_offset_panel(
+        &mut self,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.subtitle_offset_open = open;
+        if !open {
+            self.subtitle_focus.focus(window, cx);
+        }
+        if open {
+            self.subtitle_quality_open = false;
+            if self.subtitle_offset_input.is_none() {
+                let input = cx.new(|cx| {
+                    gpui_kit::component::input::InputState::new(window, cx)
+                        .placeholder(crate::i18n::t(L::SE_OFFSET_PLACEHOLDER))
+                });
+                use gpui_kit::component::input::InputEvent;
+                let sub =
+                    cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                        match event {
+                            InputEvent::PressEnter { .. } => {
+                                this.apply_subtitle_offset_input(window, cx);
+                            }
+                            InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                            _ => {}
+                        }
+                    });
+                self.subtitle_offset_input = Some(input);
+                self.subtitle_offset_subs = vec![sub];
+            }
+            if let Some(input) = self.subtitle_offset_input.as_ref() {
+                input.update(cx, |state, cx| {
+                    // 每次打开都从空值开始，避免沿用上次未应用/已取消的输入。
+                    state.set_value("", window, cx);
+                    state.focus(window, cx);
+                    state.select_all(window, cx);
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    /// 微调偏移输入框的数值（只改输入框，不碰文档；应用/回车才真正偏移）。
+    pub(crate) fn step_subtitle_offset_input(
+        &mut self,
+        delta: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(input) = self.subtitle_offset_input.as_ref() else {
+            return;
+        };
+        let current = input.read(cx).value().trim().parse::<i64>().unwrap_or(0);
+        let next = current.saturating_add(delta);
+        input.update(cx, |state, cx| {
+            state.set_value(next.to_string(), window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn apply_subtitle_offset_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = self
+            .subtitle_offset_input
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_owned())
+            .unwrap_or_default();
+        let Some(delta) = raw.parse::<i64>().ok() else {
+            self.notice = Some(Notice::error(crate::i18n::t(L::SE_OFFSET_BAD)));
+            cx.notify();
+            return;
+        };
+        if self.subtitle_shift_selected_times(delta, cx) {
+            self.subtitle_offset_open = false;
+            self.subtitle_focus.focus(window, cx);
+        }
+    }
+
+    // ---- 局部样式范围 ----
 }
 
 impl SubtitleDocState {
+    pub(crate) fn language(&self) -> &str {
+        &self.fallback_language
+    }
+
+    pub(crate) fn selected_indices(&self) -> Vec<usize> {
+        self.selection
+            .iter()
+            .copied()
+            .filter(|&ix| ix < self.doc.len())
+            .collect()
+    }
+
+    pub(crate) fn selection_count(&self) -> usize {
+        self.selection
+            .iter()
+            .filter(|&&ix| ix < self.doc.len())
+            .count()
+    }
+
+    pub(crate) fn is_selected(&self, ix: usize) -> bool {
+        self.selection.contains(&ix) || (self.selection.is_empty() && self.selected == Some(ix))
+    }
+
+    /// 选区恰好连续时返回 `(start, end)`（含端点），否则 None。
+    pub(crate) fn contiguous_selection(&self) -> Option<(usize, usize)> {
+        let idxs = self.selected_indices();
+        let start = *idxs.first()?;
+        let end = *idxs.last()?;
+        (idxs.len() == end - start + 1).then_some((start, end))
+    }
+
+    pub(crate) fn select_single(&mut self, ix: usize) {
+        if ix >= self.doc.len() {
+            return;
+        }
+        self.selection.clear();
+        self.selection.insert(ix);
+        self.selected = Some(ix);
+        self.selection_anchor = Some(ix);
+    }
+
+    pub(crate) fn toggle_select(&mut self, ix: usize) {
+        if ix >= self.doc.len() {
+            return;
+        }
+        if self.selection.remove(&ix) {
+            if self.selected == Some(ix) {
+                self.selected = self
+                    .selection
+                    .iter()
+                    .find(|&&candidate| candidate > ix)
+                    .or_else(|| self.selection.iter().next_back())
+                    .copied();
+            }
+            if self.selection_anchor == Some(ix) {
+                self.selection_anchor = self.selected;
+            }
+        } else {
+            self.selection.insert(ix);
+            self.selected = Some(ix);
+            self.selection_anchor = Some(ix);
+        }
+    }
+
+    /// Shift 范围选择：从锚点铺到 `ix`；`additive` 时把范围追加进原选区
+    /// （Ctrl/Cmd+Shift 组合追加），否则替换原选区。锚点保留。
+    pub(crate) fn range_select(&mut self, ix: usize, additive: bool) {
+        if ix >= self.doc.len() {
+            return;
+        }
+        let anchor = self
+            .selection_anchor
+            .filter(|&a| a < self.doc.len())
+            .or(self.selected)
+            .unwrap_or(ix);
+        if self.selection_anchor.is_none() {
+            self.selection_anchor = Some(anchor);
+        }
+        let lo = anchor.min(ix);
+        let hi = anchor.max(ix);
+        if !additive {
+            self.selection.clear();
+        }
+        for candidate in lo..=hi {
+            self.selection.insert(candidate);
+        }
+        self.selected = Some(ix);
+    }
+
+    pub(crate) fn select_all(&mut self) {
+        self.selection = (0..self.doc.len()).collect();
+        if self.selected.is_none_or(|ix| ix >= self.doc.len()) {
+            self.selected = (!self.doc.is_empty()).then_some(0);
+        }
+        if self.selection_anchor.is_none_or(|ix| ix >= self.doc.len()) {
+            self.selection_anchor = self.selected;
+        }
+    }
+
+    /// Shift+↑/↓ 扩选：锚点不动，主选中向方向移动并重铺范围；夹到首尾不回绕。
+    pub(crate) fn extend_selection(&mut self, delta: isize) -> Option<usize> {
+        if self.doc.is_empty() {
+            return None;
+        }
+        let len = self.doc.len();
+        let current = self.selected.unwrap_or(if delta < 0 { len - 1 } else { 0 });
+        if self.selection_anchor.is_none() {
+            self.selection_anchor = Some(current);
+        }
+        let next = (current as isize + delta).clamp(0, len as isize - 1) as usize;
+        self.range_select(next, false);
+        Some(next)
+    }
+
+    /// Esc 退出多选：保留主选中一条。
+    pub(crate) fn collapse_selection(&mut self) -> bool {
+        if self.selection_count() <= 1 {
+            return false;
+        }
+        let keep = self
+            .selected
+            .or_else(|| self.selection.iter().next().copied());
+        if let Some(ix) = keep {
+            self.select_single(ix);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn clamp_selection(&mut self) {
+        let len = self.doc.len();
+        if len == 0 {
+            self.selected = None;
+            self.selection.clear();
+            self.selection_anchor = None;
+            return;
+        }
+        self.selection.retain(|&ix| ix < len);
+        if self.selection.is_empty() {
+            let keep = self.selected.map(|ix| ix.min(len - 1)).unwrap_or(0);
+            self.selection.insert(keep);
+            self.selected = Some(keep);
+            self.selection_anchor = Some(keep);
+        } else {
+            if let Some(ix) = self.selected {
+                self.selected = Some(ix.min(len - 1));
+            } else {
+                self.selected = self.selection.iter().next().copied();
+            }
+            if let Some(anchor) = self.selection_anchor {
+                self.selection_anchor = Some(anchor.min(len - 1));
+            } else {
+                self.selection_anchor = self.selected;
+            }
+        }
+    }
+
+    pub(crate) fn selection_time_bounds(&self) -> Option<(u64, u64)> {
+        let idxs = self.selected_indices();
+        let first = idxs
+            .iter()
+            .filter_map(|&ix| self.doc.get(ix))
+            .map(|c| c.start_ms)
+            .min()?;
+        let last = idxs
+            .iter()
+            .filter_map(|&ix| self.doc.get(ix))
+            .map(|c| c.end_ms)
+            .max()?;
+        Some((first, last))
+    }
+
     /// 按 `(起, 止, 正文)` 精确键查这条的卡拉OK计时；文字或时间被改过就查不到。
     pub(crate) fn karaoke_for(&self, cue: &oneasr_core::Cue) -> Option<Arc<[KaraokeSegment]>> {
         self.karaoke
@@ -2108,6 +3618,43 @@ mod safety_tests {
             "subtitles.vtt",
             "无标题时回退到通用名"
         );
+    }
+
+    #[test]
+    fn batch_edits_keep_untouched_karaoke_and_styles() {
+        let mut state = doc_from_parsed_text(
+            KARAOKE_ASS,
+            FinishedFormat::Ass,
+            "k.ass".into(),
+            SubtitleSourceKind::External,
+            None,
+        )
+        .expect("karaoke doc");
+        let style = oneasr_core::subtitle::styled::AssStyle {
+            bold: true,
+            ..Default::default()
+        };
+        state.doc.set_cue_styles(&[0], Some(style.clone()));
+        let cue0 = state.doc.get(0).expect("cue0").clone();
+        let cue1 = state.doc.get(1).expect("cue1").clone();
+        // 改邻条正文只让邻条逐字计时失效，第一条与样式仍在。
+        assert!(state.doc.set_texts(&[(1, "改过的第二条".into())]));
+        assert!(state.karaoke_for(&cue0).is_some(), "未改条目逐字计时保留");
+        let edited1 = state.doc.get(1).expect("edited").clone();
+        assert!(state.karaoke_for(&edited1).is_none());
+        assert_eq!(state.doc.cue_style(0), Some(&style));
+        assert!(state.doc.undo());
+        // 连续合并 0..=1 会改掉两条的键，但撤销后第一条逐字计时回来。
+        assert!(state.doc.merge_range(0, 1));
+        assert_eq!(state.doc.len(), 1);
+        assert!(state.doc.undo());
+        let restored0 = state.doc.get(0).expect("restored0").clone();
+        let restored1 = state.doc.get(1).expect("restored1").clone();
+        assert_eq!(restored0.text, cue0.text);
+        assert_eq!(restored1.text, cue1.text);
+        assert!(state.karaoke_for(&restored0).is_some());
+        assert!(state.karaoke_for(&restored1).is_some());
+        assert_eq!(state.doc.cue_style(0), Some(&style));
     }
 
     #[test]

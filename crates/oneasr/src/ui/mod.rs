@@ -366,20 +366,42 @@ impl Render for OneAsrApp {
                 }
                 this.select_next_row(cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &crate::ExtendPrevRow, _, cx| this.extend_prev_row(cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::ExtendNextRow, _, cx| this.extend_next_row(cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::SelectAllRows, _, cx| this.select_all_rows(cx)),
-            )
+            .on_action(cx.listener(|this, _: &crate::ExtendPrevRow, window, cx| {
+                if this.screen == Screen::SubtitleEdit
+                    && (this.subtitle_text_input_focused(window, cx)
+                        || !this.subtitle_focus.is_focused(window))
+                {
+                    return;
+                }
+                this.extend_prev_row(cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::ExtendNextRow, window, cx| {
+                if this.screen == Screen::SubtitleEdit
+                    && (this.subtitle_text_input_focused(window, cx)
+                        || !this.subtitle_focus.is_focused(window))
+                {
+                    return;
+                }
+                this.extend_next_row(cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::SelectAllRows, window, cx| {
+                if this.screen == Screen::SubtitleEdit
+                    && this.subtitle_text_input_focused(window, cx)
+                {
+                    return;
+                }
+                this.select_all_rows(cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &crate::StartSelectedRow, _, cx| this.start_selected_row(cx)),
             )
             .on_action(
                 cx.listener(|this, _: &crate::DeleteSelectedRow, window, cx| {
+                    if this.screen == Screen::SubtitleEdit
+                        && this.subtitle_text_input_focused(window, cx)
+                    {
+                        return;
+                    }
                     this.delete_selected_row(window, cx)
                 }),
             )
