@@ -2852,25 +2852,7 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    pub(crate) fn subtitle_apply_style_to_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(state) = self.subtitle.as_ref() else {
-            return false;
-        };
-        let idxs = state.selected_indices();
-        if idxs.is_empty() {
-            return false;
-        }
-        let style = state.doc.style().clone();
-        let changed = self
-            .subtitle
-            .as_mut()
-            .is_some_and(|state| state.doc.set_cue_styles(&idxs, Some(style)));
-        self.notice = Some(Notice::ok(crate::i18n::t(L::SE_STYLE_LOCAL_APPLIED)));
-        self.sync_style_from_doc(cx);
-        cx.notify();
-        changed
-    }
-
+    #[cfg(test)]
     pub(crate) fn subtitle_clear_selected_style(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(state) = self.subtitle.as_ref() else {
             return false;
@@ -2887,32 +2869,6 @@ impl OneAsrApp {
         self.sync_style_from_doc(cx);
         cx.notify();
         changed
-    }
-
-    pub(crate) fn subtitle_preview_selected(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((start, _)) = self
-            .subtitle
-            .as_ref()
-            .and_then(|state| state.selection_time_bounds())
-        else {
-            return;
-        };
-        self.seek_to_ms(start as i64, window, cx);
-    }
-
-    pub(crate) fn selected_style_override_count(&self) -> usize {
-        let Some(state) = self.subtitle.as_ref() else {
-            return 0;
-        };
-        state
-            .selected_indices()
-            .into_iter()
-            .filter(|&ix| state.doc.cue_style(ix).is_some())
-            .count()
     }
 
     pub(crate) fn pick_offset_panel(

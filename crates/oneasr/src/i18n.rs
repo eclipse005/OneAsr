@@ -518,21 +518,10 @@ pub mod L {
     pub const SE_EXPORT_SELECTED_SRT: Str = Str::new("导出所选 SRT…", "Export selected SRT…");
     pub const SE_EXPORT_SELECTED_VTT: Str = Str::new("导出所选 VTT…", "Export selected VTT…");
     pub const SE_EXPORT_SELECTED_ASS: Str = Str::new("导出所选 ASS…", "Export selected ASS…");
-    pub const SE_STYLE_LOCAL_TITLE: Str = Str::new("局部样式", "Selected cue style");
-    pub const SE_STYLE_APPLY_SELECTED: Str = Str::new("应用到所选", "Apply to selected");
-    pub const SE_STYLE_CLEAR_SELECTED: Str = Str::new("清除所选样式", "Clear selected style");
-    pub const SE_STYLE_PREVIEW_SELECTED: Str = Str::new("预览所选", "Preview selected");
-    pub const SE_STYLE_LOCAL_APPLIED: Str = Str::new(
-        "已将当前样式应用到所选条目",
-        "Applied current style to selected cues",
-    );
+    #[cfg(test)]
     pub const SE_STYLE_LOCAL_CLEARED: Str = Str::new(
         "已清除所选条目的局部样式",
         "Cleared local style on selected cues",
-    );
-    pub const SE_STYLE_LOCAL_NONE: Str = Str::new(
-        "选中条目还没有局部样式",
-        "Selected cues have no local style yet",
     );
     pub const SE_STYLE_NOT_IN_FORMAT: Str = Str::new(
         "当前格式不保存样式，导出 ASS 才保留局部样式",
@@ -2291,13 +2280,6 @@ pub fn se_local_cues(n: usize, lang: UiLang) -> String {
         UiLang::Zh => format!("{n} 条"),
         UiLang::En if n == 1 => "1 cue".to_owned(),
         UiLang::En => format!("{n} cues"),
-    }
-}
-
-pub fn se_style_local_count(selected: usize, overrides: usize, lang: UiLang) -> String {
-    match lang {
-        UiLang::Zh => format!("所选 {selected} 条中有 {overrides} 条局部样式"),
-        UiLang::En => format!("{overrides} of {selected} selected cues have a local style"),
     }
 }
 

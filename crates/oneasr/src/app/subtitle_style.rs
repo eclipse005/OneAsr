@@ -1634,6 +1634,7 @@ impl OneAsrApp {
     }
 
     /// 切换局部样式编辑范围：开时控件改选中条目覆盖，关时回到全局样式。
+    #[cfg(test)]
     pub(crate) fn toggle_local_style_scope(&mut self, cx: &mut Context<Self>) {
         self.subtitle_style.local_style_scope = !self.subtitle_style.local_style_scope;
         let target = self.effective_style();

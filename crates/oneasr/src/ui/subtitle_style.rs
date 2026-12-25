@@ -263,7 +263,6 @@ pub fn inspector(
                 .track_scroll(&state.scroll)
                 .overflow_y_scroll()
                 .child(style_card(app, window, cx))
-                .child(local_style_card(app, window, cx))
                 .child(sample_card(app, cx))
                 .child(output_card(app, has_doc, burn_reason, cx)),
         )
@@ -340,15 +339,6 @@ fn section_card(
         )
         .children(children)
         .into_any_element()
-}
-
-fn card(
-    id: &'static str,
-    title: &'static str,
-    ink: &crate::design::Ink,
-    children: Vec<AnyElement>,
-) -> AnyElement {
-    section_card(id, IconName::Layers, title, None, ink, children)
 }
 
 pub(super) fn preview(
@@ -2492,89 +2482,6 @@ fn alignment_grid(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrA
         .gap(px(space::S1))
         .children(rows)
         .into_any_element()
-}
-
-fn local_style_card(
-    app: &OneAsrApp,
-    _window: &mut Window,
-    cx: &mut Context<OneAsrApp>,
-) -> AnyElement {
-    let ink = ink(cx);
-    let Some(state) = app.subtitle_state() else {
-        return div().into_any_element();
-    };
-    let selected = state.selection_count();
-    let overrides = app.selected_style_override_count();
-    let scope = app.style_state().local_style_scope;
-    let lang = app.ui_lang();
-    let count_text = if overrides == 0 {
-        t(L::SE_STYLE_LOCAL_NONE).to_owned()
-    } else {
-        crate::i18n::se_style_local_count(selected, overrides, lang)
-    };
-    let disabled = selected == 0;
-    card(
-        "se-local-style-card",
-        t(L::SE_STYLE_LOCAL_TITLE),
-        &ink,
-        vec![
-            div()
-                .id("se-local-style-count")
-                .test_support()
-                .aria_label(count_text.clone())
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .child(count_text)
-                .into_any_element(),
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S1))
-                .flex_wrap()
-                .child(
-                    btn::secondary("se-local-style-scope")
-                        .small()
-                        .label(t(L::SE_STYLE_LOCAL_TITLE))
-                        .toggled(scope)
-                        .selected(scope)
-                        .tooltip(t(L::SE_STYLE_LOCAL_TITLE))
-                        .disabled(disabled)
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.toggle_local_style_scope(cx);
-                            this.flush_stale_style_controls(window, cx);
-                        })),
-                )
-                .child(
-                    btn::ghost("se-local-style-apply")
-                        .small()
-                        .label(t(L::SE_STYLE_APPLY_SELECTED))
-                        .disabled(disabled)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.subtitle_apply_style_to_selection(cx);
-                        })),
-                )
-                .child(
-                    btn::ghost("se-local-style-clear")
-                        .small()
-                        .label(t(L::SE_STYLE_CLEAR_SELECTED))
-                        .disabled(disabled || overrides == 0)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.subtitle_clear_selected_style(cx);
-                        })),
-                )
-                .child(
-                    btn::ghost("se-local-style-preview")
-                        .small()
-                        .label(t(L::SE_STYLE_PREVIEW_SELECTED))
-                        .disabled(disabled)
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.subtitle_preview_selected(window, cx);
-                        })),
-                )
-                .into_any_element(),
-            hint_line(&ink, t(L::SE_STYLE_NOT_IN_FORMAT)),
-        ],
-    )
 }
 
 fn sample_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
