@@ -540,6 +540,8 @@ pub mod L {
     );
     pub const SE_STYLE_TOGGLE: Str = Str::new("样式与压制", "Style & burn-in");
     pub const SE_STYLE_TITLE: Str = Str::new("字幕样式", "Subtitle style");
+    pub const SE_APPEARANCE: Str = Str::new("外观与效果", "Appearance");
+    pub const SE_LAYOUT: Str = Str::new("位置与边距", "Position");
     pub const SE_PRESET_CINEMA: Str = Str::new("电影白字", "Cinema");
     pub const SE_PRESET_VARIETY: Str = Str::new("综艺撞色", "Variety");
     pub const SE_PRESET_NEON: Str = Str::new("霓虹青光", "Neon cyan");
@@ -633,9 +635,7 @@ pub mod L {
         "Drag to resize waveform height, double-click to reset",
     );
     pub const SE_PREVIEW_TITLE: Str = Str::new("预览", "Preview");
-    pub const SE_VIDEO_TITLE: Str = Str::new("关联视频", "Linked video");
     pub const SE_VIDEO_PICK: Str = Str::new("关联音视频…", "Link media…");
-    pub const SE_VIDEO_NONE: Str = Str::new("尚未关联视频", "No video linked yet");
     pub const SE_VIDEO_HINT: Str = Str::new(
         "关联音视频，跟随播放校对字幕",
         "Link media to review subtitles during playback",

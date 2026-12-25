@@ -3494,13 +3494,14 @@ fn unlink_video_buttons_clear_preview_media(cx: &mut TestAppContext) {
         window.click("se-style-toggle", cx);
         window.render_frame(cx);
         window.render_frame(cx);
-        assert!(window.try_find("se-unlink-video").is_some());
-        window.click("se-unlink-video", cx);
+        assert!(window.try_find("se-video-card").is_none());
+        assert!(window.try_find("se-preview-unlink-video").is_some());
+        window.click("se-preview-unlink-video", cx);
         window.render_frame(cx);
     })
     .unwrap();
     let (video_none, playing, ..) = cleared(cx);
-    assert!(video_none && !playing, "检查器里的取消关联按钮也要清媒体");
+    assert!(video_none && !playing, "预览头部的取消关联按钮也要清媒体");
 }
 
 #[gpui_kit::test]

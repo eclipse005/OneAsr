@@ -21,8 +21,8 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::app::subtitle_style::{
-    CapsState, StyleColorKind, StyleSliderKind, StyleToggleKind, format_clock,
-    format_transport_clock, fullscreen_scrub_ms,
+    CapsState, StyleColorKind, StyleSliderKind, StyleToggleKind, format_transport_clock,
+    fullscreen_scrub_ms,
 };
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{ink, motion};
@@ -186,12 +186,15 @@ pub fn inspector(
     };
     let has_doc = app.subtitle_state().is_some();
     let burn_reason = app.burn_block_reason();
+    let open = state.inspector_open;
+    let slide_x =
+        motion::overlay_slide_offset("se-inspector-presence", open, true, px(18.), window, cx);
 
     let header = div()
         .id("se-inspector-header")
         .test_support()
         .w_full()
-        .h(px(34.))
+        .h(px(40.))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -199,12 +202,33 @@ pub fn inspector(
         .px(px(space::S3))
         .border_b_1()
         .border_color(ink.border)
+        .bg(ink.surface.alpha(0.85))
         .child(
             div()
-                .text_size(px(fs::BODY))
-                .font_weight(FontWeight(600.0))
-                .text_color(ink.fg)
-                .child(t(L::SE_STYLE_TOGGLE)),
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .size(px(22.))
+                        .rounded(px(radius::CONTROL))
+                        .bg(ink.accent_soft)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(IconName::SlidersHorizontal)
+                                .size(px(12.))
+                                .text_color(ink.accent_fg),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::BODY))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(ink.fg)
+                        .child(t(L::SE_STYLE_TOGGLE)),
+                ),
         )
         .child(
             btn::icon("se-inspector-close", IconName::X, t(L::SE_STYLE_TOGGLE))
@@ -232,13 +256,12 @@ pub fn inspector(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(space::S3))
-                .pl(px(space::S3))
-                .py(px(space::S3))
+                .gap(px(space::S2))
+                .pl(px(space::S2))
+                .py(px(space::S2))
                 .pr(px(size::SCROLLBAR_GUTTER + space::S1))
                 .track_scroll(&state.scroll)
                 .overflow_y_scroll()
-                .when(state.video.is_some(), |el| el.child(video_card(app, cx)))
                 .child(style_card(app, window, cx))
                 .child(local_style_card(app, window, cx))
                 .child(sample_card(app, cx))
@@ -258,15 +281,20 @@ pub fn inspector(
         .border_l_1()
         .border_color(ink.border)
         .bg(ink.raised)
+        .shadow_lg()
+        .relative()
+        .left(slide_x)
         .opacity(opacity)
         .child(header)
         .child(body)
         .into_any_element()
 }
 
-fn card(
+fn section_card(
     id: &'static str,
+    icon: IconName,
     title: &'static str,
+    trailing: Option<AnyElement>,
     ink: &crate::design::Ink,
     children: Vec<AnyElement>,
 ) -> AnyElement {
@@ -279,20 +307,48 @@ fn card(
         .flex()
         .flex_col()
         .gap(px(space::S2))
-        .p(px(space::S3))
+        .px(px(space::S2))
+        .py(px(space::S2))
         .rounded(px(radius::CARD))
         .border_1()
-        .border_color(ink.border)
+        .border_color(ink.border.alpha(0.85))
         .bg(ink.surface)
+        .shadow_xs()
         .child(
             div()
-                .text_size(px(fs::META))
-                .font_weight(FontWeight(600.0))
-                .text_color(ink.muted)
-                .child(title.to_owned()),
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S1))
+                        .min_w_0()
+                        .child(Icon::new(icon).size(px(12.)).text_color(ink.muted))
+                        .child(
+                            div()
+                                .text_size(px(fs::META))
+                                .font_weight(FontWeight(600.0))
+                                .text_color(ink.fg)
+                                .truncate()
+                                .child(title.to_owned()),
+                        ),
+                )
+                .when_some(trailing, |row, el| row.child(el)),
         )
         .children(children)
         .into_any_element()
+}
+
+fn card(
+    id: &'static str,
+    title: &'static str,
+    ink: &crate::design::Ink,
+    children: Vec<AnyElement>,
+) -> AnyElement {
+    section_card(id, IconName::Layers, title, None, ink, children)
 }
 
 pub(super) fn preview(
@@ -1287,104 +1343,6 @@ fn transport_btn(
         .into_any_element()
 }
 
-fn video_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let ink = ink(cx);
-    let state = app.style_state();
-    let name_line: AnyElement = match state.video.as_ref() {
-        Some(video) => {
-            let name = video
-                .path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| video.path.display().to_string());
-            let detail = video
-                .duration_sec
-                .map(|d| format_clock((d * 1_000.0) as u64))
-                .unwrap_or_default();
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S2))
-                .min_w_0()
-                .text_size(px(fs::BODY))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_color(ink.fg)
-                        .child(name),
-                )
-                .when(!detail.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(ink.muted)
-                            .font_features(crate::design::tabular())
-                            .child(detail),
-                    )
-                })
-                .into_any_element()
-        }
-        None => div()
-            .text_size(px(fs::BODY))
-            .text_color(ink.muted)
-            .child(t(L::SE_VIDEO_NONE))
-            .into_any_element(),
-    };
-
-    let (status_text, status_color) = caps_status_line(app, &ink);
-    let status = div()
-        .id("se-ffmpeg-status")
-        .test_support()
-        .flex()
-        .items_center()
-        .gap(px(space::S1))
-        .text_size(px(fs::META))
-        .text_color(status_color)
-        .child(status_text.to_owned())
-        .into_any_element();
-
-    card(
-        "se-video-card",
-        t(L::SE_VIDEO_TITLE),
-        &ink,
-        vec![
-            name_line,
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S2))
-                .child(
-                    btn::secondary("se-pick-video")
-                        .small()
-                        .icon(IconName::FolderOpen)
-                        .label(t(L::SE_VIDEO_PICK))
-                        .accessibility_label(t(L::SE_VIDEO_PICK))
-                        .tooltip(t(L::SE_VIDEO_PICK))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.pick_link_video(cx);
-                        })),
-                )
-                .child(
-                    btn::secondary("se-unlink-video")
-                        .small()
-                        .icon(IconName::X)
-                        .label(t(L::SE_UNLINK_VIDEO))
-                        .accessibility_label(t(L::SE_UNLINK_VIDEO))
-                        .tooltip(t(L::SE_UNLINK_VIDEO))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.unlink_video(cx);
-                        })),
-                )
-                .into_any_element(),
-            status,
-        ],
-    )
-}
-
 fn caps_status_line(app: &OneAsrApp, ink: &crate::design::Ink) -> (&'static str, Hsla) {
     let ink_hint = ink.muted;
     let state = app.style_state();
@@ -1410,17 +1368,17 @@ fn preset_swatch(style: &oneasr_core::subtitle::styled::AssStyle) -> AnyElement 
     let base = if style.background_visible() {
         hsla_of(style.background.color)
     } else {
-        rgba(0x181c20ff).into()
+        black().alpha(0.86)
     };
     let edge = if style.outline_width > 0. && style.outline_color[3] > 0 {
         hsla_of(style.outline_color)
     } else {
-        rgba(0xbfc6ceaa).into()
+        white().alpha(0.24)
     };
     div()
-        .w(px(14.))
-        .h(px(14.))
-        .rounded(px(3.))
+        .w(px(24.))
+        .h(px(18.))
+        .rounded(px(4.))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -1428,7 +1386,10 @@ fn preset_swatch(style: &oneasr_core::subtitle::styled::AssStyle) -> AnyElement 
         .bg(base)
         .border_1()
         .border_color(edge)
-        .child(div().size(px(6.)).rounded_full().bg(hsla_of(style.primary)))
+        .text_size(px(10.))
+        .font_weight(FontWeight(700.0))
+        .text_color(hsla_of(style.primary))
+        .child("Aa")
         .into_any_element()
 }
 
@@ -1585,47 +1546,108 @@ fn style_card(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let Some(controls) = state.controls() else {
         return div().into_any_element();
     };
-
-    let mut preset_row = div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_wrap()
-        .gap(px(space::S1));
-    let current = oneasr_core::subtitle::styled::matched_preset_id(style);
-    for preset in oneasr_core::subtitle::styled::PRESETS {
-        let is_current = current == Some(preset.id);
-        let id = preset.id;
-        preset_row = preset_row.child(
-            btn::secondary(ElementId::Name(format!("se-preset-{id}").into()))
-                .small()
-                .child(preset_swatch(&(preset.style)()))
-                .child(i18n::se_preset_label(id))
-                .accessibility_label(i18n::se_preset_label(id))
-                .tooltip(i18n::se_preset_label(id))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.apply_style_preset(id, window, cx);
-                }))
-                .selected(is_current)
-                .toggled(is_current),
+    let reduce = cx.reduce_motion();
+    let section_enter = |key: &'static str, step: u64, window: &mut Window, cx: &mut App| {
+        let p = motion::enter_after_progress(
+            key,
+            cx.theme().motion_tokens().duration_fast,
+            std::time::Duration::from_millis(step * 30),
+            !reduce,
+            window,
+            cx,
         );
-    }
+        0.65 + 0.35 * p.clamp(0.0, 1.0)
+    };
 
+    // 1. 预设网格：两列等宽缩略卡，选中态用主题淡底与细描边，不改尺寸避免抖动。
+    let current = oneasr_core::subtitle::styled::matched_preset_id(style);
+    let presets = oneasr_core::subtitle::styled::PRESETS;
+    let mut preset_grid = div().w_full().flex().flex_col().gap(px(space::S1));
+    for pair in presets.chunks(2) {
+        let mut row = div().w_full().flex().gap(px(space::S1));
+        for preset in pair {
+            let is_current = current == Some(preset.id);
+            let id = preset.id;
+            let label = i18n::se_preset_label(id);
+            row = row.child(
+                btn::secondary(ElementId::Name(format!("se-preset-{id}").into()))
+                    .small()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(26.))
+                    .px(px(space::S1))
+                    .justify_start()
+                    .gap(px(space::S1))
+                    .accessibility_label(label)
+                    .tooltip(label)
+                    .selected(is_current)
+                    .toggled(is_current)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.apply_style_preset(id, window, cx);
+                    }))
+                    .child(preset_swatch(&(preset.style)()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_left()
+                            .text_size(px(fs::META))
+                            .child(label),
+                    ),
+            );
+        }
+        if pair.len() == 1 {
+            row = row.child(div().flex_1());
+        }
+        preset_grid = preset_grid.child(row);
+    }
     let reset = t(L::SE_STYLE_RESET);
     let reset_disabled = style == &oneasr_core::subtitle::styled::AssStyle::default();
-    preset_row = preset_row.child(
-        btn::danger_ghost("se-style-reset")
-            .small()
-            .icon(IconName::RotateCcw)
-            .label(reset)
-            .accessibility_label(reset)
-            .tooltip(reset)
-            .disabled(reset_disabled)
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.reset_style_to_default(window, cx);
-            })),
-    );
+    let reset_btn = btn::danger_ghost("se-style-reset")
+        .small()
+        .icon(IconName::RotateCcw)
+        .label(reset)
+        .accessibility_label(reset)
+        .tooltip(reset)
+        .disabled(reset_disabled)
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.reset_style_to_default(window, cx);
+        }))
+        .into_any_element();
+    let presets_alpha = section_enter("se-sec-presets", 0, window, cx);
+    let presets_card = div().opacity(presets_alpha).child(section_card(
+        "se-presets-section",
+        IconName::Palette,
+        t(L::SE_STYLE_TITLE),
+        Some(reset_btn),
+        &ink,
+        vec![
+            preset_grid.into_any_element(),
+            user_preset_rows(state, controls, cx),
+        ],
+    ));
 
+    // 2. 字体与字号：双列字体卡片（自带真实字体预览）+ 字体选择器 + 字号滑块。
+    let open_tip = t(L::SE_FONT_OPEN_DIR);
+    let refresh_tip = t(L::SE_FONT_REFRESH);
+    let font_tools = div()
+        .flex()
+        .items_center()
+        .gap(px(space::S1))
+        .child(
+            btn::icon("se-open-fonts-dir", IconName::FolderOpen, open_tip)
+                .small()
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_fonts_dir(cx))),
+        )
+        .child(
+            btn::icon("se-refresh-fonts", IconName::RefreshCw, refresh_tip)
+                .small()
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.refresh_subtitle_fonts(window, cx);
+                })),
+        )
+        .into_any_element();
     let font_row = div()
         .flex()
         .items_center()
@@ -1637,28 +1659,42 @@ fn style_card(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .child(Input::new(controls.font_input())),
         )
         .child(font_menu_button(app, cx));
-
-    let bg_on = style.background.enabled;
-    let mut children: Vec<AnyElement> = vec![
-        preset_row.into_any_element(),
-        user_preset_rows(state, controls, cx),
-        field_label(&ink, t(L::SE_FONT)),
-        font_dir_row(app, cx),
-    ];
+    let mut font_children: Vec<AnyElement> = Vec::new();
     if has_builtin_fonts(app) {
-        children.push(builtin_font_chips(app, &ink, cx));
+        font_children.push(hint_line(&ink, t(L::SE_FONT_BUILTIN)));
+        font_children.push(builtin_font_chips(app, &ink, cx));
     }
-    children.push(font_row.into_any_element());
-    children.push(font_hint(&ink));
-    children.extend([
-        slider_row(
-            app,
-            StyleSliderKind::FontSize,
-            t(L::SE_FONT_SIZE),
-            &format!("{}", style.font_size.round() as i64),
-            false,
-            cx,
-        ),
+    font_children.push(font_row.into_any_element());
+    font_children.push(slider_row(
+        app,
+        StyleSliderKind::FontSize,
+        t(L::SE_FONT_SIZE),
+        &format!("{}", style.font_size.round() as i64),
+        false,
+        cx,
+    ));
+    font_children.push(font_hint(&ink));
+    let font_alpha = section_enter("se-sec-fonts", 1, window, cx);
+    let font_card = div().opacity(font_alpha).child(section_card(
+        "se-font-section",
+        IconName::Type,
+        t(L::SE_FONT),
+        Some(font_tools),
+        &ink,
+        font_children,
+    ));
+
+    // 3. 外观与效果：色彩、描边/阴影、字形开关、可展开的背景框与卡拉 OK。
+    let bg_on = style.background.enabled;
+    let divider = || {
+        div()
+            .w_full()
+            .h(px(1.))
+            .flex_shrink_0()
+            .bg(ink.border.alpha(0.75))
+            .into_any_element()
+    };
+    let mut appearance_children: Vec<AnyElement> = vec![
         color_row(app, StyleColorKind::Primary, t(L::SE_TEXT_COLOR), cx),
         color_row(app, StyleColorKind::Outline, t(L::SE_OUTLINE_COLOR), cx),
         slider_row(
@@ -1669,6 +1705,7 @@ fn style_card(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             false,
             cx,
         ),
+        color_row(app, StyleColorKind::Shadow, t(L::SE_SHADOW_COLOR), cx),
         slider_row(
             app,
             StyleSliderKind::Shadow,
@@ -1677,7 +1714,7 @@ fn style_card(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             false,
             cx,
         ),
-        color_row(app, StyleColorKind::Shadow, t(L::SE_SHADOW_COLOR), cx),
+        divider(),
         toggle_row(
             app,
             StyleToggleKind::Bold,
@@ -1702,6 +1739,7 @@ fn style_card(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             false,
             cx,
         ),
+        divider(),
         toggle_row(
             app,
             StyleToggleKind::Background,
@@ -1710,61 +1748,75 @@ fn style_card(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             false,
             cx,
         ),
-    ]);
+    ];
     if bg_on {
-        children.push(color_row(
-            app,
-            StyleColorKind::Background,
-            t(L::SE_BG_COLOR),
-            cx,
-        ));
-        children.push(slider_row(
-            app,
-            StyleSliderKind::Opacity,
-            t(L::SE_BG_OPACITY),
-            &format!(
-                "{:.0}%",
-                crate::app::subtitle_style::opacity_pct(style.background.color[3])
-            ),
-            false,
-            cx,
-        ));
-        children.push(slider_row(
-            app,
-            StyleSliderKind::PaddingX,
-            t(L::SE_PAD_X),
-            &format!("{}", style.background.padding_x.round() as i64),
-            false,
-            cx,
-        ));
-        children.push(slider_row(
-            app,
-            StyleSliderKind::PaddingY,
-            t(L::SE_PAD_Y),
-            &format!("{}", style.background.padding_y.round() as i64),
-            false,
-            cx,
-        ));
-        children.push(slider_row(
-            app,
-            StyleSliderKind::Radius,
-            t(L::SE_RADIUS),
-            &format!("{}", style.background.radius.round() as i64),
-            false,
-            cx,
-        ));
+        let bg_alpha = 0.65
+            + 0.35
+                * motion::enter_after_progress(
+                    "se-bg-controls-reveal",
+                    cx.theme().motion_tokens().duration_fast,
+                    std::time::Duration::ZERO,
+                    !reduce,
+                    window,
+                    cx,
+                )
+                .clamp(0.0, 1.0);
+        appearance_children.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::S2))
+                .pl(px(space::S2))
+                .border_l_2()
+                .border_color(ink.accent.alpha(0.35))
+                .opacity(bg_alpha)
+                .child(color_row(
+                    app,
+                    StyleColorKind::Background,
+                    t(L::SE_BG_COLOR),
+                    cx,
+                ))
+                .child(slider_row(
+                    app,
+                    StyleSliderKind::Opacity,
+                    t(L::SE_BG_OPACITY),
+                    &format!(
+                        "{:.0}%",
+                        crate::app::subtitle_style::opacity_pct(style.background.color[3])
+                    ),
+                    false,
+                    cx,
+                ))
+                .child(slider_row(
+                    app,
+                    StyleSliderKind::PaddingX,
+                    t(L::SE_PAD_X),
+                    &format!("{}", style.background.padding_x.round() as i64),
+                    false,
+                    cx,
+                ))
+                .child(slider_row(
+                    app,
+                    StyleSliderKind::PaddingY,
+                    t(L::SE_PAD_Y),
+                    &format!("{}", style.background.padding_y.round() as i64),
+                    false,
+                    cx,
+                ))
+                .child(slider_row(
+                    app,
+                    StyleSliderKind::Radius,
+                    t(L::SE_RADIUS),
+                    &format!("{}", style.background.radius.round() as i64),
+                    false,
+                    cx,
+                ))
+                .into_any_element(),
+        );
     }
-    let divider = || {
-        div()
-            .w_full()
-            .h(px(1.))
-            .flex_shrink_0()
-            .bg(ink.border)
-            .into_any_element()
-    };
-    children.push(divider());
+    appearance_children.push(divider());
     let has_karaoke = app.subtitle_has_karaoke_words();
-    children.push(toggle_row(
+    appearance_children.push(toggle_row(
         app,
         StyleToggleKind::Karaoke,
         t(L::SE_KARAOKE_ENABLE),
@@ -1773,14 +1825,33 @@ fn style_card(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         cx,
     ));
     if has_karaoke && style.karaoke_enabled {
-        children.push(color_row(
-            app,
-            StyleColorKind::Karaoke,
-            t(L::SE_KARAOKE_COLOR),
-            cx,
-        ));
+        let k_alpha = 0.65
+            + 0.35
+                * motion::enter_after_progress(
+                    "se-karaoke-controls-reveal",
+                    cx.theme().motion_tokens().duration_fast,
+                    std::time::Duration::ZERO,
+                    !reduce,
+                    window,
+                    cx,
+                )
+                .clamp(0.0, 1.0);
+        appearance_children.push(
+            div()
+                .pl(px(space::S2))
+                .border_l_2()
+                .border_color(ink.accent.alpha(0.35))
+                .opacity(k_alpha)
+                .child(color_row(
+                    app,
+                    StyleColorKind::Karaoke,
+                    t(L::SE_KARAOKE_COLOR),
+                    cx,
+                ))
+                .into_any_element(),
+        );
     } else if !has_karaoke {
-        children.push(
+        appearance_children.push(
             div()
                 .id("se-karaoke-hint")
                 .test_support()
@@ -1792,23 +1863,73 @@ fn style_card(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .into_any_element(),
         );
     }
-    children.push(divider());
-    children.push(field_label(&ink, t(L::SE_ALIGN)));
-    children.push(alignment_grid(app, window, cx));
-    for (kind, label, margin) in [
-        (StyleSliderKind::MarginH, L::SE_MARGIN_H, style.margin_h),
-        (StyleSliderKind::MarginV, L::SE_MARGIN_V, style.margin_v),
-    ] {
-        children.push(slider_row(
-            app,
-            kind,
-            t(label),
-            &format!("{margin:.0}"),
-            false,
-            cx,
-        ));
-    }
-    card("se-style-card", t(L::SE_STYLE_TITLE), &ink, children)
+    let appearance_alpha = section_enter("se-sec-appearance", 2, window, cx);
+    let appearance_card = div().opacity(appearance_alpha).child(section_card(
+        "se-appearance-section",
+        IconName::Sparkles,
+        t(L::SE_APPEARANCE),
+        None,
+        &ink,
+        appearance_children,
+    ));
+
+    // 4. 位置与边距：九宫格与双边距滑块并排，紧凑直观。
+    let layout_alpha = section_enter("se-sec-layout", 3, window, cx);
+    let layout_card = div().opacity(layout_alpha).child(section_card(
+        "se-layout-section",
+        IconName::LayoutGrid,
+        t(L::SE_LAYOUT),
+        None,
+        &ink,
+        vec![
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(space::S3))
+                .child(alignment_grid(app, window, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::S2))
+                        .child(slider_row(
+                            app,
+                            StyleSliderKind::MarginH,
+                            t(L::SE_MARGIN_H),
+                            &format!("{:.0}", style.margin_h),
+                            false,
+                            cx,
+                        ))
+                        .child(slider_row(
+                            app,
+                            StyleSliderKind::MarginV,
+                            t(L::SE_MARGIN_V),
+                            &format!("{:.0}", style.margin_v),
+                            false,
+                            cx,
+                        )),
+                )
+                .into_any_element(),
+        ],
+    ));
+
+    div()
+        .id("se-style-card")
+        .test_support()
+        .w_full()
+        .min_w_0()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(px(space::S2))
+        .child(presets_card)
+        .child(font_card)
+        .child(appearance_card)
+        .child(layout_card)
+        .into_any_element()
 }
 
 fn has_builtin_fonts(app: &OneAsrApp) -> bool {
@@ -1827,46 +1948,6 @@ fn font_hint(ink: &crate::design::Ink) -> AnyElement {
         .into_any_element()
 }
 
-fn font_dir_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let ink = ink(cx);
-    let open_tip = t(L::SE_FONT_OPEN_DIR);
-    let refresh_tip = t(L::SE_FONT_REFRESH);
-    div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .when(has_builtin_fonts(app), |row| {
-            row.child(
-                div()
-                    .text_size(px(fs::META))
-                    .text_color(ink.faint)
-                    .child(t(L::SE_FONT_BUILTIN).to_owned()),
-            )
-        })
-        .child(
-            div()
-                .flex()
-                .ml_auto()
-                .items_center()
-                .gap(px(space::S1))
-                .child(
-                    btn::icon("se-open-fonts-dir", IconName::FolderOpen, open_tip)
-                        .small()
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.open_fonts_dir(cx)),
-                        ),
-                )
-                .child(
-                    btn::icon("se-refresh-fonts", IconName::RefreshCw, refresh_tip)
-                        .small()
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.refresh_subtitle_fonts(window, cx);
-                        })),
-                ),
-        )
-        .into_any_element()
-}
-
 fn builtin_font_chips(
     app: &OneAsrApp,
     ink: &crate::design::Ink,
@@ -1875,53 +1956,87 @@ fn builtin_font_chips(
     let loaded = app.style_state().loaded_fonts.clone();
     let current = app.style_state().style.font_name.clone();
     let zh = matches!(ui_lang(), UiLang::Zh);
-    let mut row = div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_wrap()
-        .gap(px(space::S1));
-    for font in loaded.into_iter().filter(|font| font.builtin_id.is_some()) {
-        let Some(spec) = font
-            .builtin_id
-            .and_then(oneasr_core::subtitle::fonts::builtin_by_id)
-        else {
-            continue;
-        };
-        let name = if zh { spec.zh_name } else { spec.en_name };
-        let tag = if zh {
-            spec.lang_tag_zh
-        } else {
-            spec.lang_tag_en
-        };
-        let selected = font_is_current(&current, &font.ass_family, &font.preview_candidates);
-        let preview = oneasr_core::subtitle::fonts::resolve_preview_family(
-            &font.ass_family,
-            &app.style_state().loaded_fonts,
-            &app.style_state().system_fonts,
-        );
-        let ass = font.ass_family.clone();
-        row = row.child(
-            btn::secondary(ElementId::Name(format!("se-font-chip-{}", spec.id).into()))
-                .small()
-                .accessibility_label(name)
-                .tooltip(name)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.set_style_font(ass.clone(), window, cx);
-                }))
-                .selected(selected)
-                .toggled(selected)
-                .child(div().font_family(preview).child(name.to_owned()))
-                .child(
-                    div()
-                        .ml(px(space::S1))
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(tag.to_owned()),
-                ),
-        );
+    let fonts: Vec<_> = loaded
+        .into_iter()
+        .filter(|font| font.builtin_id.is_some())
+        .filter_map(|font| {
+            let spec = font
+                .builtin_id
+                .and_then(oneasr_core::subtitle::fonts::builtin_by_id)?;
+            Some((font, spec))
+        })
+        .collect();
+    let mut grid = div().w_full().flex().flex_col().gap(px(space::S1));
+    for pair in fonts.chunks(2) {
+        let mut row = div().w_full().flex().gap(px(space::S1));
+        for (font, spec) in pair {
+            let name = if zh { spec.zh_name } else { spec.en_name };
+            let tag = if zh {
+                spec.lang_tag_zh
+            } else {
+                spec.lang_tag_en
+            };
+            let selected = font_is_current(&current, &font.ass_family, &font.preview_candidates);
+            let preview = oneasr_core::subtitle::fonts::resolve_preview_family(
+                &font.ass_family,
+                &app.style_state().loaded_fonts,
+                &app.style_state().system_fonts,
+            );
+            let ass = font.ass_family.clone();
+            row = row.child(
+                btn::secondary(ElementId::Name(format!("se-font-chip-{}", spec.id).into()))
+                    .small()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(34.))
+                    .px(px(space::S2))
+                    .py(px(2.))
+                    .accessibility_label(name)
+                    .tooltip(name)
+                    .selected(selected)
+                    .toggled(selected)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_style_font(ass.clone(), window, cx);
+                    }))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_left()
+                                    .font_family(preview)
+                                    .text_size(px(fs::BODY))
+                                    .child(name.to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_left()
+                                    .text_size(px(10.))
+                                    .text_color(if selected {
+                                        ink.accent_fg.alpha(0.75)
+                                    } else {
+                                        ink.faint
+                                    })
+                                    .child(tag.to_owned()),
+                            ),
+                    ),
+            );
+        }
+        if pair.len() == 1 {
+            row = row.child(div().flex_1());
+        }
+        grid = grid.child(row);
     }
-    row.into_any_element()
+    grid.into_any_element()
 }
 
 struct FontMenuChoice {
@@ -2138,7 +2253,7 @@ fn slider_row(
         .child(
             div()
                 .flex()
-                .items_baseline()
+                .items_center()
                 .justify_between()
                 .child(
                     div()
@@ -2148,8 +2263,14 @@ fn slider_row(
                 )
                 .child(
                     div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
+                        .px(px(6.0))
+                        .py(px(1.0))
+                        .rounded(px(radius::CONTROL))
+                        .bg(ink.raised)
+                        .border_1()
+                        .border_color(ink.border.alpha(0.65))
+                        .text_size(px(11.0))
+                        .text_color(ink.fg)
                         .font_features(crate::design::tabular())
                         .child(value_text.to_owned()),
                 ),
@@ -2460,7 +2581,12 @@ fn sample_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .id("se-sample-stage")
         .test_support()
         .w_full()
-        .h(px(96.))
+        .h(px(88.))
+        .p(px(space::S2))
+        .rounded(px(radius::CONTROL))
+        .bg(black().alpha(0.90))
+        .border_1()
+        .border_color(ink.border.alpha(0.65))
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -2473,7 +2599,14 @@ fn sample_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .child(sample_box)
         .into_any_element();
 
-    card("se-sample-card", t(L::SE_SAMPLE), &ink, vec![stage])
+    section_card(
+        "se-sample-card",
+        IconName::Eye,
+        t(L::SE_SAMPLE),
+        None,
+        &ink,
+        vec![stage],
+    )
 }
 
 fn sample_text_at(app: &OneAsrApp) -> String {
@@ -2523,7 +2656,26 @@ fn output_card(
             this.pick_styled_ass_export(cx);
         }));
 
-    let mut children: Vec<AnyElement> = vec![styled_export.into_any_element()];
+    let (status_text, status_color) = caps_status_line(app, &ink);
+    let status = div()
+        .id("se-ffmpeg-status")
+        .test_support()
+        .flex()
+        .items_center()
+        .gap(px(space::S1))
+        .text_size(px(fs::META))
+        .text_color(status_color)
+        .child(
+            div()
+                .size(px(6.))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(status_color),
+        )
+        .child(status_text.to_owned())
+        .into_any_element();
+
+    let mut children: Vec<AnyElement> = vec![styled_export.into_any_element(), status];
 
     if burning {
         let out_name = state
@@ -2576,7 +2728,14 @@ fn output_card(
             children.push(hint_line(&ink, reason));
         }
     }
-    card("se-output-card", t(L::SE_EXPORT), &ink, children)
+    section_card(
+        "se-output-card",
+        IconName::Download,
+        t(L::SE_EXPORT),
+        None,
+        &ink,
+        children,
+    )
 }
 
 #[cfg(test)]
