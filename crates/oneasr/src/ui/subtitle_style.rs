@@ -1966,9 +1966,10 @@ fn builtin_font_chips(
             Some((font, spec))
         })
         .collect();
-    let mut grid = div().w_full().flex().flex_col().gap(px(space::S1));
+    let mut grid = div().w_full().flex().flex_col().gap(px(6.));
     for pair in fonts.chunks(2) {
-        let mut row = div().w_full().flex().gap(px(space::S1));
+        let solo = pair.len() == 1;
+        let mut row = div().w_full().flex().gap(px(6.));
         for (font, spec) in pair {
             let name = if zh { spec.zh_name } else { spec.en_name };
             let tag = if zh {
@@ -1983,14 +1984,74 @@ fn builtin_font_chips(
                 &app.style_state().system_fonts,
             );
             let ass = font.ass_family.clone();
+            let tag_color = if selected {
+                ink.accent_fg.alpha(0.78)
+            } else {
+                ink.muted
+            };
+            let content = if solo {
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(space::S2))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(preview)
+                            .text_size(px(fs::BODY))
+                            .line_height(px(18.))
+                            .child(name.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .line_height(px(14.))
+                            .text_color(tag_color)
+                            .child(tag.to_owned()),
+                    )
+            } else {
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .justify_center()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .text_left()
+                            .font_family(preview)
+                            .text_size(px(fs::BODY))
+                            .line_height(px(18.))
+                            .child(name.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .text_left()
+                            .text_size(px(10.5))
+                            .line_height(px(13.))
+                            .text_color(tag_color)
+                            .child(tag.to_owned()),
+                    )
+            };
             row = row.child(
                 btn::secondary(ElementId::Name(format!("se-font-chip-{}", spec.id).into()))
                     .small()
                     .flex_1()
                     .min_w_0()
-                    .h(px(34.))
-                    .px(px(space::S2))
-                    .py(px(2.))
+                    .h(px(if solo { 38. } else { 50. }))
+                    .px(px(10.))
+                    .py(px(if solo { 6. } else { 7. }))
                     .accessibility_label(name)
                     .tooltip(name)
                     .selected(selected)
@@ -1998,41 +2059,8 @@ fn builtin_font_chips(
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.set_style_font(ass.clone(), window, cx);
                     }))
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .items_start()
-                            .gap(px(1.))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .truncate()
-                                    .text_left()
-                                    .font_family(preview)
-                                    .text_size(px(fs::BODY))
-                                    .child(name.to_owned()),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .truncate()
-                                    .text_left()
-                                    .text_size(px(10.))
-                                    .text_color(if selected {
-                                        ink.accent_fg.alpha(0.75)
-                                    } else {
-                                        ink.faint
-                                    })
-                                    .child(tag.to_owned()),
-                            ),
-                    ),
+                    .child(content),
             );
-        }
-        if pair.len() == 1 {
-            row = row.child(div().flex_1());
         }
         grid = grid.child(row);
     }
