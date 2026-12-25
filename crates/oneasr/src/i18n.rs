@@ -472,14 +472,13 @@ pub mod L {
     pub const SE_SELECT_TO_START: Str = Str::new("选至开头", "Select to start");
     pub const SE_SELECT_TO_END: Str = Str::new("选至末尾", "Select to end");
     pub const SE_PLAY_SELECTION: Str = Str::new("播放所选", "Play selection");
-    pub const SE_LOCAL_SMART: Str = Str::new("重新智能断句", "Resegment");
-    pub const SE_LOCAL_RETRANSCRIBE: Str = Str::new("重新转写", "Retranscribe");
-    pub const SE_LOCAL_REGEN_TIMELINE: Str = Str::new("重新生成时间轴", "Rebuild timing");
+    pub const SE_LOCAL_SMART: Str = Str::new("智能断句", "Smart segment");
     pub const SE_LOCAL_RUNNING: Str = Str::new("正在处理所选条目…", "Processing selected cues…");
     pub const SE_LOCAL_NO_SELECTION: Str = Str::new(
         "请先选中连续的字幕条目",
         "Select one or more contiguous cues first",
     );
+    #[cfg(test)]
     pub const SE_LOCAL_NO_MEDIA: Str = Str::new(
         "没有可用的音视频，先关联媒体或从任务/历史打开",
         "No media available; link media or open from a task or history entry",

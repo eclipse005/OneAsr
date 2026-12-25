@@ -381,29 +381,29 @@ fn toolbar_dirty_pill(ink: &crate::design::Ink, progress: f32) -> AnyElement {
         .into_any_element()
 }
 
-fn toolbar_close_button(compact: bool, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let button = btn::ghost("se-close-subtitle")
-        .small()
-        .icon(IconName::Close)
-        .accessibility_label(t(L::SE_CLOSE_SUBTITLE))
-        .tooltip(t(L::SE_CLOSE_SUBTITLE))
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.request_close_subtitle(window, cx);
-        }));
-    if compact {
-        button.into_any_element()
-    } else {
-        button.label(t(L::SE_CLOSE_SUBTITLE)).into_any_element()
-    }
+fn toolbar_close_button(cx: &mut Context<OneAsrApp>) -> AnyElement {
+    btn::icon(
+        "se-close-subtitle",
+        IconName::Close,
+        t(L::SE_CLOSE_SUBTITLE),
+    )
+    .small()
+    .tooltip(t(L::SE_CLOSE_SUBTITLE))
+    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+        this.request_close_subtitle(window, cx);
+    }))
+    .into_any_element()
 }
 
-fn toolbar_style_button(app: &OneAsrApp, compact: bool, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn toolbar_style_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let inspector_open = app.style_state().inspector_open;
-    let button = btn::secondary("se-style-toggle")
+    btn::secondary("se-style-toggle")
         .when(!inspector_open, |b| {
             b.bg(ink(cx).surface).border_color(ink(cx).control)
         })
         .small()
+        .w(px(26.0))
+        .h(px(26.0))
         .icon(IconName::SlidersHorizontal)
         .accessibility_label(t(L::SE_STYLE_TOGGLE))
         .tooltip(t(L::SE_STYLE_TOGGLE))
@@ -411,12 +411,8 @@ fn toolbar_style_button(app: &OneAsrApp, compact: bool, cx: &mut Context<OneAsrA
         .toggled(inspector_open)
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.toggle_style_inspector(window, cx);
-        }));
-    if compact {
-        button.into_any_element()
-    } else {
-        button.label(t(L::SE_STYLE_TOGGLE)).into_any_element()
-    }
+        }))
+        .into_any_element()
 }
 
 fn multi_select_actions(
@@ -450,8 +446,10 @@ fn multi_select_actions(
         .child(
             btn::secondary("se-merge-selected")
                 .small()
+                .w(px(26.0))
+                .h(px(26.0))
                 .icon(IconName::Merge)
-                .label(t(L::SE_MERGE_SELECTED))
+                .accessibility_label(t(L::SE_MERGE_SELECTED))
                 .tooltip(merge_tip)
                 .disabled(!merge_available)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -461,8 +459,10 @@ fn multi_select_actions(
         .child(
             btn::danger_ghost("se-delete-selected")
                 .small()
+                .w(px(26.0))
+                .h(px(26.0))
                 .icon(IconName::Trash)
-                .label(t(L::SE_DELETE_SELECTED))
+                .accessibility_label(t(L::SE_DELETE_SELECTED))
                 .tooltip(delete_tip)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.subtitle_delete_cue(cx);
@@ -471,8 +471,10 @@ fn multi_select_actions(
         .child(
             btn::secondary("se-copy-selected")
                 .small()
+                .w(px(26.0))
+                .h(px(26.0))
                 .icon(IconName::Copy)
-                .label(t(L::SE_COPY_TEXT))
+                .accessibility_label(t(L::SE_COPY_TEXT))
                 .tooltip(copy_tip)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.subtitle_copy_text(cx);
@@ -481,8 +483,10 @@ fn multi_select_actions(
         .child(
             btn::secondary("se-offset-selected")
                 .small()
+                .w(px(26.0))
+                .h(px(26.0))
                 .icon(IconName::Clock)
-                .label(t(L::SE_ADJUST_TIME))
+                .accessibility_label(t(L::SE_ADJUST_TIME))
                 .tooltip(offset_tip)
                 .toggled(offset_open)
                 .selected(offset_open)
@@ -521,8 +525,9 @@ fn single_select_actions(
                 .bg(ink.surface)
                 .border_color(ink.control)
                 .small()
+                .w(px(26.0))
+                .h(px(26.0))
                 .icon(IconName::Plus)
-                .label(t(L::SE_ADD_CUE))
                 .accessibility_label(t(L::SE_ADD_CUE))
                 .tooltip(t(L::SE_ADD_CUE))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -577,7 +582,6 @@ fn toolbar_actions(
 fn build_tools_menu(
     app_entity: Entity<OneAsrApp>,
     selection_count: usize,
-    has_media: bool,
     menu: OneAsrMenu,
 ) -> OneAsrMenu {
     let mut menu = menu
@@ -603,37 +607,20 @@ fn build_tools_menu(
                     }
                 }),
         )
-        .item(OneAsrMenuItem::separator());
-    for (label, icon, kind, disabled) in [
-        (
-            t(L::SE_LOCAL_SMART),
-            IconName::WandSparkles,
-            SubtitleLocalKind::SmartSegment,
-            selection_count == 0,
-        ),
-        (
-            t(L::SE_LOCAL_RETRANSCRIBE),
-            IconName::RefreshCw,
-            SubtitleLocalKind::Retranscribe,
-            selection_count == 0 || !has_media,
-        ),
-        (
-            t(L::SE_LOCAL_REGEN_TIMELINE),
-            IconName::Clock,
-            SubtitleLocalKind::RegenerateTimeline,
-            selection_count == 0 || !has_media,
-        ),
-    ] {
-        let app = app_entity.clone();
-        menu = menu.item(
-            OneAsrMenuItem::new(label.to_owned())
-                .icon(icon)
-                .disabled(disabled)
-                .on_click(move |_, _, cx| {
-                    app.update(cx, |this, cx| this.subtitle_local_start(kind, cx));
+        .item(OneAsrMenuItem::separator())
+        .item(
+            OneAsrMenuItem::new(t(L::SE_LOCAL_SMART).to_owned())
+                .icon(IconName::WandSparkles)
+                .disabled(selection_count == 0)
+                .on_click({
+                    let app = app_entity.clone();
+                    move |_, _, cx| {
+                        app.update(cx, |this, cx| {
+                            this.subtitle_local_start(SubtitleLocalKind::SmartSegment, cx)
+                        });
+                    }
                 }),
         );
-    }
     menu = menu.item(OneAsrMenuItem::separator());
     for (label, format) in [
         (
@@ -663,16 +650,12 @@ fn build_tools_menu(
     menu
 }
 
-fn tools_menu_button(
-    app_entity: Entity<OneAsrApp>,
-    selection_count: usize,
-    has_media: bool,
-) -> AnyElement {
+fn tools_menu_button(app_entity: Entity<OneAsrApp>, selection_count: usize) -> AnyElement {
     btn::icon("se-tools-menu", IconName::Ellipsis, t(L::SE_TOOLS))
         .small()
         .tooltip(t(L::SE_TOOLS))
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            build_tools_menu(app_entity.clone(), selection_count, has_media, menu)
+            build_tools_menu(app_entity.clone(), selection_count, menu)
         })
         .into_any_element()
 }
@@ -715,10 +698,9 @@ fn render_toolbar(
     } else {
         selected.is_some_and(|ix| ix + 1 < state.doc.len())
     };
-    let has_media = app.style_state().video.is_some() || state.media_path.is_some();
     let compact = matches!(width, layout::Width::Compact);
     let actions = toolbar_actions(app, ink, selection_count, selected, merge_available, cx);
-    let tools = tools_menu_button(cx.entity(), selection_count, has_media);
+    let tools = tools_menu_button(cx.entity(), selection_count);
     let edit_hint = i18n::se_editing_hint(
         &keymap::shortcut_hint("cue-continue-prev", &app.settings().keybindings),
         &keymap::shortcut_hint("cue-continue-next", &app.settings().keybindings),
@@ -758,8 +740,8 @@ fn render_toolbar(
         .when(dirty_sample.should_render(), |this| {
             this.child(toolbar_dirty_pill(ink, dirty_sample.progress))
         })
-        .child(toolbar_close_button(compact, cx))
-        .child(toolbar_style_button(app, compact, cx))
+        .child(toolbar_close_button(cx))
+        .child(toolbar_style_button(app, cx))
         .when_some(shortcuts_button, |this, button| this.child(button))
         .child(div().flex_shrink_0().w(px(1.0)).h(px(16.0)).bg(ink.control))
         .child(actions)
@@ -1214,8 +1196,9 @@ fn cue_op_button(
 ) -> AnyElement {
     button
         .small()
+        .w(px(26.0))
+        .h(px(26.0))
         .icon(icon)
-        .label(label)
         .accessibility_label(label)
         .tooltip(if disabled {
             t(L::SE_NO_CUE).to_owned()
@@ -1950,11 +1933,10 @@ fn cue_context_menu_actions(
     menu: OneAsrMenu,
     sel_count: usize,
     has_selection: bool,
-    has_media: bool,
     range_blocked: bool,
     chords: &CueMenuChords,
 ) -> OneAsrMenu {
-    let mut menu = menu
+    let menu = menu
         .item(OneAsrMenuItem::separator())
         .item(
             OneAsrMenuItem::new(t(L::SE_COPY_TEXT))
@@ -2024,37 +2006,20 @@ fn cue_context_menu_actions(
                     }
                 }),
         )
-        .item(OneAsrMenuItem::separator());
-    for (label, icon, kind, disabled) in [
-        (
-            t(L::SE_LOCAL_SMART),
-            IconName::WandSparkles,
-            SubtitleLocalKind::SmartSegment,
-            !has_selection,
-        ),
-        (
-            t(L::SE_LOCAL_RETRANSCRIBE),
-            IconName::RefreshCw,
-            SubtitleLocalKind::Retranscribe,
-            !has_selection || !has_media,
-        ),
-        (
-            t(L::SE_LOCAL_REGEN_TIMELINE),
-            IconName::Clock,
-            SubtitleLocalKind::RegenerateTimeline,
-            !has_selection || !has_media,
-        ),
-    ] {
-        let app = app_entity.clone();
-        menu = menu.item(
-            OneAsrMenuItem::new(label.to_owned())
-                .icon(icon)
-                .disabled(disabled)
-                .on_click(move |_, _, cx| {
-                    app.update(cx, |this, cx| this.subtitle_local_start(kind, cx));
+        .item(OneAsrMenuItem::separator())
+        .item(
+            OneAsrMenuItem::new(t(L::SE_LOCAL_SMART).to_owned())
+                .icon(IconName::WandSparkles)
+                .disabled(!has_selection)
+                .on_click({
+                    let app = app_entity.clone();
+                    move |_, _, cx| {
+                        app.update(cx, |this, cx| {
+                            this.subtitle_local_start(SubtitleLocalKind::SmartSegment, cx)
+                        });
+                    }
                 }),
         );
-    }
     menu.item(OneAsrMenuItem::separator()).item(
         OneAsrMenuItem::new(t(L::SE_DELETE_CUE))
             .icon(IconName::Trash)
@@ -2076,7 +2041,7 @@ pub(super) fn cue_context_menu(
     menu: OneAsrMenu,
     cx: &App,
 ) -> OneAsrMenu {
-    let (sel_count, merge_ready, has_selection, has_media, range_blocked, chords) = {
+    let (sel_count, merge_ready, has_selection, range_blocked, chords) = {
         let app = app_entity.read(cx);
         let Some(state) = app.subtitle_state() else {
             return menu;
@@ -2092,7 +2057,6 @@ pub(super) fn cue_context_menu(
             state.selection_count(),
             merge_ready,
             state.selection_count() > 0,
-            app.style_state().video.is_some() || state.media_path.is_some(),
             state.selection_count() >= 2 && contiguous.is_none(),
             CueMenuChords {
                 edit: menu_chord("cue-edit", overrides),
@@ -2120,7 +2084,6 @@ pub(super) fn cue_context_menu(
         menu,
         sel_count,
         has_selection,
-        has_media,
         range_blocked,
         &chords,
     )

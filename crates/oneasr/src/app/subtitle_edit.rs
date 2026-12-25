@@ -178,7 +178,9 @@ fn next_doc_id() -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SubtitleLocalKind {
     SmartSegment,
+    #[cfg(test)]
     Retranscribe,
+    #[cfg(test)]
     RegenerateTimeline,
 }
 
@@ -186,8 +188,8 @@ impl SubtitleLocalKind {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::SmartSegment => crate::i18n::t(L::SE_LOCAL_SMART),
-            Self::Retranscribe => crate::i18n::t(L::SE_LOCAL_RETRANSCRIBE),
-            Self::RegenerateTimeline => crate::i18n::t(L::SE_LOCAL_REGEN_TIMELINE),
+            #[cfg(test)]
+            Self::Retranscribe | Self::RegenerateTimeline => "",
         }
     }
 }
@@ -2662,9 +2664,12 @@ impl OneAsrApp {
             return;
         };
         let original: Vec<oneasr_core::Cue> = state.doc.cues()[start..=end].to_vec();
+        #[cfg(test)]
         let from_ms = original.first().map(|c| c.start_ms).unwrap_or(0);
+        #[cfg(test)]
         let to_ms = original.iter().map(|c| c.end_ms).max().unwrap_or(0);
         let media = self.subtitle_current_media_path();
+        #[cfg(test)]
         if matches!(
             kind,
             SubtitleLocalKind::Retranscribe | SubtitleLocalKind::RegenerateTimeline
@@ -2690,6 +2695,7 @@ impl OneAsrApp {
         self.notice = Some(Notice::info(crate::i18n::t(L::SE_LOCAL_RUNNING)));
         let tx = self.tx.clone();
         let settings = self.settings.current().clone();
+        #[cfg(test)]
         let data_root = oneasr_core::data_dir();
         let original_for_msg = original.clone();
         std::thread::spawn(move || {
@@ -2702,6 +2708,7 @@ impl OneAsrApp {
                     )
                     .map(|cues| cues.into_iter().map(|cue| (cue, Vec::new())).collect())
                 }
+                #[cfg(test)]
                 SubtitleLocalKind::Retranscribe => match media {
                     Some(path) => {
                         let mut row = settings.clone();
@@ -2714,6 +2721,7 @@ impl OneAsrApp {
                     }
                     None => Err("no media".to_string()),
                 },
+                #[cfg(test)]
                 SubtitleLocalKind::RegenerateTimeline => match media {
                     Some(path) => {
                         let mut row = settings.clone();
