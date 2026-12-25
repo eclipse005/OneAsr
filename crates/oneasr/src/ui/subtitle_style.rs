@@ -580,6 +580,20 @@ fn transport_controls(
         t(L::SE_PLAY)
     };
     let overrides = &app.settings().keybindings;
+    let play_tip = format!(
+        "{play_label} ({})",
+        keymap::shortcut_hint("play-toggle", overrides)
+    );
+    let seek_back_tip = format!(
+        "{} ({})",
+        t(L::SE_SEEK_BACK),
+        keymap::shortcut_hint("seek-back-5", overrides)
+    );
+    let seek_fwd_tip = format!(
+        "{} ({})",
+        t(L::SE_SEEK_FWD),
+        keymap::shortcut_hint("seek-forward-5", overrides)
+    );
     let loop_tip = format!(
         "{} ({})",
         t(L::SE_LOOP_CUE),
@@ -596,7 +610,11 @@ fn transport_controls(
         keymap::shortcut_hint("frame-next", overrides)
     );
     let fullscreen_tip = if fullscreen {
-        t(L::SE_EXIT_FULLSCREEN).to_owned()
+        format!(
+            "{} (Esc / {})",
+            t(L::SE_EXIT_FULLSCREEN),
+            keymap::shortcut_hint("fullscreen-toggle", overrides)
+        )
     } else {
         format!(
             "{} ({})",
@@ -604,6 +622,7 @@ fn transport_controls(
             keymap::shortcut_hint("fullscreen-toggle", overrides)
         )
     };
+    let mute_shortcut = keymap::shortcut_hint("mute-toggle", overrides);
     let speed = state.audio.speed();
     let speed_label = crate::app::subtitle_audio::format_playback_speed(speed);
     let speed_aria = format!("{} {speed_label}", t(L::SE_PLAYBACK_SPEED));
@@ -624,7 +643,7 @@ fn transport_controls(
             bar.child(transport_btn(
                 "se-seek-back",
                 IconName::RotateCcw,
-                t(L::SE_SEEK_BACK),
+                seek_back_tip,
                 duration_ms == 0,
                 cx,
                 |this, _w, cx| this.seek_by_ms(-5_000, _w, cx),
@@ -651,7 +670,7 @@ fn transport_controls(
         .child(transport_btn(
             "se-play-toggle",
             play_icon,
-            play_label,
+            play_tip,
             duration_ms == 0,
             cx,
             |this, _w, cx| {
@@ -681,7 +700,7 @@ fn transport_controls(
             bar.child(transport_btn(
                 "se-seek-fwd",
                 IconName::RotateCw,
-                t(L::SE_SEEK_FWD),
+                seek_fwd_tip,
                 duration_ms == 0,
                 cx,
                 |this, _w, cx| this.seek_by_ms(5_000, _w, cx),
@@ -778,9 +797,12 @@ fn transport_controls(
                         mute_tip,
                     )
                     .small()
-                    .tooltip(i18n::se_volume_tooltip(
-                        muted,
-                        (state.audio.volume() * 100.).round() as u32,
+                    .tooltip(format!(
+                        "{} ({mute_shortcut})",
+                        i18n::se_volume_tooltip(
+                            muted,
+                            (state.audio.volume() * 100.).round() as u32,
+                        )
                     ))
                     .disabled(duration_ms == 0)
                     .toggled(muted)

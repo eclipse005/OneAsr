@@ -1,6 +1,6 @@
 //! 菜单由窗口根节点绘制，触发它的虚拟列表行可以随时回收。
 use super::{MenuHandler, btn::OneAsrButton};
-use crate::design::tokens::{radius, size};
+use crate::design::tokens::{radius, size, space};
 use crate::design::{ink, motion};
 use gpui_kit::base::{A11yDisabledExt, Scrollbar, ScrollbarMode};
 use gpui_kit::{
@@ -31,6 +31,7 @@ pub struct OneAsrMenu {
 #[derive(Default)]
 pub struct OneAsrMenuItem {
     label: SharedString,
+    shortcut: Option<SharedString>,
     icon: Option<Icon>,
     checked: bool,
     disabled: bool,
@@ -56,6 +57,10 @@ impl OneAsrMenuItem {
     }
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+    pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
+        self.shortcut = Some(shortcut.into());
         self
     }
     pub fn checked(mut self, value: bool) -> Self {
@@ -308,6 +313,24 @@ impl MenuPane {
                     )
                 })
                 .child(div().flex_1().truncate().child(item.label.clone()));
+            if let Some(shortcut) = &item.shortcut {
+                row = row.child(
+                    div()
+                        .id(("menu-shortcut", ix))
+                        .test_support()
+                        .flex_none()
+                        .pl(px(space::S3))
+                        .whitespace_nowrap()
+                        .text_size(px(12.))
+                        .font_features(crate::design::tabular())
+                        .text_color(if item.disabled {
+                            palette.faint.alpha(0.6)
+                        } else {
+                            palette.faint
+                        })
+                        .child(shortcut.clone()),
+                );
+            }
             if item.checked || item.submenu.is_some() {
                 row = row.child(
                     Icon::new(if item.checked {

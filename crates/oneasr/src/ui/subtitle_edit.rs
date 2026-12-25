@@ -73,15 +73,21 @@ pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp
         t(L::S_NO_CHANGES).to_owned()
     } else if app.subtitle_save_as_needed() {
         let style_dirty = state.is_some_and(|state| state.doc.style_dirty());
-        t(if style_dirty {
+        let label = t(if style_dirty {
             L::SE_SAVE_AS_ASS_TIP
         } else {
             L::SE_SAVE_AS_TIP
-        })
-        .to_owned()
+        });
+        format!("{label} ({})", crate::i18n::shortcut("{mod}S"))
     } else {
-        t(L::S_SAVE).to_owned()
+        format!("{} ({})", t(L::S_SAVE), crate::i18n::shortcut("{mod}S"))
     };
+    let undo_tip = format!("{} ({})", t(L::UNDO), crate::i18n::shortcut("{mod}Z"));
+    let redo_tip = format!(
+        "{} ({})",
+        t(L::SE_REDO),
+        crate::i18n::shortcut("{mod}Shift+Z")
+    );
     let has_regen = state.is_some_and(|state| state.regen.is_some());
     let regen_tip = if has_regen {
         t(L::SE_REGENERATE_TIP).to_owned()
@@ -157,7 +163,7 @@ pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp
                     .small()
                     .label(t(L::UNDO))
                     .accessibility_label(t(L::UNDO))
-                    .tooltip(t(L::UNDO))
+                    .tooltip(undo_tip)
                     .disabled(!can_undo)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.subtitle_undo(cx))),
             )
@@ -166,7 +172,7 @@ pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp
                     .small()
                     .label(t(L::SE_REDO))
                     .accessibility_label(t(L::SE_REDO))
-                    .tooltip(t(L::SE_REDO))
+                    .tooltip(redo_tip)
                     .disabled(!can_redo)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.subtitle_redo(cx))),
             )
@@ -419,6 +425,23 @@ fn multi_select_actions(
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let offset_open = app.subtitle_offset_open;
+    let overrides = &app.settings().keybindings;
+    let merge_tip = tip_with_shortcut(
+        t(L::SE_MERGE_SELECTED),
+        &keymap::shortcut_hint("cue-merge", overrides),
+    );
+    let delete_tip = tip_with_shortcut(
+        t(L::SE_DELETE_SELECTED),
+        &keymap::shortcut_hint("cue-delete", overrides),
+    );
+    let copy_tip = tip_with_shortcut(
+        t(L::SE_COPY_TEXT),
+        &keymap::shortcut_hint("cue-copy", overrides),
+    );
+    let offset_tip = tip_with_shortcut(
+        t(L::SE_ADJUST_TIME),
+        &keymap::shortcut_hint("offset-panel", overrides),
+    );
     div()
         .flex()
         .flex_shrink_0()
@@ -429,7 +452,7 @@ fn multi_select_actions(
                 .small()
                 .icon(IconName::Merge)
                 .label(t(L::SE_MERGE_SELECTED))
-                .tooltip(t(L::SE_MERGE_SELECTED))
+                .tooltip(merge_tip)
                 .disabled(!merge_available)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.subtitle_merge_cue(cx);
@@ -440,7 +463,7 @@ fn multi_select_actions(
                 .small()
                 .icon(IconName::Trash)
                 .label(t(L::SE_DELETE_SELECTED))
-                .tooltip(t(L::SE_DELETE_SELECTED))
+                .tooltip(delete_tip)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.subtitle_delete_cue(cx);
                 })),
@@ -450,7 +473,7 @@ fn multi_select_actions(
                 .small()
                 .icon(IconName::Copy)
                 .label(t(L::SE_COPY_TEXT))
-                .tooltip(t(L::SE_COPY_TEXT))
+                .tooltip(copy_tip)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.subtitle_copy_text(cx);
                 })),
@@ -460,7 +483,7 @@ fn multi_select_actions(
                 .small()
                 .icon(IconName::Clock)
                 .label(t(L::SE_ADJUST_TIME))
-                .tooltip(t(L::SE_ADJUST_TIME))
+                .tooltip(offset_tip)
                 .toggled(offset_open)
                 .selected(offset_open)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -472,12 +495,22 @@ fn multi_select_actions(
 }
 
 fn single_select_actions(
+    app: &OneAsrApp,
     ink: &crate::design::Ink,
     selection_count: usize,
     selected: Option<usize>,
     merge_available: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
+    let overrides = &app.settings().keybindings;
+    let delete_tip = tip_with_shortcut(
+        t(L::SE_DELETE_CUE),
+        &keymap::shortcut_hint("cue-delete", overrides),
+    );
+    let merge_tip = tip_with_shortcut(
+        t(L::SE_MERGE_CUE),
+        &keymap::shortcut_hint("cue-merge", overrides),
+    );
     div()
         .flex()
         .flex_shrink_0()
@@ -499,6 +532,7 @@ fn single_select_actions(
         .child(cue_op_button(
             btn::danger_ghost("se-delete-cue"),
             t(L::SE_DELETE_CUE),
+            delete_tip,
             IconName::Trash,
             selection_count == 0,
             cx,
@@ -507,6 +541,7 @@ fn single_select_actions(
         .child(cue_op_button(
             btn::ghost("se-split-cue"),
             t(L::SE_SPLIT_CUE),
+            t(L::SE_SPLIT_CUE).to_owned(),
             IconName::Scissors,
             selected.is_none(),
             cx,
@@ -515,6 +550,7 @@ fn single_select_actions(
         .child(cue_op_button(
             btn::ghost("se-merge-cue"),
             t(L::SE_MERGE_CUE),
+            merge_tip,
             IconName::Merge,
             !merge_available,
             cx,
@@ -534,7 +570,7 @@ fn toolbar_actions(
     if selection_count >= 2 {
         multi_select_actions(app, merge_available, cx)
     } else {
-        single_select_actions(ink, selection_count, selected, merge_available, cx)
+        single_select_actions(app, ink, selection_count, selected, merge_available, cx)
     }
 }
 
@@ -1163,9 +1199,14 @@ fn render_editor_root(
         .into_any_element()
 }
 
+fn tip_with_shortcut(label: &str, chord: &str) -> String {
+    format!("{label} ({chord})")
+}
+
 fn cue_op_button(
     button: btn::OneAsrButton,
     label: &'static str,
+    tip: String,
     icon: IconName,
     disabled: bool,
     cx: &mut Context<OneAsrApp>,
@@ -1176,7 +1217,11 @@ fn cue_op_button(
         .icon(icon)
         .label(label)
         .accessibility_label(label)
-        .tooltip(if disabled { t(L::SE_NO_CUE) } else { label })
+        .tooltip(if disabled {
+            t(L::SE_NO_CUE).to_owned()
+        } else {
+            tip
+        })
         .disabled(disabled)
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, cx)))
         .into_any_element()
@@ -1798,17 +1843,30 @@ fn cue_row_view(
         .into_any_element()
 }
 
+struct CueMenuHints {
+    edit: String,
+    merge: String,
+    align_start: String,
+    align_end: String,
+    copy: String,
+    select_all: String,
+    select_to_start: String,
+    select_to_end: String,
+    delete: String,
+}
+
 fn cue_context_menu_edit_items(
     app_entity: Entity<OneAsrApp>,
     ix: usize,
     menu: OneAsrMenu,
     sel_count: usize,
     merge_ready: bool,
-    hints: &(String, String),
+    hints: &CueMenuHints,
 ) -> OneAsrMenu {
     menu.item(
         OneAsrMenuItem::new(t(L::TR_EDIT_LINE))
             .icon(IconName::PenLine)
+            .shortcut(hints.edit.clone())
             .on_click({
                 let app = app_entity.clone();
                 move |_, window, cx| {
@@ -1837,6 +1895,7 @@ fn cue_context_menu_edit_items(
             t(L::SE_MERGE_CUE)
         })
         .icon(IconName::Merge)
+        .shortcut(hints.merge.clone())
         .disabled(!merge_ready)
         .on_click({
             let app = app_entity.clone();
@@ -1846,8 +1905,9 @@ fn cue_context_menu_edit_items(
         }),
     )
     .item(
-        OneAsrMenuItem::new(format!("{} ({})", t(L::SE_ALIGN_START), hints.0))
+        OneAsrMenuItem::new(t(L::SE_ALIGN_START))
             .icon(IconName::ArrowLeftToLine)
+            .shortcut(hints.align_start.clone())
             .on_click({
                 let app = app_entity.clone();
                 move |_, _, cx| {
@@ -1859,8 +1919,9 @@ fn cue_context_menu_edit_items(
             }),
     )
     .item(
-        OneAsrMenuItem::new(format!("{} ({})", t(L::SE_ALIGN_END), hints.1))
+        OneAsrMenuItem::new(t(L::SE_ALIGN_END))
             .icon(IconName::ArrowRightToLine)
+            .shortcut(hints.align_end.clone())
             .on_click({
                 let app = app_entity;
                 move |_, _, cx| {
@@ -1881,12 +1942,14 @@ fn cue_context_menu_actions(
     has_selection: bool,
     has_media: bool,
     range_blocked: bool,
+    hints: &CueMenuHints,
 ) -> OneAsrMenu {
     let mut menu = menu
         .item(OneAsrMenuItem::separator())
         .item(
             OneAsrMenuItem::new(t(L::SE_COPY_TEXT))
                 .icon(IconName::Copy)
+                .shortcut(hints.copy.clone())
                 .disabled(!has_selection)
                 .on_click({
                     let app = app_entity.clone();
@@ -1897,6 +1960,7 @@ fn cue_context_menu_actions(
         )
         .item(
             OneAsrMenuItem::new(t(L::SE_SELECT_ALL))
+                .shortcut(hints.select_all.clone())
                 .disabled(!has_selection)
                 .on_click({
                     let app = app_entity.clone();
@@ -1919,6 +1983,7 @@ fn cue_context_menu_actions(
         )
         .item(
             OneAsrMenuItem::new(t(L::SE_SELECT_TO_START))
+                .shortcut(hints.select_to_start.clone())
                 .disabled(!has_selection)
                 .on_click({
                     let app = app_entity.clone();
@@ -1929,6 +1994,7 @@ fn cue_context_menu_actions(
         )
         .item(
             OneAsrMenuItem::new(t(L::SE_SELECT_TO_END))
+                .shortcut(hints.select_to_end.clone())
                 .disabled(!has_selection)
                 .on_click({
                     let app = app_entity.clone();
@@ -1982,6 +2048,7 @@ fn cue_context_menu_actions(
     menu.item(OneAsrMenuItem::separator()).item(
         OneAsrMenuItem::new(t(L::SE_DELETE_CUE))
             .icon(IconName::Trash)
+            .shortcut(hints.delete.clone())
             .danger()
             .disabled(!has_selection)
             .on_click({
@@ -2017,10 +2084,17 @@ pub(super) fn cue_context_menu(
             state.selection_count() > 0,
             app.style_state().video.is_some() || state.media_path.is_some(),
             state.selection_count() >= 2 && contiguous.is_none(),
-            (
-                keymap::shortcut_hint("align-start", overrides),
-                keymap::shortcut_hint("align-end", overrides),
-            ),
+            CueMenuHints {
+                edit: keymap::shortcut_hint("cue-edit", overrides),
+                merge: keymap::shortcut_hint("cue-merge", overrides),
+                align_start: keymap::shortcut_hint("align-start", overrides),
+                align_end: keymap::shortcut_hint("align-end", overrides),
+                copy: keymap::shortcut_hint("cue-copy", overrides),
+                select_all: crate::i18n::shortcut("{mod}A"),
+                select_to_start: keymap::shortcut_hint("select-to-start", overrides),
+                select_to_end: keymap::shortcut_hint("select-to-end", overrides),
+                delete: keymap::shortcut_hint("cue-delete", overrides),
+            },
         )
     };
     let menu =
@@ -2032,6 +2106,7 @@ pub(super) fn cue_context_menu(
         has_selection,
         has_media,
         range_blocked,
+        &hints,
     )
 }
 
