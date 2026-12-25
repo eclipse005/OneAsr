@@ -142,8 +142,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 btn::secondary("settings-shortcuts-open")
                     .icon(IconName::Keyboard)
                     .label(t(L::S_SHORTCUTS_MANAGE))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.open_shortcut_sheet(cx);
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.open_shortcut_sheet(window, cx);
                     })),
             )),
         section_top_rule(0, width.is_wide()),

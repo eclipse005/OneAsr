@@ -527,7 +527,7 @@ fn handle_global_key(
     if let Some(spec) = matched
         && spec.handler == ShortcutHandler::ToggleShortcutsSheet
     {
-        this.toggle_shortcut_sheet(cx);
+        this.toggle_shortcut_sheet(window, cx);
         cx.stop_propagation();
     }
 }

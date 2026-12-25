@@ -567,23 +567,51 @@ impl OneAsrApp {
             .is_some_and(|draft| draft != &self.settings().keybindings)
     }
 
-    pub(crate) fn open_shortcut_sheet(&mut self, cx: &mut Context<Self>) {
+    fn ensure_shortcut_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcut_sheet_search_input.is_some() {
+            return;
+        }
+        let state = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .placeholder(crate::i18n::t(L::SC_KB_SEARCH_PH))
+        });
+        let sub = cx.subscribe_in(&state, window, |this, state, event, _, cx| {
+            use gpui_kit::component::input::InputEvent;
+            if matches!(event, InputEvent::Change) {
+                this.shortcut_sheet_search_query = state.read(cx).value().to_string();
+                this.shortcut_sheet_scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            }
+        });
+        self.shortcut_sheet_search_sub = Some(sub);
+        self.shortcut_sheet_search_input = Some(state);
+    }
+
+    pub(crate) fn open_shortcut_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shortcut_sheet_open {
             return;
+        }
+        self.ensure_shortcut_search_input(window, cx);
+        if let Some(input) = &self.shortcut_sheet_search_input {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
         }
         self.shortcut_sheet_open = true;
         self.shortcut_sheet_draft = Some(self.settings().keybindings.clone());
         self.shortcut_sheet_group = None;
+        self.shortcut_sheet_key_filter = None;
+        self.shortcut_sheet_hover = None;
+        self.shortcut_sheet_search_query.clear();
+        self.shortcut_sheet_scroll.set_offset(point(px(0.), px(0.)));
         self.keybinding_recording = None;
         self.keybinding_feedback = None;
         cx.notify();
     }
 
-    pub(crate) fn toggle_shortcut_sheet(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_shortcut_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shortcut_sheet_open {
             self.close_shortcut_sheet(cx);
         } else {
-            self.open_shortcut_sheet(cx);
+            self.open_shortcut_sheet(window, cx);
         }
     }
 
@@ -593,6 +621,9 @@ impl OneAsrApp {
         }
         self.shortcut_sheet_open = false;
         self.shortcut_sheet_draft = None;
+        self.shortcut_sheet_key_filter = None;
+        self.shortcut_sheet_hover = None;
+        self.shortcut_sheet_search_query.clear();
         self.keybinding_recording = None;
         self.keybinding_feedback = None;
         cx.notify();
@@ -608,8 +639,53 @@ impl OneAsrApp {
             return;
         }
         self.shortcut_sheet_group = group;
+        self.shortcut_sheet_scroll.set_offset(point(px(0.), px(0.)));
         self.keybinding_recording = None;
         self.keybinding_feedback = None;
+        cx.notify();
+    }
+
+    pub(crate) fn set_shortcut_sheet_hover(
+        &mut self,
+        id: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shortcut_sheet_hover == id {
+            return;
+        }
+        self.shortcut_sheet_hover = id;
+        cx.notify();
+    }
+
+    pub(crate) fn clear_shortcut_key_filter(&mut self, cx: &mut Context<Self>) {
+        if self.shortcut_sheet_key_filter.take().is_some() {
+            self.shortcut_sheet_scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        }
+    }
+
+    /// 交互键盘上的键帽点击：录制中直接将该键绑定给当前命令（走同一套校验与冲突检测），
+    /// 非录制态则切换键位反查筛选。
+    pub(crate) fn click_visual_keyboard_key(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        let is_modifier = matches!(key, "ctrl" | "cmd" | "alt" | "shift");
+        if self.keybinding_recording.is_some() {
+            if is_modifier {
+                return;
+            }
+            let chord = keymap::KeyChord {
+                key: key.to_owned(),
+                ..keymap::KeyChord::default()
+            };
+            self.apply_recorded_chord(chord, cx);
+            return;
+        }
+        if self.shortcut_sheet_key_filter.as_deref() == Some(key) {
+            self.shortcut_sheet_key_filter = None;
+        } else {
+            self.shortcut_sheet_key_filter = Some(key.to_owned());
+        }
+        self.shortcut_sheet_hover = None;
+        self.shortcut_sheet_scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
 
@@ -660,9 +736,9 @@ impl OneAsrApp {
         keystroke: &gpui_kit::Keystroke,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(id) = self.keybinding_recording else {
+        if self.keybinding_recording.is_none() {
             return false;
-        };
+        }
         if keystroke.key.eq_ignore_ascii_case("escape") {
             self.cancel_keybinding_record(cx);
             return true;
@@ -670,10 +746,12 @@ impl OneAsrApp {
         if keystroke.is_modifier_key() {
             return true;
         }
-        let Some(spec) = keymap::command_by_id(id) else {
+        if let Some(id) = self.keybinding_recording
+            && keymap::command_by_id(id).is_none()
+        {
             self.cancel_keybinding_record(cx);
             return true;
-        };
+        }
         let platform = ShortcutPlatform::current();
         let Some(chord) = keymap::KeyChord::from_keystroke(keystroke, platform) else {
             self.keybinding_feedback = Some(KeybindingFeedback::Problem(
@@ -682,6 +760,18 @@ impl OneAsrApp {
             cx.notify();
             return true;
         };
+        self.apply_recorded_chord(chord, cx)
+    }
+
+    fn apply_recorded_chord(&mut self, chord: keymap::KeyChord, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.keybinding_recording else {
+            return false;
+        };
+        let Some(spec) = keymap::command_by_id(id) else {
+            self.cancel_keybinding_record(cx);
+            return true;
+        };
+        let platform = ShortcutPlatform::current();
         if let Err(problem) = keymap::validate_override(spec, &chord) {
             self.keybinding_feedback = Some(KeybindingFeedback::Problem(problem));
             cx.notify();

@@ -1464,12 +1464,51 @@ pub mod L {
     pub const S_TAB_SHORTCUTS: Str = Str::new("快捷键", "Shortcuts");
     pub const S_SHORTCUTS_MANAGE: Str = Str::new("管理快捷键", "Manage shortcuts");
     pub const S_SHORTCUTS_HINT: Str = Str::new(
-        "点击键帽录制，完成后点「保存」生效",
-        "Click a keycap to record, then save to apply",
+        "点键盘键位反查功能 · 悬停命令高亮按键 · 点「保存」生效",
+        "Click keys to filter · Hover rows to highlight · Save to apply",
+    );
+    pub const SC_KB_SEARCH_PH: Str = Str::new("搜索功能或按键…", "Search action or key…");
+    pub const SC_KB_LEGEND_ACTIVE: Str = Str::new("当前高亮", "Highlighted");
+    pub const SC_KB_LEGEND_FREE: Str = Str::new("空闲键", "Free");
+    pub const SC_KB_LEGEND_FILTER: Str = Str::new("筛选中", "Filtered");
+    pub const SC_KB_FILTER_CLEAR: Str = Str::new("清除筛选", "Clear filter");
+    pub const SC_KB_EMPTY_SEARCH: Str = Str::new("没有匹配的快捷键", "No matching shortcuts");
+    pub const SC_KB_FREE_TIP: Str = Str::new("未绑定快捷键", "No shortcut bound");
+    pub const SC_KB_RECORD_TIP: Str = Str::new(
+        "录制中：直接按键盘或点击上方空闲键",
+        "Recording: press a key or click a key above",
     );
     pub const S_SHORTCUTS_RESET_ALL: Str = Str::new("恢复全部默认", "Reset all");
     pub const S_SHORTCUTS_RESET_ONE: Str = Str::new("恢复默认", "Reset to default");
     pub const S_SHORTCUTS_RECORDING: Str = Str::new("请按键…", "Press key…");
+}
+
+/// 键盘透视图反查芯片标签。
+pub(crate) fn sc_kb_filter_chip(key_label: &str, lang: UiLang) -> String {
+    match lang {
+        UiLang::Zh => format!("键位：{key_label}"),
+        UiLang::En => format!("Key: {key_label}"),
+    }
+}
+
+/// 键盘透视图筛选某空闲键时的空状态文案。
+pub(crate) fn sc_kb_empty_key(key_label: &str, lang: UiLang) -> String {
+    match lang {
+        UiLang::Zh => {
+            format!("「{key_label}」暂未绑定任何快捷键，可点击列表键帽录制后直接点选此键")
+        }
+        UiLang::En => format!(
+            "Nothing is bound to {key_label} — click a row keycap to record, then click this key"
+        ),
+    }
+}
+
+/// 键盘图例里已绑定键位数量。
+pub(crate) fn sc_kb_bound_legend(count: usize, lang: UiLang) -> String {
+    match lang {
+        UiLang::Zh => format!("已绑定 {count} 键"),
+        UiLang::En => format!("{count} keys bound"),
+    }
 }
 
 /// 快捷键弹窗底栏状态文案：展示未保存改动数或总数。

@@ -755,6 +755,59 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
         window.find("shortcut-sheet-cancel");
         window.find("shortcut-sheet-save");
         assert!(!app.read(cx).shortcut_sheet_dirty());
+        let all_bounds = window.find("shortcut-sheet").bounds();
+        for tab in [
+            "shortcut-tab-Playback",
+            "shortcut-tab-TimingAndSplit",
+            "shortcut-tab-Global",
+            "shortcut-tab-all",
+        ] {
+            window.click(tab, cx);
+            window.render_frame(cx);
+            let b = window.find("shortcut-sheet").bounds();
+            assert!(
+                (f32::from(b.size.width) - f32::from(all_bounds.size.width)).abs() <= 0.5
+                    && (f32::from(b.size.height) - f32::from(all_bounds.size.height)).abs() <= 0.5
+                    && (f32::from(b.origin.y) - f32::from(all_bounds.origin.y)).abs() <= 0.5,
+                "切换标签 {tab} 时弹窗尺寸与位置必须保持固定：{all_bounds:?} vs {b:?}"
+            );
+        }
+
+        window.find("shortcut-kb");
+        // 点键盘上的已绑定键 S：反查过滤且弹窗尺寸不变。
+        window.click("shortcut-kb-key-s", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).shortcut_sheet_key_filter.as_deref(), Some("s"));
+        assert!(window.try_find("shortcut-row-split-at-playhead").is_some());
+        assert!(window.try_find("shortcut-row-play-toggle").is_none());
+        let filtered_bounds = window.find("shortcut-sheet").bounds();
+        assert!(
+            (f32::from(filtered_bounds.size.height) - f32::from(all_bounds.size.height)).abs()
+                <= 0.5,
+            "键位筛选时弹窗高度必须保持固定"
+        );
+        // 点空闲键 Q：展示空状态提示，点清除芯片恢复。
+        window.click("shortcut-kb-key-q", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("shortcut-sheet-empty").is_some());
+        window.click("shortcut-kb-filter-clear", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).shortcut_sheet_key_filter.is_none());
+        assert!(window.try_find("shortcut-row-play-toggle").is_some());
+
+        // 录制态下直接点视觉键盘空闲键 Q 即可一步绑定到草稿。
+        window.click("sc-record-play-toggle", cx);
+        window.render_frame(cx);
+        window.click("shortcut-kb-key-q", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).keybinding_recording, None);
+        assert_eq!(
+            app.read(cx)
+                .shortcut_sheet_bindings()
+                .get("play-toggle")
+                .map(String::as_str),
+            Some("q")
+        );
 
         // 点击进入录制，再按单个字母：只写入弹窗草稿，不污染设置页脏状态。
         window.click("sc-record-play-toggle", cx);

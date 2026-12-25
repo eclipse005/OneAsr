@@ -733,8 +733,8 @@ fn render_toolbar(
         btn::icon("se-shortcuts", IconName::Keyboard, t(L::SC_SHEET_TITLE))
             .small()
             .tooltip(shortcuts_tip)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.toggle_shortcut_sheet(cx);
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.toggle_shortcut_sheet(window, cx);
             }))
             .into_any_element()
     });
