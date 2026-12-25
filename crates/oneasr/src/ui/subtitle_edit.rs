@@ -95,6 +95,8 @@ pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp
         t(L::SE_NO_TIMELINE_TIP).to_owned()
     };
 
+    // 头部层级：主操作（保存）一个实色主按钮，文件级次操作（导入/导出）用带图标次按钮，
+    // 行内轻量动作（撤销/重做/另存/重生成）统一为带图标 ghost，不再混排裸文字。
     let import_subtitles = btn::secondary("se-import-subtitles")
         .small()
         .icon(IconName::FolderOpen)
@@ -105,7 +107,7 @@ pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp
             this.pick_subtitle_open(cx);
         }));
 
-    let save_button = btn::secondary("se-save")
+    let save_button = btn::primary("se-save")
         .small()
         .icon(IconName::Save)
         .label(t(L::S_SAVE))
@@ -161,6 +163,7 @@ pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp
             .child(
                 btn::ghost("se-undo")
                     .small()
+                    .icon(IconName::Undo)
                     .label(t(L::UNDO))
                     .accessibility_label(t(L::UNDO))
                     .tooltip(undo_tip)
@@ -170,6 +173,7 @@ pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp
             .child(
                 btn::ghost("se-redo")
                     .small()
+                    .icon(IconName::Redo)
                     .label(t(L::SE_REDO))
                     .accessibility_label(t(L::SE_REDO))
                     .tooltip(redo_tip)
@@ -178,8 +182,9 @@ pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp
             )
             .child(save_button)
             .child(
-                btn::secondary("se-save-as")
+                btn::ghost("se-save-as")
                     .small()
+                    .icon(IconName::FileDown)
                     .label(t(L::SE_SAVE_AS))
                     .accessibility_label(t(L::SE_SAVE_AS))
                     .tooltip(t(L::SE_SAVE_AS))
@@ -662,7 +667,7 @@ fn tools_menu_button(app_entity: Entity<OneAsrApp>, selection_count: usize) -> A
 
 fn render_toolbar(
     app: &OneAsrApp,
-    width: layout::Width,
+    _width: layout::Width,
     ink: &crate::design::Ink,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
@@ -698,7 +703,6 @@ fn render_toolbar(
     } else {
         selected.is_some_and(|ix| ix + 1 < state.doc.len())
     };
-    let compact = matches!(width, layout::Width::Compact);
     let actions = toolbar_actions(app, ink, selection_count, selected, merge_available, cx);
     let tools = tools_menu_button(cx.entity(), selection_count);
     let edit_hint = i18n::se_editing_hint(
@@ -711,15 +715,12 @@ fn render_toolbar(
         t(L::SC_SHEET_TITLE),
         keymap::shortcut_hint("shortcuts-toggle", &app.settings().keybindings)
     );
-    let shortcuts_button = (!compact).then(|| {
-        btn::icon("se-shortcuts", IconName::Keyboard, t(L::SC_SHEET_TITLE))
-            .small()
-            .tooltip(shortcuts_tip)
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.toggle_shortcut_sheet(window, cx);
-            }))
-            .into_any_element()
-    });
+    let shortcuts_button = btn::icon("se-shortcuts", IconName::Keyboard, t(L::SC_SHEET_TITLE))
+        .small()
+        .tooltip(shortcuts_tip)
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.toggle_shortcut_sheet(window, cx);
+        }));
     div()
         .id("subtitle-toolbar")
         .test_support()
@@ -742,7 +743,7 @@ fn render_toolbar(
         })
         .child(toolbar_close_button(cx))
         .child(toolbar_style_button(app, cx))
-        .when_some(shortcuts_button, |this, button| this.child(button))
+        .child(shortcuts_button)
         .child(div().flex_shrink_0().w(px(1.0)).h(px(16.0)).bg(ink.control))
         .child(actions)
         .child(tools)
@@ -1997,7 +1998,7 @@ fn cue_context_menu_actions(
         )
         .item(
             OneAsrMenuItem::new(t(L::SE_PLAY_SELECTION))
-                .icon(IconName::Play)
+                .icon(IconName::CirclePlay)
                 .disabled(!has_selection || range_blocked)
                 .on_click({
                     let app = app_entity.clone();
@@ -2210,7 +2211,7 @@ fn selection_bar(
                 })),
         )
         .child(
-            btn::icon("se-selection-play", IconName::Play, play_tip)
+            btn::icon("se-selection-play", IconName::CirclePlay, play_tip)
                 .small()
                 .w(px(24.))
                 .h(px(24.))

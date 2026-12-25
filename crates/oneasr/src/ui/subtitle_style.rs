@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use crate::ui::menu::{DropdownMenuExt, OneAsrMenuItem};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::Scrollbar;
+use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::slider::Slider;
@@ -45,6 +45,9 @@ const TRANSPORT_SPEED: f32 = 70.0;
 /// Segoe UI 12px（META）GenericTypographic 实测后再留余量给 tabular 与整形：
 /// `10:00.000 / 10:00` 实测 90.2，预算 100；
 /// `120:00 / 120:00` 实测 81.1，预算 84（两位数 `10:00 / 10:00` 实测 68.2）。
+/// 两侧都带毫秒的 `0:00.000 / 0:07.000` 字面实测约 115px。给时钟框至少 124px 宽时，
+/// 右对齐文本左边至少留 8px 空白，再叠 4px 行距就不会溢出贴到静音图标上。
+const CLOCK_DOUBLE_MILLIS_MIN: f32 = 124.0;
 const CLOCK_WITH_MILLIS: f32 = 100.0;
 const CLOCK_SHORT: f32 = 84.0;
 /// 检查器打开时预览列的下限。再窄，紧凑播控（去掉 ±5 秒、去掉毫秒）就贴不住。
@@ -64,16 +67,20 @@ const PREVIEW_SHARE: f32 = 0.44;
 
 /// 播控栏在当前形态下的最小宽度：图标、倍速、内边距、间距，加上时钟预算。
 /// `compact_transport` 去掉 ±5 秒；`compact_clock` 再去掉毫秒。
-pub(crate) fn transport_min_px(compact_transport: bool, compact_clock: bool) -> f32 {
+fn transport_fixed_px(compact_transport: bool) -> f32 {
     let icons = if compact_transport { 6.0 } else { 8.0 };
     let children = icons + 2.0;
     let gaps = (children - 1.0) * space::S1;
-    let clock = if compact_clock {
-        CLOCK_SHORT
-    } else {
-        CLOCK_WITH_MILLIS
-    };
-    icons * TRANSPORT_ICON + TRANSPORT_SPEED + space::S3 * 2.0 + gaps + clock
+    icons * TRANSPORT_ICON + TRANSPORT_SPEED + space::S3 * 2.0 + gaps
+}
+
+pub(crate) fn transport_min_px(compact_transport: bool, compact_clock: bool) -> f32 {
+    transport_fixed_px(compact_transport)
+        + if compact_clock {
+            CLOCK_SHORT
+        } else {
+            CLOCK_WITH_MILLIS
+        }
 }
 
 /// 字幕编辑器正文那一行的几何。预览、条目表、检查器、播控和行高估算都读它。
@@ -117,9 +124,11 @@ pub(crate) fn body_layout(
         (content_w * PREVIEW_SHARE, 0.0, false)
     };
     let full_min = transport_min_px(false, false);
-    let millis_min = transport_min_px(true, false);
     let compact_transport = preview_w < full_min;
-    let compact_clock = compact_transport && preview_w < millis_min;
+    // 「去毫秒」看的是当前图标集下时钟框够不够 124px，而不是只看 ±5 秒有没有收：
+    // 旧逻辑把两者绑死，预览刚越过 full_min（如 1024 无检查器的 425.92）装回 ±5 秒后，
+    // 双毫秒时钟只剩 ~104px 被压进 100px 最小宽并左溢出，贴到静音图标上。
+    let compact_clock = preview_w < transport_fixed_px(compact_transport) + CLOCK_DOUBLE_MILLIS_MIN;
     let compact_list = show_list && list_w < LIST_FULL_MIN;
     SubtitleBodyLayout {
         content_w,
@@ -267,7 +276,7 @@ pub fn inspector(
                 .child(sample_card(app, cx))
                 .child(output_card(app, has_doc, burn_reason, cx)),
         )
-        .child(Scrollbar::vertical(&state.scroll));
+        .child(Scrollbar::vertical(&state.scroll).mode(ScrollbarMode::Always));
 
     div()
         .id("se-inspector")
@@ -826,7 +835,7 @@ fn transport_controls(
                 )
                 .flex_shrink_0()
                 .min_w(px(if show_millis {
-                    CLOCK_WITH_MILLIS
+                    CLOCK_DOUBLE_MILLIS_MIN
                 } else {
                     CLOCK_SHORT
                 }))
@@ -2720,7 +2729,31 @@ fn output_card(
 
 #[cfg(test)]
 mod tests {
-    use super::{speed_capsule_opacity, speed_thumb_left};
+    use super::{
+        CLOCK_DOUBLE_MILLIS_MIN, body_layout, speed_capsule_opacity, speed_thumb_left,
+        transport_fixed_px, transport_min_px,
+    };
+
+    #[test]
+    fn transport_drops_millis_when_full_icons_would_crowd_clock() {
+        // 1024×700 侧栏收 56 时预览宽为 968×0.44 = 425.92：±5 秒保留（compact_transport=false），
+        // 但 8 图标下双毫秒时钟只剩 ~104px，必须先收毫秒避免压到静音图标。
+        let crowded = body_layout(1024.0, 56.0, false, false);
+        assert!(!crowded.compact_transport);
+        assert!(crowded.preview_w >= transport_min_px(false, false));
+        assert!(
+            crowded.compact_clock,
+            "1024 预览宽应提前收起毫秒给静音留间距"
+        );
+
+        // 8 图标放得下 ≥124px 时钟框时（如英文 1600 三栏 preview_w=446）仍保留毫秒。
+        let roomy = body_layout(1600.0, 196.0, true, false);
+        assert!(!roomy.compact_transport && !roomy.compact_clock);
+        assert!(
+            roomy.preview_w >= transport_fixed_px(false) + CLOCK_DOUBLE_MILLIS_MIN,
+            "保留毫秒时预览宽必须容得下完整时钟预算"
+        );
+    }
 
     #[test]
     fn speed_capsule_snaps_when_motion_is_reduced() {

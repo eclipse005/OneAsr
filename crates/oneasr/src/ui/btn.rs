@@ -141,21 +141,19 @@ impl BtnRole {
         }
         let mut paint = if disabled {
             let p = ink(cx);
+            // 禁用只留弱化前景色：透明底 + 透明描边（border_1 几何不变、颜色透明），
+            // 不再画一块带框灰底压过旁边的可用按钮或空态主 CTA。
             Paint {
                 fg: p.muted,
-                bg: if normal.bg.a == 0. {
-                    normal.bg
-                } else {
-                    p.raised
-                },
-                ..normal
+                bg: transparent_black(),
+                border: transparent_black(),
             }
         } else if selected {
             active
         } else {
             normal.blend(over, hover).blend(active, press)
         };
-        if outline && style.border_color.is_none() {
+        if outline && !disabled && style.border_color.is_none() {
             paint.border = ink(cx).border;
         }
         paint
@@ -641,6 +639,32 @@ mod tests {
                     }
                 }
             }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn disabled_buttons_drop_fill_and_border_emphasis(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let p = ink(cx);
+            for role in [BtnRole::Primary, BtnRole::Secondary, BtnRole::Ghost] {
+                let disabled =
+                    role.resolve_paint(&StyleRefinement::default(), true, false, false, 0., 0., cx);
+                assert_eq!(disabled.fg, p.muted);
+                assert_eq!(disabled.bg.a, 0., "禁用按钮不应再保留色块底色");
+                assert_eq!(disabled.border.a, 0., "禁用次按钮不应再保留描边框");
+            }
+            // 可用次按钮仍有完整边框与底色，层级对比保留。
+            let normal = BtnRole::Secondary.resolve_paint(
+                &StyleRefinement::default(),
+                false,
+                false,
+                false,
+                0.,
+                0.,
+                cx,
+            );
+            assert!(normal.border.a > 0. && normal.bg.a > 0.);
         });
     }
 

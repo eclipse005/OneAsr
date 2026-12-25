@@ -1341,18 +1341,30 @@ fn engine_asr_chip_state(
 
 fn engine_timing_chip_state(
     timing: oneasr_core::settings::AsrTiming,
-    asr_ready: bool,
-    align_ready: bool,
-    align_skipped: Option<&str>,
-    align_label: &str,
+    asr: (bool, Option<&str>),
+    align: (bool, Option<&str>, &str),
+    lang: oneasr_core::i18n::UiLang,
     ink: &Ink,
 ) -> (Hsla, String, Hsla) {
+    let (asr_ready, asr_reason) = asr;
+    let (align_ready, align_skipped, align_label) = align;
     if let Some(skipped) = align_skipped {
         (ink.faint, skipped.to_owned(), ink.faint)
     } else if matches!(timing, oneasr_core::settings::AsrTiming::Builtin) {
+        let text = if asr_ready {
+            L::MODELS_BADGE_NATIVE_TIMING.get(lang).to_owned()
+        } else {
+            // 内置时间轴由转写模型自己出轴：转写模型缺失/不完整时，
+            // 不能只换个圆点颜色还写着干巴巴的「内置时间轴」，要点名缺什么。
+            format!(
+                "{} · {}",
+                L::MODELS_BADGE_NATIVE_TIMING.get(lang),
+                crate::i18n::engine_reason_in(lang, asr_reason.unwrap_or(""))
+            )
+        };
         (
             if asr_ready { ink.success } else { ink.warn },
-            t(L::MODELS_BADGE_NATIVE_TIMING).to_owned(),
+            text,
             if asr_ready { ink.fg } else { ink.warn },
         )
     } else {
@@ -1636,10 +1648,13 @@ fn engine_chip(
     let timing = settings.asr_timing_of(current);
     let (timing_dot, timing_text, timing_fg) = engine_timing_chip_state(
         timing,
-        asr_status.ready,
-        align_status.ready,
-        align_status.skipped.as_deref(),
-        &align_status.label,
+        (asr_status.ready, asr_status.reason.as_deref()),
+        (
+            align_status.ready,
+            align_status.skipped.as_deref(),
+            &align_status.label,
+        ),
+        lang,
         ink,
     );
 
@@ -2368,6 +2383,82 @@ mod tests {
             super::engine_row_state_of(ModelDirStatus::Absent),
             super::EngineRowState::Absent
         );
+    }
+
+    #[gpui_kit::test]
+    fn status_bar_builtin_timing_chip_warns_with_reason_when_asr_missing(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let ink = crate::design::ink(cx);
+            use crate::i18n::L;
+            use oneasr_core::i18n::UiLang;
+            use oneasr_core::settings::AsrTiming;
+            for lang in [UiLang::Zh, UiLang::En] {
+                // 内置时间轴且转写模型目录缺失：圆点与文字都要告警，并点名「模型缺失」。
+                let (dot, text, fg) = super::engine_timing_chip_state(
+                    AsrTiming::Builtin,
+                    (false, Some("model folder not found")),
+                    (false, None, "Cohere Nano"),
+                    lang,
+                    &ink,
+                );
+                assert_eq!(
+                    dot, ink.warn,
+                    "{lang:?} 内置时间轴 backing 缺失时点必须 warn"
+                );
+                assert_eq!(fg, ink.warn, "{lang:?} 未就绪时文字也要 warn 色");
+                assert!(
+                    text.contains(L::MODELS_BADGE_NATIVE_TIMING.get(lang))
+                        && text.contains(L::ENGINE_NO_MODEL.get(lang)),
+                    "{lang:?} 时间轴段应同时写出内置来源与缺失原因，实际 {text:?}"
+                );
+
+                // 转写模型不完整时同理点名不完整，而不是只亮一个圆点。
+                let (_, partial_text, _) = super::engine_timing_chip_state(
+                    AsrTiming::Builtin,
+                    (false, Some("model files incomplete (missing)")),
+                    (false, None, "Cohere Nano"),
+                    lang,
+                    &ink,
+                );
+                assert!(
+                    partial_text.contains(L::ENGINE_MODEL_PARTIAL.get(lang)),
+                    "{lang:?} 不完整原因应如实显示：{partial_text:?}"
+                );
+
+                // 就绪时保持成功色与干净的内置时间轴文案。
+                let (ok_dot, ok_text, ok_fg) = super::engine_timing_chip_state(
+                    AsrTiming::Builtin,
+                    (true, None),
+                    (false, None, "Cohere Nano"),
+                    lang,
+                    &ink,
+                );
+                assert_eq!(ok_dot, ink.success);
+                assert_eq!(ok_fg, ink.fg);
+                assert_eq!(ok_text, L::MODELS_BADGE_NATIVE_TIMING.get(lang));
+            }
+
+            // 纯 TXT 输出时「不参与」语义保持不变。
+            let (skip_dot, skip_text, _) = super::engine_timing_chip_state(
+                AsrTiming::Builtin,
+                (false, None),
+                (
+                    false,
+                    Some(L::ENGINE_SKIPPED.get(oneasr_core::i18n::UiLang::Zh)),
+                    "Cohere Nano",
+                ),
+                oneasr_core::i18n::UiLang::Zh,
+                &ink,
+            );
+            assert_eq!(skip_dot, ink.faint);
+            assert_eq!(
+                skip_text,
+                L::ENGINE_SKIPPED.get(oneasr_core::i18n::UiLang::Zh)
+            );
+        });
     }
 
     #[test]

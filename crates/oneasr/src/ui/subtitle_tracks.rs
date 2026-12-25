@@ -48,6 +48,10 @@ const RULER_MIN_MAJOR_PX: f32 = 56.0;
 const RULER_MINOR_DIVISIONS: u64 = 5;
 /// 标尺右侧剩余宽度不足一个标签宽时改为右对齐，避免最末整秒（如 0:12）被右缘裁掉。
 const RULER_LABEL_END_PAD_PX: f32 = 38.0;
+/// 标签相对刻度线的水平内缩：刻度画在标签下方（y 不重叠），只需 2px 呼吸位。
+const RULER_LABEL_INSET_PX: f32 = 2.0;
+/// 左侧固定轨道头栏宽（tools/字幕/音频标签那一列）。
+const TRACK_HEADER_W: f32 = 120.0;
 
 fn ruler_label_aligns_right(fraction: f32, width_px: f32) -> bool {
     let width = if width_px.is_finite() && width_px > 0. {
@@ -59,11 +63,23 @@ fn ruler_label_aligns_right(fraction: f32, width_px: f32) -> bool {
 }
 
 fn ruler_label_width_px(label: &str) -> f32 {
+    // fs::META(12px) tabular 实测 "0:06.5" 字面宽 34px：数字约 6.5px、冒号/点约 3.5px。
+    // 旧估算给 41px，把本放得下的 0:06.5 误判成与末端右对齐标签重叠。
     label
         .chars()
-        .map(|ch| if ch.is_ascii_digit() { 7.5 } else { 4.5 })
+        .map(|ch| if ch.is_ascii_digit() { 6.5 } else { 3.5 })
         .sum::<f32>()
         + 2.0
+}
+
+/// 标尺可用像素宽：优先用已量到的轨道宽，首帧未量到时按「窗口宽 − 侧栏落定宽 − 轨道头栏宽」
+/// 精确推算，不再用 `viewport - 200`（英文侧栏 196px 时差 116px，会算错主刻度步长与标签冲突）。
+fn timeline_track_width(live_w: f32, viewport_w: f32, sidebar_w: f32) -> f32 {
+    if live_w > 1. {
+        live_w
+    } else {
+        (viewport_w - sidebar_w - TRACK_HEADER_W).max(120.0)
+    }
 }
 
 /// 计算可见标尺标签并消除相邻重叠：末端右对齐标签会向左回收，窄窗下
@@ -80,13 +96,8 @@ fn ruler_visible_labels(ticks: &[RulerTick], width_px: f32) -> Vec<(String, f32,
             continue;
         };
         let right = ruler_label_aligns_right(tick.fraction, width);
-        let w = ruler_label_width_px(label);
         let tick_x = width * tick.fraction.clamp(0.0, 1.0);
-        let (x0, x1) = if right {
-            (tick_x - 4.0 - w, tick_x - 4.0)
-        } else {
-            (tick_x + 4.0, tick_x + 4.0 + w)
-        };
+        let (x0, x1) = ruler_label_box(label, tick_x, right);
         let overlaps =
             |last: &(String, f32, bool, f32, f32)| x0 < last.4 + 4.0 && x1 > last.3 - 4.0;
         if boxes.last().is_some_and(overlaps) {
@@ -104,6 +115,21 @@ fn ruler_visible_labels(ticks: &[RulerTick], width_px: f32) -> Vec<(String, f32,
         .into_iter()
         .map(|(label, fraction, right, _, _)| (label, fraction, right))
         .collect()
+}
+
+fn ruler_label_box(label: &str, tick_x: f32, right: bool) -> (f32, f32) {
+    let w = ruler_label_width_px(label);
+    if right {
+        (
+            tick_x - RULER_LABEL_INSET_PX - w,
+            tick_x - RULER_LABEL_INSET_PX,
+        )
+    } else {
+        (
+            tick_x + RULER_LABEL_INSET_PX,
+            tick_x + RULER_LABEL_INSET_PX + w,
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -819,14 +845,16 @@ pub(super) fn tracks(
                 .border_color(ink.accent),
         );
     }
-    let track_w = {
-        let live = f32::from(interaction.track_bounds.get().size.width);
-        if live > 1. {
-            live
-        } else {
-            (f32::from(window.viewport_size().width) - 200.0).max(120.0)
-        }
-    };
+    let viewport_w = f32::from(window.viewport_size().width);
+    let track_w = timeline_track_width(
+        f32::from(interaction.track_bounds.get().size.width),
+        viewport_w,
+        super::chrome::settled_sidebar_width(
+            viewport_w,
+            app.sidebar_collapsed,
+            oneasr_core::i18n::ui_lang(),
+        ),
+    );
     let ticks = ruler_ticks(span, track_w);
     for tick in &ticks {
         let at_end = tick.fraction >= 0.999;
@@ -850,8 +878,11 @@ pub(super) fn tracks(
                 .absolute()
                 .when_else(
                     label_right,
-                    |el| el.right(relative(1.0 - fraction)).pr(px(4.)),
-                    |el| el.left(relative(fraction)).pl(px(4.)),
+                    |el| {
+                        el.right(relative(1.0 - fraction))
+                            .pr(px(RULER_LABEL_INSET_PX))
+                    },
+                    |el| el.left(relative(fraction)).pl(px(RULER_LABEL_INSET_PX)),
                 )
                 .top(px(1.))
                 .text_size(px(fs::META))
@@ -1334,7 +1365,7 @@ pub(super) fn tracks(
         .child(
             div()
                 .flex_shrink_0()
-                .w(px(120.))
+                .w(px(TRACK_HEADER_W))
                 .bg(ink.raised)
                 .border_r_1()
                 .border_color(ink.border)
@@ -1358,9 +1389,8 @@ pub(super) fn tracks(
 mod tests {
     use super::{
         MIN_THUMB_FRACTION, PAN_BAR_HEIGHT, format_ruler_label, pan_click_start_ms,
-        pan_drag_target_ms, pan_thumb_layout, ruler_label_aligns_right, ruler_label_width_px,
-        ruler_major_step_ms, ruler_ticks, ruler_visible_labels, timeline_block_highlights,
-        wave_bar_half_heights,
+        pan_drag_target_ms, pan_thumb_layout, ruler_label_aligns_right, ruler_major_step_ms,
+        ruler_ticks, ruler_visible_labels, timeline_block_highlights, wave_bar_half_heights,
     };
     use crate::app::subtitle_timeline::{TimelineSpan, TimelineViewport};
     use crate::app::subtitle_waveform::WaveSample;
@@ -1421,15 +1451,50 @@ mod tests {
         );
         let mut last_right: Option<f32> = None;
         for (label, fraction, right) in &labels {
-            let width = ruler_label_width_px(label);
             let tick_x = 840.0 * fraction;
-            let (x0, x1) = if *right {
-                (tick_x - 4.0 - width, tick_x - 4.0)
-            } else {
-                (tick_x + 4.0, tick_x + 4.0 + width)
-            };
+            let (x0, x1) = super::ruler_label_box(label, tick_x, *right);
             if let Some(prev) = last_right {
                 assert!(x0 >= prev, "{label} 与前一标签重叠：{x0} < {prev}");
+            }
+            last_right = Some(x1);
+        }
+    }
+
+    #[test]
+    fn ruler_keeps_half_second_label_before_end_tick_at_default_window() {
+        use super::timeline_track_width;
+        // 1360×760 中文侧栏（124px）落定后轨道宽 = 1360 − 124 − 120 = 1116。
+        let track_w = timeline_track_width(0.0, 1360.0, 124.0);
+        assert!(
+            (track_w - 1116.0).abs() < 1e-3,
+            "首帧推算轨道宽应等于落定轨道宽 1116，实际 {track_w}"
+        );
+        assert_eq!(timeline_track_width(1100.0, 1360.0, 124.0), 1100.0);
+
+        let span = TimelineSpan {
+            from: 0,
+            len: 7_000,
+        };
+        let ticks = ruler_ticks(span, track_w);
+        let labels = ruler_visible_labels(&ticks, track_w);
+        assert!(
+            labels.iter().any(|(label, _, _)| label == "0:06.5"),
+            "标签实际不重叠时不应丢掉 0:06.5：{labels:?}"
+        );
+        assert!(labels.iter().any(|(label, _, _)| label == "0:07.0"));
+        let (first_x0, _) = super::ruler_label_box("0:03.5", 400.0, false);
+        assert!(
+            (first_x0 - 400.0).abs() <= 2.0,
+            "标签偏移刻度过大会造成块缘视觉漂移：{first_x0}"
+        );
+
+        // 标签框必须与渲染出来的 pl/pr 几何一致，且相邻标签互不相交。
+        let mut last_right: Option<f32> = None;
+        for (label, fraction, right) in &labels {
+            let tick_x = track_w * fraction;
+            let (x0, x1) = super::ruler_label_box(label, tick_x, *right);
+            if let Some(prev) = last_right {
+                assert!(x0 > prev, "{label} 与前一标签间距不足：{x0} <= {prev}");
             }
             last_right = Some(x1);
         }

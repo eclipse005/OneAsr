@@ -68,7 +68,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             this.clear_selection(cx);
         }))
         .bg(ink.surface)
-        .context_menu(move |menu, window, cx| queue_area_menu_items(&area_menu, menu, window, cx))
+        .context_menu(move |menu, _, _| queue_area_menu_items(&area_menu, menu))
         .child(
             v_virtual_list(cx.entity(), "queue-list", item_sizes, {
                 let selected_start = selected_start.clone();
@@ -420,6 +420,29 @@ fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> O
                                     .text_size(px(fs::META))
                                     .text_color(ink.warn)
                                     .child(crate::i18n::models_ready_summary(ready, total)),
+                            )
+                            .when_some(
+                                crate::i18n::queue_readiness_missing_in(
+                                    app.ui_lang(),
+                                    &asr.label,
+                                    asr.ready,
+                                    asr.reason.as_deref(),
+                                    &align.label,
+                                    align.ready,
+                                    align.skipped.is_some(),
+                                    align.reason.as_deref(),
+                                ),
+                                |this, missing| {
+                                    this.child(
+                                        div()
+                                            .id("queue-readiness-missing")
+                                            .test_support()
+                                            .max_w_full()
+                                            .text_size(px(fs::META))
+                                            .text_color(ink.muted)
+                                            .child(missing),
+                                    )
+                                },
                             ),
                     ),
             )
@@ -2106,12 +2129,7 @@ fn queue_area_menu(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Rc<QueueArea
     })
 }
 
-fn queue_area_menu_items(
-    spec: &Rc<QueueAreaMenu>,
-    menu: OneAsrMenu,
-    _window: &mut Window,
-    _cx: &mut App,
-) -> OneAsrMenu {
+fn queue_area_menu_items(spec: &Rc<QueueAreaMenu>, menu: OneAsrMenu) -> OneAsrMenu {
     let add = spec.add.clone();
     let start = spec.start.clone();
     let select_all = spec.select_all.clone();
@@ -2121,17 +2139,20 @@ fn queue_area_menu_items(
     menu.item(
         OneAsrMenuItem::new(t(L::QUEUE_ADD_MEDIA))
             .icon(IconName::Plus)
+            .shortcut_chord(primary_chord("o", false))
             .on_click(move |e, w, cx| (*add)(e, w, cx)),
     )
     .item(
         OneAsrMenuItem::new(t(L::QUEUE_START_ALL))
             .icon(IconName::Play)
+            .shortcut_chord(primary_chord("a", true))
             .disabled(start_disabled)
             .on_click(move |e, w, cx| (*start)(e, w, cx)),
     )
     .item(
         OneAsrMenuItem::new(t(L::QUEUE_SELECT_ALL))
             .icon(IconName::Check)
+            .shortcut_chord(primary_chord("a", false))
             .disabled(select_all_disabled)
             .on_click(move |e, w, cx| (*select_all)(e, w, cx)),
     )
@@ -2268,13 +2289,39 @@ fn batch_menu_items(
         );
     }
     let remove = spec.remove.clone();
-    menu.item(OneAsrMenuItem::separator()).item(
-        OneAsrMenuItem::new(i18n::remove_selected_in(lang, spec.count))
-            .icon(IconName::Trash)
-            .danger()
-            .disabled(spec.remove_disabled)
-            .on_click(move |e, w, cx| (*remove)(e, w, cx)),
-    )
+    menu.item(OneAsrMenuItem::separator())
+        .item(batch_remove_item(
+            i18n::remove_selected_in(lang, spec.count),
+            spec,
+            remove,
+        ))
+}
+
+fn batch_remove_item(
+    label: String,
+    spec: &Rc<BatchRowMenuSpec>,
+    remove: MenuHandler,
+) -> OneAsrMenuItem {
+    // 批量菜单只在选中 ≥2 行时出现；main.rs 的 Delete 此时同样走 remove_selected_on_page，
+    // 语义完全一致才挂 shortcut_chord（Enter 在多选全忙时会变成「停止」，不挂）。
+    OneAsrMenuItem::new(label)
+        .icon(IconName::Trash)
+        .danger()
+        .disabled(spec.remove_disabled)
+        .shortcut_chord(crate::keymap::KeyChord {
+            key: "delete".to_owned(),
+            ..Default::default()
+        })
+        .on_click(move |e, w, cx| (*remove)(e, w, cx))
+}
+
+fn primary_chord(key: &str, shift: bool) -> crate::keymap::KeyChord {
+    crate::keymap::KeyChord {
+        cmd: true,
+        shift,
+        key: key.to_owned(),
+        ..Default::default()
+    }
 }
 
 struct RowMenuSpec {
@@ -2581,19 +2628,26 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .label(t(L::QUEUE_START_ALL))
                 .min_w(px(104.0))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx)));
+            let start_key = crate::i18n::shortcut("{mod}Shift+A");
             button = match blocked {
                 Some(reason) => {
                     let short = i18n::short_reason_in(app.ui_lang(), &reason);
-                    button.disabled(true).tooltip(short)
+                    button
+                        .disabled(true)
+                        .tooltip(format!("{short} ({start_key})"))
                 }
-                None if enabled => button,
+                None if enabled => {
+                    button.tooltip(format!("{} ({start_key})", t(L::QUEUE_START_ALL)))
+                }
                 None => {
                     let why = if has_tasks {
                         t(L::WHY_NO_PENDING)
                     } else {
                         t(L::WHY_QUEUE_EMPTY)
                     };
-                    button.disabled(true).tooltip(why)
+                    button
+                        .disabled(true)
+                        .tooltip(format!("{why} ({start_key})"))
                 }
             };
             button
@@ -2632,6 +2686,11 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             let add = btn::secondary("add-media")
                 .icon(IconName::Plus)
                 .label(t(L::QUEUE_ADD))
+                .tooltip(format!(
+                    "{} ({})",
+                    t(L::QUEUE_ADD),
+                    crate::i18n::shortcut("{mod}O")
+                ))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx)));
 
             if has_tasks {
@@ -2651,6 +2710,63 @@ mod tests {
     use crate::app::task::TaskStatus;
     use crate::design::motion;
     use std::time::Instant;
+
+    #[test]
+    fn queue_shortcut_hints_match_static_main_rs_bindings() {
+        use crate::i18n::{ShortcutPlatform, t};
+        let chord_hint = |raw: &str| {
+            crate::keymap::KeyChord::parse(raw)
+                .expect("test chord")
+                .format_for(ShortcutPlatform::current())
+        };
+        let noop = || -> crate::ui::MenuHandler { std::rc::Rc::new(|_, _, _| {}) };
+        let area = std::rc::Rc::new(super::QueueAreaMenu {
+            start_disabled: false,
+            select_all_disabled: false,
+            clear_armed: false,
+            add: noop(),
+            start: noop(),
+            select_all: noop(),
+            clear: noop(),
+        });
+        let menu = super::queue_area_menu_items(&area, crate::ui::menu::OneAsrMenu::default());
+        let entries = menu.item_label_and_shortcut();
+        assert_eq!(
+            entries[0],
+            (
+                t(crate::i18n::L::QUEUE_ADD_MEDIA).to_owned(),
+                Some(chord_hint("cmd-o"))
+            ),
+            "空白区菜单添加媒体必须标出 Ctrl/Cmd+O"
+        );
+        assert_eq!(
+            entries[1].1,
+            Some(chord_hint("cmd-shift-a")),
+            "空白区菜单全部开始必须标出 Ctrl/Cmd+Shift+A"
+        );
+        assert_eq!(
+            entries[2].1,
+            Some(chord_hint("cmd-a")),
+            "空白区菜单全选必须标出 Ctrl/Cmd+A"
+        );
+        assert_eq!(entries[3].1, None, "清空没有静态快捷键，不能挂假键位");
+
+        let batch = std::rc::Rc::new(super::BatchRowMenuSpec {
+            count: 2,
+            start_disabled: false,
+            has_active: false,
+            remove_disabled: false,
+            start: noop(),
+            stop: noop(),
+            remove: noop(),
+            languages: Vec::new(),
+            hotwords: None,
+        });
+        let remove_item = super::batch_remove_item("删除 2 项".to_owned(), &batch, noop());
+        let menu = crate::ui::menu::OneAsrMenu::default().item(remove_item);
+        let entries = menu.item_label_and_shortcut();
+        assert_eq!(entries[0].1, Some(chord_hint("delete")));
+    }
 
     #[test]
     fn detail_mode_key_only_tracks_panel_and_selection_mode() {

@@ -233,7 +233,7 @@ impl OneAsrApp {
         )
         .err();
         EngineStatus {
-            label: ModelId::SenseVoiceSmall.as_str().to_owned(),
+            label: ModelId::SenseVoiceSmall.short_label().to_owned(),
             ready: err.is_none(),
             skipped: None,
             reason: err.map(|e| e.to_string()),

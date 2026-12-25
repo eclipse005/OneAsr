@@ -755,6 +755,10 @@ pub mod L {
     pub const HW_NAME_DUPLICATE: Str =
         Str::new("已存在同名词组", "A group with that name already exists");
     pub const HW_EMPTY: Str = Str::new("还没有词组", "No hotword groups yet");
+    pub const HW_EMPTY_HINT: Str = Str::new(
+        "添加专有名词或易错词，支持热词的模型转写时会更准",
+        "Add names and terms to help supported models recognize them",
+    );
     pub const HW_GROUP_EMPTY: Str = Str::new("这一组还没有词", "This group has no words yet");
     pub const HW_SET_DEFAULT: Str = Str::new(
         "设为默认组：新加入的任务自动用这组热词",
@@ -767,10 +771,6 @@ pub mod L {
     pub const HW_WORD_COPIED: Str = Str::new("已复制这个词", "Word copied");
     pub const HW_REMOVE_WORD: Str = Str::new("删除这个词", "Remove word");
     pub const HW_DEFAULT_BADGE: Str = Str::new("默认组", "Default group");
-    pub const HW_MODEL_MISSING: Str = Str::new(
-        "热词模型未就绪：SenseVoiceSmall",
-        "Hotword model missing: SenseVoiceSmall",
-    );
     pub const HW_MODEL_DOWNLOAD: Str = Str::new("下载 940 MB", "Download 940 MB");
     pub const HW_UNNAMED: Str = Str::new("未命名", "Untitled");
     pub const HW_DELETE_GROUP: Str = Str::new("删除这个词组", "Delete this group");
@@ -1471,7 +1471,7 @@ pub mod L {
     pub const SC_SHEET_CUSTOMIZED: Str = Str::new("已自定义", "Customized");
 
     pub const S_TAB_SHORTCUTS: Str = Str::new("快捷键", "Shortcuts");
-    pub const S_SHORTCUTS_MANAGE: Str = Str::new("管理快捷键", "Manage shortcuts");
+    pub const S_SHORTCUTS_MANAGE: Str = Str::new("自定义…", "Customize…");
     pub const S_SHORTCUTS_HINT: Str = Str::new(
         "点键盘键位反查功能 · 悬停命令高亮按键 · 点「保存」生效",
         "Click keys to filter · Hover rows to highlight · Save to apply",
@@ -1612,8 +1612,8 @@ pub(crate) fn sc_problem(problem: crate::keymap::OverrideProblem, lang: UiLang) 
             UiLang::En => "This shortcut cannot be customized",
         },
         OverrideProblem::ReservedKey => match lang {
-            UiLang::Zh => "该按键已保留，不能绑定",
-            UiLang::En => "That key is reserved and cannot be bound",
+            UiLang::Zh => "该快捷键已被应用固定快捷键或系统保留，不能绑定",
+            UiLang::En => "That shortcut is reserved by a fixed app shortcut or the system",
         },
         OverrideProblem::StealsTextInput => match lang {
             UiLang::Zh => "该快捷键会抢走文字输入，请加上 Ctrl/Cmd 或 Alt",
@@ -1756,6 +1756,15 @@ pub fn is_model_reason(reason: &str) -> bool {
 #[cfg(test)]
 pub fn engine_reason(reason: &str) -> &'static str {
     engine_reason_in(ui_lang(), reason)
+}
+
+/// 热词模型提示条：模型名统一取 ModelId 的展示标签（与模型卡一致为 SenseVoice）。
+pub(crate) fn hw_model_missing_in(lang: UiLang) -> String {
+    let name = ModelId::SenseVoiceSmall.label(lang);
+    match lang {
+        UiLang::Zh => format!("热词模型未就绪：{name}"),
+        UiLang::En => format!("Hotword model missing: {name}"),
+    }
 }
 
 pub fn engine_reason_in(lang: UiLang, reason: &str) -> &'static str {
@@ -2245,6 +2254,40 @@ pub fn models_ready_summary(ready: usize, total: usize) -> String {
         UiLang::Zh => format!("已就绪 {ready} / {total}"),
         UiLang::En => format!("{ready} of {total} ready"),
     }
+}
+
+/// 空队列预检胶囊里点明「缺的是谁」：内置时间轴与转写同模型时只写一次。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn queue_readiness_missing_in(
+    lang: UiLang,
+    asr_label: &str,
+    asr_ready: bool,
+    asr_reason: Option<&str>,
+    align_label: &str,
+    align_ready: bool,
+    align_skipped: bool,
+    align_reason: Option<&str>,
+) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if !asr_ready {
+        parts.push(format!(
+            "{asr_label} · {}",
+            engine_reason_in(lang, asr_reason.unwrap_or(""))
+        ));
+    }
+    if !align_ready && !align_skipped && (asr_ready || align_label != asr_label) {
+        parts.push(format!(
+            "{align_label} · {}",
+            engine_reason_in(lang, align_reason.unwrap_or(""))
+        ));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(match lang {
+        UiLang::Zh => format!("缺少：{}", parts.join("、")),
+        UiLang::En => format!("Missing: {}", parts.join(", ")),
+    })
 }
 
 pub fn models_download_tip(size: &str) -> String {
@@ -2805,6 +2848,79 @@ mod tests {
     use oneasr_core::update::UpdateError;
 
     #[test]
+    fn hotword_model_banner_uses_canonical_model_label() {
+        for lang in [UiLang::Zh, UiLang::En] {
+            let text = hw_model_missing_in(lang);
+            assert!(
+                text.contains(ModelId::SenseVoiceSmall.label(lang)),
+                "{text}"
+            );
+            assert!(
+                !text.contains("SenseVoiceSmall"),
+                "提示条不应露出注册表 id 而不是展示名：{text}"
+            );
+            assert!(!L::HW_EMPTY_HINT.get(lang).contains('\n'));
+            assert!(!L::HW_EMPTY_HINT.get(lang).trim().is_empty());
+        }
+        assert!(hw_model_missing_in(UiLang::Zh).contains("："));
+    }
+
+    #[test]
+    fn queue_readiness_missing_names_models_without_duplicating_builtin() {
+        // 内置时间轴与转写共用 Cohere Nano：两个引擎都没好也只点一次名，并写明原因。
+        let zh = queue_readiness_missing_in(
+            UiLang::Zh,
+            "Cohere Nano",
+            false,
+            Some("model folder not found"),
+            "Cohere Nano",
+            false,
+            false,
+            Some("model folder not found"),
+        )
+        .expect("missing summary");
+        assert_eq!(
+            zh.matches("Cohere Nano").count(),
+            1,
+            "内置同源不该写两遍：{zh}"
+        );
+        assert!(
+            zh.contains("缺少") && zh.contains(L::ENGINE_NO_MODEL.zh),
+            "{zh}"
+        );
+
+        // 转写好了但外接对齐器没下：只点对齐器的名。
+        let en = queue_readiness_missing_in(
+            UiLang::En,
+            "Qwen 0.6B",
+            true,
+            None,
+            "Qwen FA",
+            false,
+            false,
+            Some("alignment model incomplete"),
+        )
+        .expect("missing aligner");
+        assert!(!en.contains("Qwen 0.6B") && en.contains("Qwen FA"), "{en}");
+        assert!(en.contains(L::ENGINE_MODEL_PARTIAL.en), "{en}");
+
+        // 纯 TXT 不参与对齐：对齐器未就绪不算缺失。
+        assert!(
+            queue_readiness_missing_in(
+                UiLang::Zh,
+                "Qwen 0.6B",
+                true,
+                None,
+                "Qwen FA",
+                false,
+                true,
+                None,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn setup_variant_hint_is_just_the_tradeoff() {
         // 只写取舍结论：体积卡上已经有了，不在这里重复一遍。
         assert_eq!(setup_variant_hint(UiLang::Zh), "显存占用更低，精度不变");
@@ -2843,6 +2959,7 @@ mod tests {
             L::SE_EXPORT_SRT,
             L::SE_EXPORT_VTT,
             L::SE_EXPORT_ASS,
+            L::S_SHORTCUTS_MANAGE,
         ];
         let immediate = [
             L::ENGINE_OPEN_MODELS,

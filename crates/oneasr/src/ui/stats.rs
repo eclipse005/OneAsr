@@ -1330,6 +1330,7 @@ fn recent_card(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
             )
             .child(
                 btn::secondary("stats-go-queue")
+                    .icon(IconName::ListChecks)
                     .label(t(L::GUIDE_GO_QUEUE))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.go_screen(crate::ui::Screen::Queue, window, cx);

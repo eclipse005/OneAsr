@@ -40,6 +40,7 @@ pub fn actions(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 t(L::MODELS_OPEN_ROOT),
             )
             .small()
+            .label(t(L::MODELS_OPEN_ROOT))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_models_root(cx))),
         )
         .into_any_element()
@@ -588,7 +589,7 @@ fn model_select_card(
         .child(
             // 卡身 flex_1 吃掉多余高度，页脚自然钉在底边；同一排由网格等高，
             // 选项区保持内容高度不被拉开。
-            div().child(
+            div().pt(px(space::S2)).child(
                 div()
                     .id(ElementId::Name(
                         format!("models-footer-{}", card_id.as_str()).into(),

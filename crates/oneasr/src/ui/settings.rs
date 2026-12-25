@@ -1212,7 +1212,7 @@ fn theme_chips(
 /// 色点描边：取前景色加透明度，比 `ink.border` 对比强——
 /// 浅色主题的白底药丸与深色主题的深底药丸上都看得见圆点。
 fn swatch_stroke(fg: Hsla) -> Hsla {
-    fg.alpha(0.24)
+    fg.alpha(0.38)
 }
 
 fn swatch(color: Hsla, ink: &Ink) -> Div {
@@ -1330,7 +1330,7 @@ mod tests {
             let fg = gpui_kit::hsla(0.0, 0.0, l, 1.0);
             let stroke = swatch_stroke(fg);
             assert!(
-                (stroke.a - 0.24).abs() < 1e-6,
+                (stroke.a - 0.38).abs() < 1e-6,
                 "色点描边必须用高对比的前景色透明度，不能被 ink.border 般的淡色淹死：{stroke:?}"
             );
             assert_ne!(stroke, fg, "描边仍应是半透明而不是实心盖住色点");

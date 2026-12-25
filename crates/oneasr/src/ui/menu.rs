@@ -90,6 +90,19 @@ impl OneAsrMenuItem {
 type Builder = dyn Fn(OneAsrMenu, &mut Window, &mut App) -> OneAsrMenu;
 impl FluentBuilder for OneAsrMenu {}
 impl OneAsrMenu {
+    #[cfg(test)]
+    pub(crate) fn item_label_and_shortcut(&self) -> Vec<(String, Option<String>)> {
+        self.items
+            .iter()
+            .map(|item| {
+                (
+                    item.label.to_string(),
+                    item.shortcut.as_ref().map(ToString::to_string),
+                )
+            })
+            .collect()
+    }
+
     pub fn item(mut self, item: OneAsrMenuItem) -> Self {
         self.items.push(item);
         self

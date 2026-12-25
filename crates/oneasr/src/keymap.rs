@@ -770,6 +770,39 @@ pub fn shortcut_hint_for(
         .unwrap_or_default()
 }
 
+/// `main.rs` 用 `cx.bind_keys` 静态注册的固定快捷键（不可被自定义覆盖顶掉）。
+/// 配置跨平台共用一份，撞上 Mac 或 Windows/Linux 任一侧的静态绑定都算保留。
+const STATIC_RESERVED_MAC: &[&str] = &[
+    "cmd-s",
+    "cmd-z",
+    "cmd-shift-z",
+    "cmd-a",
+    "cmd-f",
+    "cmd-shift-f",
+    "cmd-o",
+    "cmd-shift-a",
+];
+const STATIC_RESERVED_OTHER: &[&str] = &[
+    "cmd-s",
+    "cmd-z",
+    "cmd-shift-z",
+    "cmd-a",
+    "cmd-f",
+    "ctrl-h",
+    "cmd-o",
+    "cmd-shift-a",
+];
+
+fn collides_with_static_reserved(chord: &KeyChord) -> bool {
+    let mac = chord.normalized_for(ShortcutPlatform::Mac);
+    let other = chord.normalized_for(ShortcutPlatform::Other);
+    STATIC_RESERVED_MAC.iter().any(|raw| {
+        KeyChord::parse(raw).is_some_and(|c| c.normalized_for(ShortcutPlatform::Mac) == mac)
+    }) || STATIC_RESERVED_OTHER.iter().any(|raw| {
+        KeyChord::parse(raw).is_some_and(|c| c.normalized_for(ShortcutPlatform::Other) == other)
+    })
+}
+
 pub fn validate_override(spec: &CommandSpec, chord: &KeyChord) -> Result<(), OverrideProblem> {
     if !spec.editable {
         return Err(OverrideProblem::NotEditable);
@@ -777,7 +810,7 @@ pub fn validate_override(spec: &CommandSpec, chord: &KeyChord) -> Result<(), Ove
     if chord.key.is_empty() {
         return Err(OverrideProblem::Invalid);
     }
-    if matches!(chord.key.as_str(), "escape" | "tab") {
+    if matches!(chord.key.as_str(), "escape" | "tab") || collides_with_static_reserved(chord) {
         return Err(OverrideProblem::ReservedKey);
     }
     if spec.allow_in_input {
@@ -1201,6 +1234,86 @@ mod tests {
         let player = command_by_id("play-toggle").expect("play-toggle");
         let bare = KeyChord::parse("p").expect("chord");
         assert_eq!(validate_override(player, &bare), Ok(()));
+    }
+
+    #[test]
+    fn validate_override_reserves_main_rs_static_shortcuts() {
+        // 与 main.rs `bind_app_keys` 中静态绑定的组合一一对应。
+        let reserved = [
+            "cmd-s",       // Save
+            "cmd-z",       // Undo
+            "cmd-shift-z", // Redo
+            "cmd-a",       // Select All
+            "cmd-f",       // Find
+            "ctrl-h",      // Replace (Windows/Linux)
+            "cmd-shift-f", // Replace (macOS)
+            "cmd-o",       // Open Media
+            "cmd-shift-a", // Start All
+        ];
+        let specs = [
+            command_by_id("play-toggle").expect("play-toggle"),
+            command_by_id("shortcuts-toggle").expect("shortcuts-toggle"),
+            command_by_id("cue-edit").expect("cue-edit"),
+        ];
+        for spec in specs {
+            for raw in reserved {
+                let chord = KeyChord::parse(raw).expect("static chord");
+                assert_eq!(
+                    validate_override(spec, &chord),
+                    Err(OverrideProblem::ReservedKey),
+                    "{} 不应允许覆盖静态快捷键 {raw}",
+                    spec.id
+                );
+            }
+            // 非 mac 平台 ctrl 也是主修饰键：ctrl-s 同样撞上静态保存。
+            let ctrl_s = KeyChord::parse("ctrl-s").expect("ctrl-s");
+            assert_eq!(
+                validate_override(spec, &ctrl_s),
+                Err(OverrideProblem::ReservedKey)
+            );
+        }
+
+        // 未与静态绑定撞车的组合仍然允许。
+        let player = command_by_id("play-toggle").expect("play-toggle");
+        for ok in ["cmd-shift-o", "cmd-b", "alt-s"] {
+            let chord = KeyChord::parse(ok).expect("chord");
+            assert_eq!(validate_override(player, &chord), Ok(()), "{ok} 应允许");
+        }
+    }
+
+    #[test]
+    fn static_reserved_chords_leave_all_command_defaults_valid() {
+        for spec in COMMANDS {
+            for platform in [Mac, Other] {
+                let chord = default_chord(spec, platform);
+                assert_eq!(
+                    validate_override(spec, &chord),
+                    Ok(()),
+                    "{} 在 {platform:?} 上的默认键位不能撞上静态保留键",
+                    spec.id
+                );
+            }
+        }
+
+        // 配置里已有撞静态键的历史覆盖：effective_chord 必须回落默认。
+        let spec = command_by_id("play-toggle").expect("play-toggle");
+        let mut overrides = BTreeMap::new();
+        overrides.insert(spec.id.to_owned(), "cmd-s".to_owned());
+        assert_eq!(
+            effective_chord(spec, &overrides, Other),
+            default_chord(spec, Other)
+        );
+        assert_eq!(
+            effective_chord(spec, &overrides, Mac),
+            default_chord(spec, Mac)
+        );
+
+        let zh =
+            crate::i18n::sc_problem(OverrideProblem::ReservedKey, oneasr_core::i18n::UiLang::Zh);
+        let en =
+            crate::i18n::sc_problem(OverrideProblem::ReservedKey, oneasr_core::i18n::UiLang::En);
+        assert!(zh.contains("保留") && zh.contains("不能绑定"), "{zh}");
+        assert!(en.contains("reserved") && en.contains("shortcut"), "{en}");
     }
 
     #[test]

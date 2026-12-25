@@ -189,7 +189,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         "hotwords-empty",
                         IconName::List,
                         t(L::HW_EMPTY),
-                        "",
+                        t(L::HW_EMPTY_HINT),
                         new_group,
                     )),
             )
@@ -586,7 +586,7 @@ fn sensevoice_banner(
                 .text_ellipsis()
                 .text_size(px(fs::META))
                 .text_color(ink.warn)
-                .child(t(L::HW_MODEL_MISSING)),
+                .child(crate::i18n::hw_model_missing_in(app.ui_lang())),
         )
         .child(div().flex_1());
 

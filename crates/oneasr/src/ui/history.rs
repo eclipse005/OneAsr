@@ -1658,7 +1658,7 @@ fn empty_body(ink: &crate::design::Ink, cx: &mut Context<HistoryView>) -> AnyEle
         t(L::HISTORY_EMPTY),
         t(L::HISTORY_EMPTY_HINT),
         btn::primary("history-go-queue")
-            .icon(IconName::ArrowLeft)
+            .icon(IconName::ListChecks)
             .label(t(L::GUIDE_GO_QUEUE))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.on_go_queue(cx);

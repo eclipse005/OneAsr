@@ -639,6 +639,11 @@ pub(crate) fn layer(
                     btn::primary("shortcut-sheet-save")
                         .icon(IconName::Save)
                         .label(t(L::SC_SHEET_SAVE))
+                        .tooltip(if dirty {
+                            crate::i18n::shortcut(t(L::SAVE_SHORTCUT))
+                        } else {
+                            t(L::S_NO_CHANGES).to_owned()
+                        })
                         .disabled(!dirty)
                         .when(!exiting && dirty, |el| {
                             el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
