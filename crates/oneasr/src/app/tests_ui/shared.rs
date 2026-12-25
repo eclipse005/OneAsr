@@ -179,7 +179,6 @@ pub(crate) fn assert_settings_cards_inside_the_border(window: &mut gpui_kit::Win
         "settings-block-engine",
         "settings-block-output",
         "settings-block-system",
-        "settings-block-shortcuts",
     ] {
         let card = window.find(id).bounds();
         assert!(
@@ -187,21 +186,11 @@ pub(crate) fn assert_settings_cards_inside_the_border(window: &mut gpui_kit::Win
                 && right_of(card) <= right_of(scroll) + 0.5,
             "{id} 自己越过了滚动区边界：{card:?} / {scroll:?}"
         );
-        if id == "settings-block-shortcuts" {
-            // 宽屏下快捷键卡横跨整行、内部拆成双列；断言单列本身仍不超过 880 px。
-            let col = window.find("sc-group-Playback").bounds();
-            assert!(
-                f32::from(col.size.width) <= 880.5,
-                "{id} 内部单栏宽度 {} 超过 880 px",
-                col.size.width
-            );
-        } else {
-            assert!(
-                f32::from(card.size.width) <= 880.5,
-                "{id} 单栏宽度 {} 超过 880 px",
-                card.size.width
-            );
-        }
+        assert!(
+            f32::from(card.size.width) <= 880.5,
+            "{id} 单栏宽度 {} 超过 880 px",
+            card.size.width
+        );
         let card_left = f32::from(card.origin.x);
         let card_right = right_of(card);
         for element in window.within(id).elements() {

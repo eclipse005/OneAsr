@@ -7,12 +7,12 @@ use gpui_kit::*;
 use oneasr_core::i18n::UiLang;
 use oneasr_core::settings::Settings;
 
-use crate::app::{DirTarget, KeybindingFeedback, OneAsrApp};
+use crate::app::{DirTarget, OneAsrApp};
 use crate::design::theme;
 use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, ShortcutPlatform, t};
-use crate::keymap::{self, ShortcutGroup};
+use crate::keymap;
 use crate::ui::btn;
 use crate::ui::segmented::SegIcon;
 
@@ -66,6 +66,13 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let (backend_labels, backend_hints) = backend_choices(lang);
     let (segment_labels, segment_hints) = segment_choices(lang);
     let (han_labels, han_hints) = han_choices(lang);
+    let shortcuts_toggle_chord = keymap::shortcut_hint_for(
+        "shortcuts-toggle",
+        &s.keybindings,
+        ShortcutPlatform::current(),
+    );
+    let shortcuts_hint =
+        crate::i18n::sc_settings_summary(s.keybindings.len(), &shortcuts_toggle_chord, lang);
 
     let general = section(
         &ink,
@@ -125,6 +132,19 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 s.close_to_tray,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.close_to_tray = on),
+            ))
+            .child(form_row(
+                &ink,
+                true,
+                None,
+                t(L::S_TAB_SHORTCUTS),
+                Some(shortcuts_hint.into()),
+                btn::secondary("settings-shortcuts-open")
+                    .icon(IconName::Keyboard)
+                    .label(t(L::S_SHORTCUTS_MANAGE))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.open_shortcut_sheet(cx);
+                    })),
             )),
         section_top_rule(0, width.is_wide()),
     );
@@ -281,7 +301,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 true,
                 Some("segment"),
                 t(L::S_SEGMENT),
-                Some(t(L::S_HINT_SEGMENT)),
+                Some(t(L::S_HINT_SEGMENT).into()),
                 seg(
                     "preset",
                     segment_labels,
@@ -462,14 +482,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         section_top_rule(3, width.is_wide()),
     );
 
-    let shortcuts = section(
-        &ink,
-        "shortcuts",
-        t(L::S_TAB_SHORTCUTS),
-        shortcuts_panel(app, &ink, width.is_wide(), cx),
-        true,
-    );
-
     let body = if width.is_wide() {
         let left = div()
             .flex_1()
@@ -490,20 +502,12 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         div()
             .w_full()
             .flex()
-            .flex_col()
-            .gap(px(space::S5))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_start()
-                    // 双栏中缝比组内间距宽一档（32px）：左右两列是两个独立分组，
-                    // 中缝太窄时右列像左列的续行，分组关系读不出来。
-                    .gap(px(space::S7))
-                    .child(left)
-                    .child(right),
-            )
-            .child(shortcuts)
+            .items_start()
+            // 双栏中缝比组内间距宽一档（32px）：左右两列是两个独立分组，
+            // 中缝太窄时右列像左列的续行，分组关系读不出来。
+            .gap(px(space::S7))
+            .child(left)
+            .child(right)
     } else {
         let col = div()
             .w_full()
@@ -514,8 +518,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .child(general)
             .child(engine)
             .child(output)
-            .child(system)
-            .child(shortcuts);
+            .child(system);
         div().w_full().flex().flex_col().items_center().child(col)
     };
 
@@ -583,7 +586,7 @@ fn form_row(
     is_last: bool,
     hint_id: Option<&'static str>,
     label: &'static str,
-    hint: Option<&'static str>,
+    hint: Option<SharedString>,
     control: impl IntoElement,
 ) -> Div {
     div()
@@ -613,7 +616,7 @@ fn form_row(
                         .text_size(px(fs::META))
                         .line_height(crate::design::line_meta())
                         .text_color(ink.faint)
-                        .child(hint);
+                        .child(hint.clone());
                     let row = if let Some(id) = hint_id {
                         row.id(ElementId::Name(format!("settings-hint-{id}").into()))
                             .test_support()
@@ -643,7 +646,7 @@ fn field(
     hint: Option<&'static str>,
     control: impl IntoElement,
 ) -> Div {
-    form_row(ink, is_last, None, label, hint, control)
+    form_row(ink, is_last, None, label, hint.map(Into::into), control)
 }
 
 fn batch_stepper(value: usize, cx: &mut Context<OneAsrApp>) -> Div {
@@ -823,7 +826,7 @@ fn switch_row(
         is_last,
         Some(id),
         label,
-        hint,
+        hint.map(Into::into),
         div().flex().items_center().child(switch),
     )
 }
@@ -1243,234 +1246,6 @@ fn lang_label(id: &str) -> String {
         return t(L::S_LANG_FALLBACK).to_owned();
     }
     crate::i18n::source_language_label(id, oneasr_core::i18n::ui_lang())
-}
-
-fn shortcuts_panel(
-    app: &OneAsrApp,
-    ink: &Ink,
-    wide: bool,
-    cx: &mut Context<OneAsrApp>,
-) -> AnyElement {
-    let overrides = &app.settings().keybindings;
-    let platform = ShortcutPlatform::current();
-    let lang = app.ui_lang();
-    let recording = app.keybinding_recording;
-    let feedback_text = app
-        .keybinding_feedback
-        .as_ref()
-        .map(|feedback| match feedback {
-            KeybindingFeedback::Problem(problem) => {
-                crate::i18n::sc_problem(*problem, lang).to_owned()
-            }
-            KeybindingFeedback::Conflict { with, chord } => {
-                let with_label = keymap::command_by_id(with)
-                    .map(|spec| spec.label.get(lang))
-                    .unwrap_or(with);
-                crate::i18n::sc_conflict(with_label, chord, lang)
-            }
-        });
-    let feedback_label = feedback_text.clone().unwrap_or_default();
-    let mut col = div().flex().flex_col().w_full().min_w_0();
-    col = col.child(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(space::S3))
-            .pb(px(space::S2))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(fs::META))
-                    .text_color(ink.muted)
-                    .child(t(L::S_SHORTCUTS_HINT)),
-            )
-            .child(
-                div().flex_shrink_0().child(
-                    btn::secondary("sc-reset-all")
-                        .small()
-                        .label(t(L::S_SHORTCUTS_RESET_ALL))
-                        .disabled(overrides.is_empty())
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.reset_all_keybindings(cx);
-                        })),
-                ),
-            ),
-    );
-    col = col.child(
-        div()
-            .id("sc-feedback")
-            .test_support()
-            .h(px(20.0))
-            .min_w_0()
-            .flex()
-            .items_center()
-            .opacity(if feedback_text.is_some() { 1.0 } else { 0.0 })
-            .child(
-                div()
-                    .id("sc-feedback-text")
-                    .test_support()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(fs::META))
-                    .text_color(ink.warn)
-                    .aria_label(feedback_label.clone())
-                    .child(feedback_label),
-            ),
-    );
-    let render_group_col = |groups: &[ShortcutGroup], cx: &mut Context<OneAsrApp>| {
-        let mut group_col = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(space::S2));
-        for group in groups {
-            let mut section_col = div().flex().flex_col().w_full().min_w_0();
-            section_col = section_col.child(
-                div()
-                    .id(ElementId::Name(format!("sc-group-{group:?}").into()))
-                    .test_support()
-                    .pt(px(space::S2))
-                    .pb(px(space::S1))
-                    .border_b_1()
-                    .border_color(ink.border)
-                    .text_size(px(fs::META))
-                    .font_weight(FontWeight(600.0))
-                    .text_color(ink.fg)
-                    .child(group.label().get(lang)),
-            );
-            let specs: Vec<&'static keymap::CommandSpec> = keymap::COMMANDS
-                .iter()
-                .filter(|spec| spec.group == *group && spec.editable)
-                .collect();
-            for (ix, spec) in specs.iter().enumerate() {
-                let is_last = ix + 1 == specs.len();
-                section_col = section_col.child(shortcut_setting_row(
-                    spec, ink, overrides, platform, lang, recording, is_last, cx,
-                ));
-            }
-            group_col = group_col.child(section_col);
-        }
-        group_col
-    };
-    if wide {
-        let left_groups = [ShortcutGroup::Playback, ShortcutGroup::Global];
-        let right_groups = [
-            ShortcutGroup::Proofreading,
-            ShortcutGroup::TimingAndSplit,
-            ShortcutGroup::SelectionAndNav,
-        ];
-        col = col.child(
-            div()
-                .w_full()
-                .flex()
-                .items_start()
-                .gap(px(space::S7))
-                .child(render_group_col(&left_groups, cx))
-                .child(render_group_col(&right_groups, cx)),
-        );
-    } else {
-        col = col.child(render_group_col(&ShortcutGroup::ALL, cx));
-    }
-    col.into_any_element()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn shortcut_setting_row(
-    spec: &'static keymap::CommandSpec,
-    ink: &Ink,
-    overrides: &std::collections::BTreeMap<String, String>,
-    platform: ShortcutPlatform,
-    lang: UiLang,
-    recording: Option<&'static str>,
-    is_last: bool,
-    cx: &mut Context<OneAsrApp>,
-) -> AnyElement {
-    let customized = overrides.contains_key(spec.id);
-    let is_recording = recording == Some(spec.id);
-    let chord = keymap::shortcut_hint_for(spec.id, overrides, platform);
-    let chord_label = if is_recording {
-        t(L::S_SHORTCUTS_RECORDING).to_owned()
-    } else {
-        chord.clone()
-    };
-    let reset_label = t(L::S_SHORTCUTS_RESET_ONE);
-    let record_tip = if is_recording {
-        t(L::S_SHORTCUTS_RECORDING).to_owned()
-    } else {
-        chord
-    };
-    div()
-        .flex()
-        .items_center()
-        .min_w_0()
-        .gap(px(space::S2))
-        .py(px(8.0))
-        .when(!is_last, |el| el.border_b_1().border_color(ink.border))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.fg)
-                        .child(spec.label.get(lang)),
-                )
-                .child(
-                    div()
-                        .id(ElementId::Name(format!("sc-custom-{}", spec.id).into()))
-                        .test_support()
-                        .flex_shrink_0()
-                        .px(px(space::S1))
-                        .rounded(px(radius::PILL))
-                        .bg(ink.accent_soft)
-                        .text_size(px(fs::META))
-                        .text_color(ink.accent_fg)
-                        .opacity(if customized { 1.0 } else { 0.0 })
-                        .child(t(L::SC_SHEET_CUSTOMIZED_SHORT)),
-                ),
-        )
-        .child(
-            btn::secondary(ElementId::Name(format!("sc-record-{}", spec.id).into()))
-                .small()
-                .w(px(132.0))
-                .label(chord_label)
-                .when(is_recording, |b| {
-                    b.border_color(ink.accent)
-                        .text_color(ink.accent_fg)
-                        .bg(ink.accent_soft)
-                })
-                .tooltip(record_tip)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.begin_keybinding_record(spec.id, window, cx);
-                })),
-        )
-        .child(
-            btn::icon(
-                ElementId::Name(format!("sc-reset-{}", spec.id).into()),
-                IconName::RotateCcw,
-                reset_label,
-            )
-            .small()
-            .w(px(24.0))
-            .h(px(24.0))
-            .disabled(!customized)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.reset_keybinding(spec.id, cx);
-            })),
-        )
-        .into_any_element()
 }
 
 fn _settings_ty(_: &Settings) {}

@@ -6158,12 +6158,12 @@ fn shortcut_sheet_opens_from_f1_ctrl_slash_and_toolbar_and_closes(cx: &mut TestA
             );
         }
         assert_eq!(
-            window.find("shortcut-chord-play-toggle").label(),
+            window.find("sc-record-play-toggle").label(),
             Some("Shift+P"),
-            "快捷键一览必须显示实时生效键位"
+            "快捷键浮层必须显示实时生效键位"
         );
         assert_eq!(
-            window.find("shortcut-chord-cue-merge").label(),
+            window.find("sc-record-cue-merge").label(),
             Some(if cfg!(target_os = "macos") {
                 "Cmd+Shift+M"
             } else {

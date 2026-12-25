@@ -728,7 +728,7 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
             cx.notify();
         });
     });
-    let handle = open_sized_window(cx, &app, 1360.0, 3600.0);
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
     let mod_key = if cfg!(target_os = "macos") {
         "cmd"
     } else {
@@ -736,7 +736,18 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
     };
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.find("settings-block-shortcuts");
+        assert!(
+            window.try_find("settings-block-shortcuts").is_none(),
+            "设置页不应再平铺整块快捷键列表"
+        );
+        window.find("settings-shortcuts-open");
+        window.click("settings-shortcuts-open", cx);
+        window.render_frame(cx);
+        assert!(
+            app.read(cx).shortcut_sheet_open,
+            "点击设置页「管理快捷键」应弹出统一快捷键浮层"
+        );
+        window.find("shortcut-sheet");
         window.find("sc-record-play-toggle");
         window.find("sc-reset-all");
 
@@ -820,12 +831,12 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
             None
         );
 
-        // 录制态必须截获 F1：不能顺手打开快捷键一览；F1 是 shortcuts-toggle 的固定别名，判冲突。
+        // 录制态必须截获 F1：不能顺手关掉快捷键浮层；F1 是 shortcuts-toggle 的固定别名，判冲突。
         window.press("f1", cx);
         window.render_frame(cx);
         assert!(
-            !app.read(cx).shortcut_sheet_open,
-            "录制时 F1 必须被录制器捕获，不能打开快捷键一览"
+            app.read(cx).shortcut_sheet_open,
+            "录制时 F1 必须被录制器捕获，不能切换关闭快捷键浮层"
         );
         assert_eq!(app.read(cx).keybinding_recording, Some("cue-continue-next"));
         assert!(matches!(
@@ -882,6 +893,15 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
         window.render_frame(cx);
         assert!(app.read(cx).settings().keybindings.is_empty());
         assert_eq!(window.find("sc-record-play-toggle").label(), Some("Space"));
+
+        // 非录制态按 Esc 关闭弹窗；录制态关闭时也会一并清理录制态。
+        window.click("sc-record-play-toggle", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).keybinding_recording, Some("play-toggle"));
+        window.click("shortcut-sheet-close", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).shortcut_sheet_open);
+        assert_eq!(app.read(cx).keybinding_recording, None);
     })
     .unwrap();
 }

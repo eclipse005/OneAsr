@@ -521,9 +521,21 @@ impl OneAsrApp {
         self.apply_effects(effects, cx);
     }
 
-    pub(crate) fn toggle_shortcut_sheet(&mut self, cx: &mut Context<Self>) {
-        self.shortcut_sheet_open = !self.shortcut_sheet_open;
+    pub(crate) fn open_shortcut_sheet(&mut self, cx: &mut Context<Self>) {
+        if self.shortcut_sheet_open {
+            return;
+        }
+        self.shortcut_sheet_open = true;
         cx.notify();
+    }
+
+    pub(crate) fn toggle_shortcut_sheet(&mut self, cx: &mut Context<Self>) {
+        if self.shortcut_sheet_open {
+            self.close_shortcut_sheet(cx);
+        } else {
+            self.shortcut_sheet_open = true;
+            cx.notify();
+        }
     }
 
     pub(crate) fn close_shortcut_sheet(&mut self, cx: &mut Context<Self>) -> bool {
@@ -531,6 +543,8 @@ impl OneAsrApp {
             return false;
         }
         self.shortcut_sheet_open = false;
+        self.keybinding_recording = None;
+        self.keybinding_feedback = None;
         cx.notify();
         true
     }

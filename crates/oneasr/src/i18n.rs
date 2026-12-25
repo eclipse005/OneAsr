@@ -1454,23 +1454,34 @@ pub mod L {
     pub const SC_SELECT_TO_END: Str = Str::new("选到结尾", "Select to end");
     pub const SC_SHORTCUTS_TOGGLE: Str = Str::new("快捷键一览", "Keyboard shortcuts");
 
-    pub const SC_SHEET_TITLE: Str = Str::new("快捷键一览", "Keyboard shortcuts");
-    pub const SC_SHEET_HINT: Str = Str::new(
-        "按 Esc 或点击空白处关闭",
-        "Press Esc or click outside to close",
-    );
+    pub const SC_SHEET_TITLE: Str = Str::new("快捷键", "Keyboard shortcuts");
     pub const SC_SHEET_CLOSE: Str = Str::new("关闭", "Close");
     pub const SC_SHEET_CUSTOMIZED: Str = Str::new("已自定义", "Customized");
-    pub const SC_SHEET_CUSTOMIZED_SHORT: Str = Str::new("自定义", "Custom");
 
     pub const S_TAB_SHORTCUTS: Str = Str::new("快捷键", "Shortcuts");
+    pub const S_SHORTCUTS_MANAGE: Str = Str::new("管理快捷键", "Manage shortcuts");
     pub const S_SHORTCUTS_HINT: Str = Str::new(
-        "点击按键可重新录制；Esc 取消",
-        "Click a key to record; Esc cancels",
+        "点击按键可录制 · Esc 取消录制或关闭",
+        "Click a key to record · Esc cancels or closes",
     );
     pub const S_SHORTCUTS_RESET_ALL: Str = Str::new("恢复全部默认", "Reset all");
     pub const S_SHORTCUTS_RESET_ONE: Str = Str::new("恢复默认", "Reset to default");
     pub const S_SHORTCUTS_RECORDING: Str = Str::new("录制中…", "Recording…");
+}
+
+/// 设置页「快捷键」入口行的说明：显示自定义数量与全局唤起键位。
+pub(crate) fn sc_settings_summary(count: usize, chord: &str, lang: UiLang) -> String {
+    if count == 0 {
+        match lang {
+            UiLang::Zh => format!("查看并自定义键盘快捷键（{chord} / F1 随时打开）"),
+            UiLang::En => format!("View and customize shortcuts ({chord} / F1 anytime)"),
+        }
+    } else {
+        match lang {
+            UiLang::Zh => format!("已自定义 {count} 项（{chord} / F1 随时打开）"),
+            UiLang::En => format!("{count} customized ({chord} / F1 anytime)"),
+        }
+    }
 }
 
 /// 编辑态提示条里的继续校对快捷键：键位从 keymap 读取，不再写死 Alt+↑/↓。
