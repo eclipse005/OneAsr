@@ -1269,9 +1269,11 @@ pub(super) fn tracks(
         .justify_center()
         .gap(px(space::S1));
     let follow_tip = t(L::SE_FOLLOW_PLAYHEAD);
-    for (id, label, tip, zoom_in) in [
-        ("se-zoom-out", "−", t(L::SE_ZOOM_OUT), false),
-        ("se-zoom-in", "+", t(L::SE_ZOOM_IN), true),
+    let zoom_out_tip = crate::i18n::shortcut(t(L::SE_ZOOM_OUT_TIP));
+    let zoom_in_tip = crate::i18n::shortcut(t(L::SE_ZOOM_IN_TIP));
+    for (id, label, a11y, tip, zoom_in) in [
+        ("se-zoom-out", "−", t(L::SE_ZOOM_OUT), zoom_out_tip, false),
+        ("se-zoom-in", "+", t(L::SE_ZOOM_IN), zoom_in_tip, true),
     ] {
         let enabled = if zoom_in {
             state.timeline.can_zoom_in(duration)
@@ -1282,7 +1284,7 @@ pub(super) fn tracks(
             btn::ghost(id)
                 .small()
                 .label(label)
-                .accessibility_label(tip)
+                .accessibility_label(a11y)
                 .tooltip(tip)
                 .disabled(!enabled)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

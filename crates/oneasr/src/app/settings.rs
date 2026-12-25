@@ -597,7 +597,7 @@ impl OneAsrApp {
         }
         self.shortcut_sheet_open = true;
         self.shortcut_sheet_draft = Some(self.settings().keybindings.clone());
-        self.shortcut_sheet_group = None;
+        self.shortcut_sheet_tab = crate::ui::shortcuts::ShortcutSheetTab::All;
         self.shortcut_sheet_key_filter = None;
         self.shortcut_sheet_hover = None;
         self.shortcut_sheet_search_query.clear();
@@ -630,15 +630,15 @@ impl OneAsrApp {
         true
     }
 
-    pub(crate) fn set_shortcut_sheet_group(
+    pub(crate) fn set_shortcut_sheet_tab(
         &mut self,
-        group: Option<keymap::ShortcutGroup>,
+        tab: crate::ui::shortcuts::ShortcutSheetTab,
         cx: &mut Context<Self>,
     ) {
-        if self.shortcut_sheet_group == group {
+        if self.shortcut_sheet_tab == tab {
             return;
         }
-        self.shortcut_sheet_group = group;
+        self.shortcut_sheet_tab = tab;
         self.shortcut_sheet_scroll.set_offset(point(px(0.), px(0.)));
         self.keybinding_recording = None;
         self.keybinding_feedback = None;

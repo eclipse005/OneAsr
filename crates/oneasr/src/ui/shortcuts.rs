@@ -21,6 +21,112 @@ use crate::design::{Ink, ink};
 use crate::i18n::{L, ShortcutPlatform, t};
 use crate::keymap::{self, CommandSpec, KeyChord, ShortcutGroup};
 use crate::ui::btn;
+use oneasr_core::i18n::Str;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ShortcutSheetTab {
+    #[default]
+    All,
+    Group(ShortcutGroup),
+    Mouse,
+}
+
+#[derive(Clone, Copy)]
+struct MouseGestureSpec {
+    id: &'static str,
+    label: Str,
+    gesture: Str,
+    uses_primary: bool,
+    uses_alt: bool,
+}
+
+const MOUSE_GESTURES: &[MouseGestureSpec] = &[
+    MouseGestureSpec {
+        id: "zoom-timeline",
+        label: L::SC_MOUSE_ZOOM_TIMELINE,
+        gesture: L::SC_MOUSE_ZOOM_GESTURE,
+        uses_primary: true,
+        uses_alt: false,
+    },
+    MouseGestureSpec {
+        id: "pan-timeline",
+        label: L::SC_MOUSE_PAN_TIMELINE,
+        gesture: L::SC_MOUSE_PAN_GESTURE,
+        uses_primary: false,
+        uses_alt: false,
+    },
+    MouseGestureSpec {
+        id: "snap-bypass",
+        label: L::SC_MOUSE_SNAP_BYPASS,
+        gesture: L::SC_MOUSE_SNAP_GESTURE,
+        uses_primary: false,
+        uses_alt: true,
+    },
+    MouseGestureSpec {
+        id: "wave-height",
+        label: L::SC_MOUSE_WAVE_HEIGHT,
+        gesture: L::SC_MOUSE_WAVE_GESTURE,
+        uses_primary: false,
+        uses_alt: false,
+    },
+    MouseGestureSpec {
+        id: "playback-speed",
+        label: L::SC_MOUSE_SPEED,
+        gesture: L::SC_MOUSE_SPEED_GESTURE,
+        uses_primary: false,
+        uses_alt: false,
+    },
+    MouseGestureSpec {
+        id: "playback-volume",
+        label: L::SC_MOUSE_VOLUME,
+        gesture: L::SC_MOUSE_VOLUME_GESTURE,
+        uses_primary: false,
+        uses_alt: false,
+    },
+    MouseGestureSpec {
+        id: "cue-pointer",
+        label: L::SC_MOUSE_CUE_EDIT,
+        gesture: L::SC_MOUSE_CUE_GESTURE,
+        uses_primary: false,
+        uses_alt: false,
+    },
+];
+
+fn mouse_gesture_uses_key(
+    spec: &MouseGestureSpec,
+    token: &str,
+    platform: ShortcutPlatform,
+) -> bool {
+    match token {
+        "ctrl" => matches!(platform, ShortcutPlatform::Other) && spec.uses_primary,
+        "cmd" => matches!(platform, ShortcutPlatform::Mac) && spec.uses_primary,
+        "alt" => spec.uses_alt,
+        _ => false,
+    }
+}
+
+fn mouse_gesture_matches_search(
+    spec: &MouseGestureSpec,
+    query: &str,
+    platform: ShortcutPlatform,
+    lang: UiLang,
+) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let gesture_zh = crate::i18n::shortcut_for(platform, spec.gesture.zh);
+    let gesture_en = crate::i18n::shortcut_for(platform, spec.gesture.en);
+    spec.label.get(lang).to_ascii_lowercase().contains(&q)
+        || spec.label.zh.to_ascii_lowercase().contains(&q)
+        || spec.label.en.to_ascii_lowercase().contains(&q)
+        || L::SC_GROUP_MOUSE
+            .get(lang)
+            .to_ascii_lowercase()
+            .contains(&q)
+        || gesture_zh.to_ascii_lowercase().contains(&q)
+        || gesture_en.to_ascii_lowercase().contains(&q)
+}
 
 /// 键盘网格单键单位（100 = 1u）：主区每行严格相加 1500，侧区每行严格相加 300。
 const MAIN_UNITS: u32 = 1500;
@@ -298,7 +404,7 @@ pub(crate) fn layer(
     let ink = ink(cx);
     let lang = app.ui_lang();
     let bindings = app.shortcut_sheet_bindings();
-    let active_group = app.shortcut_sheet_group;
+    let active_tab = app.shortcut_sheet_tab;
     let key_filter = app.shortcut_sheet_key_filter.as_deref();
     let search_query = app.shortcut_sheet_search_query.as_str();
     let hovered_id = app.shortcut_sheet_hover;
@@ -369,19 +475,29 @@ pub(crate) fn layer(
         exiting,
         cx,
     );
-    let tabs = group_tabs(active_group, key_filter, platform, &ink, lang, exiting, cx);
+    let tabs = group_tabs(active_tab, key_filter, platform, &ink, lang, exiting, cx);
 
     let filtered_specs: Vec<&'static CommandSpec> = keymap::COMMANDS
         .iter()
-        .filter(|spec| active_group.is_none_or(|g| spec.group == g))
+        .filter(|spec| match active_tab {
+            ShortcutSheetTab::All => true,
+            ShortcutSheetTab::Group(g) => spec.group == g,
+            ShortcutSheetTab::Mouse => false,
+        })
         .filter(|spec| {
             key_filter.is_none_or(|token| spec_uses_key(spec, token, bindings, platform))
         })
         .filter(|spec| matches_search(spec, search_query, bindings, platform, lang))
         .collect();
-    let visible_count = filtered_specs.len();
+    let filtered_mouse: Vec<&'static MouseGestureSpec> = MOUSE_GESTURES
+        .iter()
+        .filter(|_| matches!(active_tab, ShortcutSheetTab::All | ShortcutSheetTab::Mouse))
+        .filter(|spec| key_filter.is_none_or(|token| mouse_gesture_uses_key(spec, token, platform)))
+        .filter(|spec| mouse_gesture_matches_search(spec, search_query, platform, lang))
+        .collect();
+    let visible_count = filtered_specs.len() + filtered_mouse.len();
 
-    let list_body = if filtered_specs.is_empty() {
+    let list_body = if filtered_specs.is_empty() && filtered_mouse.is_empty() {
         let empty_text = if let Some(token) = key_filter {
             crate::i18n::sc_kb_empty_key(&key_display_label(token, platform), lang)
         } else {
@@ -405,9 +521,10 @@ pub(crate) fn layer(
             .child(empty_text)
             .into_any_element()
     } else {
-        let groups_to_show: Vec<ShortcutGroup> = match active_group {
-            Some(group) => vec![group],
-            None => ShortcutGroup::ALL.to_vec(),
+        let groups_to_show: Vec<ShortcutGroup> = match active_tab {
+            ShortcutSheetTab::Group(group) => vec![group],
+            ShortcutSheetTab::All => ShortcutGroup::ALL.to_vec(),
+            ShortcutSheetTab::Mouse => Vec::new(),
         };
         let mut stack = div().flex().flex_col().gap(px(space::S3)).min_w_0();
         for group in groups_to_show {
@@ -422,6 +539,9 @@ pub(crate) fn layer(
             stack = stack.child(group_card(
                 group, &specs, &ink, bindings, platform, lang, recording, hovered_id, exiting, cx,
             ));
+        }
+        if !filtered_mouse.is_empty() {
+            stack = stack.child(mouse_group_card(&filtered_mouse, &ink, platform, lang));
         }
         stack.into_any_element()
     };
@@ -1001,7 +1121,7 @@ fn render_keycap(
 }
 
 fn group_tabs(
-    active: Option<ShortcutGroup>,
+    active: ShortcutSheetTab,
     key_filter: Option<&str>,
     platform: ShortcutPlatform,
     ink: &Ink,
@@ -1013,9 +1133,9 @@ fn group_tabs(
     left = left.child(group_tab(
         "shortcut-tab-all",
         t(L::SC_SHEET_ALL),
-        keymap::COMMANDS.len(),
-        None,
-        active.is_none(),
+        keymap::COMMANDS.len() + MOUSE_GESTURES.len(),
+        ShortcutSheetTab::All,
+        active == ShortcutSheetTab::All,
         ink,
         exiting,
         cx,
@@ -1029,13 +1149,23 @@ fn group_tabs(
             ElementId::Name(format!("shortcut-tab-{group:?}").into()),
             group.label().get(lang),
             count,
-            Some(group),
-            active == Some(group),
+            ShortcutSheetTab::Group(group),
+            active == ShortcutSheetTab::Group(group),
             ink,
             exiting,
             cx,
         ));
     }
+    left = left.child(group_tab(
+        "shortcut-tab-mouse",
+        t(L::SC_GROUP_MOUSE),
+        MOUSE_GESTURES.len(),
+        ShortcutSheetTab::Mouse,
+        active == ShortcutSheetTab::Mouse,
+        ink,
+        exiting,
+        cx,
+    ));
 
     let filter_chip = key_filter.map(|token| {
         let label = crate::i18n::sc_kb_filter_chip(&key_display_label(token, platform), lang);
@@ -1085,7 +1215,7 @@ fn group_tab(
     id: impl Into<ElementId>,
     label: &'static str,
     count: usize,
-    target: Option<ShortcutGroup>,
+    target: ShortcutSheetTab,
     selected: bool,
     ink: &Ink,
     exiting: bool,
@@ -1135,10 +1265,100 @@ fn group_tab(
         )
         .when(!exiting, |el| {
             el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.set_shortcut_sheet_group(target, cx);
+                this.set_shortcut_sheet_tab(target, cx);
             }))
         })
         .into_any_element()
+}
+
+fn mouse_group_card(
+    specs: &[&'static MouseGestureSpec],
+    ink: &Ink,
+    platform: ShortcutPlatform,
+    lang: UiLang,
+) -> Div {
+    let mut list = div()
+        .w_full()
+        .rounded(px(radius::CARD))
+        .border_1()
+        .border_color(ink.border)
+        .bg(ink.bg.alpha(0.45))
+        .overflow_hidden()
+        .flex()
+        .flex_col();
+    for (ix, spec) in specs.iter().enumerate() {
+        let is_last = ix + 1 == specs.len();
+        let gesture = crate::i18n::shortcut_for(platform, spec.gesture.get(lang));
+        list = list.child(
+            div()
+                .id(ElementId::Name(
+                    format!("shortcut-mouse-{}", spec.id).into(),
+                ))
+                .test_support()
+                .h(px(38.0))
+                .px(px(space::S4))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(space::S3))
+                .min_w_0()
+                .when(!is_last, |el| el.border_b_1().border_color(ink.border))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.fg)
+                        .child(spec.label.get(lang)),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(space::S2))
+                        .py(px(3.0))
+                        .rounded(px(radius::CONTROL))
+                        .border_1()
+                        .border_color(ink.border)
+                        .bg(ink.surface)
+                        .text_size(px(fs::META))
+                        .text_color(ink.muted)
+                        .whitespace_nowrap()
+                        .child(gesture),
+                ),
+        );
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(space::S1))
+        .min_w_0()
+        .child(
+            div()
+                .id("shortcut-group-Mouse")
+                .test_support()
+                .px(px(2.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(ink.muted)
+                        .child(L::SC_GROUP_MOUSE.get(lang)),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .font_features(crate::design::tabular())
+                        .text_color(ink.faint)
+                        .child(specs.len().to_string()),
+                ),
+        )
+        .child(list)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1375,7 +1595,10 @@ fn alias_hint(aliases: &[&'static str], platform: ShortcutPlatform) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAIN_UNITS, SIDE_UNITS, keyboard_rows, matches_search};
+    use super::{
+        MAIN_UNITS, MOUSE_GESTURES, SIDE_UNITS, keyboard_rows, matches_search,
+        mouse_gesture_matches_search,
+    };
     use crate::i18n::ShortcutPlatform;
     use crate::keymap;
     use oneasr_core::i18n::UiLang;
@@ -1451,6 +1674,38 @@ mod tests {
             &empty,
             ShortcutPlatform::Other,
             UiLang::Zh
+        ));
+    }
+
+    #[test]
+    fn mouse_gesture_search_matches_zoom_and_wheel_terms() {
+        let zoom = MOUSE_GESTURES
+            .iter()
+            .find(|g| g.id == "zoom-timeline")
+            .unwrap();
+        assert!(mouse_gesture_matches_search(
+            zoom,
+            "滚轮",
+            ShortcutPlatform::Other,
+            UiLang::Zh
+        ));
+        assert!(mouse_gesture_matches_search(
+            zoom,
+            "zoom",
+            ShortcutPlatform::Other,
+            UiLang::En
+        ));
+        assert!(mouse_gesture_matches_search(
+            zoom,
+            "ctrl",
+            ShortcutPlatform::Other,
+            UiLang::Zh
+        ));
+        assert!(mouse_gesture_matches_search(
+            zoom,
+            "cmd",
+            ShortcutPlatform::Mac,
+            UiLang::En
         ));
     }
 }

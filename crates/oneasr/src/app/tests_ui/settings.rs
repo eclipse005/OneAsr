@@ -760,6 +760,7 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
             "shortcut-tab-Playback",
             "shortcut-tab-TimingAndSplit",
             "shortcut-tab-Global",
+            "shortcut-tab-mouse",
             "shortcut-tab-all",
         ] {
             window.click(tab, cx);

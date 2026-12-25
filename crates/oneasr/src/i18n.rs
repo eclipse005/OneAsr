@@ -609,6 +609,16 @@ pub mod L {
     pub const SE_WAVE_MISSING: Str = Str::new("音频不可用", "Audio unavailable");
     pub const SE_ZOOM_IN: Str = Str::new("放大时间轴", "Zoom in");
     pub const SE_ZOOM_OUT: Str = Str::new("缩小时间轴", "Zoom out");
+    pub const SE_ZOOM_IN_TIP: Str = Str::new(
+        "放大时间轴（{mod}滚轮上 / 中键上拖）",
+        "Zoom in ({mod}Scroll Up / middle-drag up)",
+    );
+    pub const SE_ZOOM_OUT_TIP: Str = Str::new(
+        "缩小时间轴（{mod}滚轮下 / 中键下拖）",
+        "Zoom out ({mod}Scroll Down / middle-drag down)",
+    );
+    pub const SE_SPEED_TIP: Str =
+        Str::new("播放倍速（滚轮调整）", "Playback speed (scroll to adjust)");
     pub const SE_FOLLOW_PLAYHEAD: Str = Str::new("跟随播放头", "Follow playhead");
     pub const SE_SNAP_TOGGLE: Str = Str::new(
         "磁吸对齐（按住 Alt 临时关闭）",
@@ -1478,6 +1488,32 @@ pub mod L {
         "录制中：直接按键盘或点击上方空闲键",
         "Recording: press a key or click a key above",
     );
+    pub const SC_GROUP_MOUSE: Str = Str::new("鼠标与滚轮", "Mouse & Wheel");
+    pub const SC_MOUSE_ZOOM_TIMELINE: Str = Str::new("放大 / 缩小时间轴", "Zoom timeline in / out");
+    pub const SC_MOUSE_ZOOM_GESTURE: Str = Str::new(
+        "{mod}滚轮上/下 · 中键上下拖",
+        "{mod}Scroll Up/Down · Middle-drag vertical",
+    );
+    pub const SC_MOUSE_PAN_TIMELINE: Str = Str::new("平移时间轴", "Pan timeline");
+    pub const SC_MOUSE_PAN_GESTURE: Str =
+        Str::new("滚轮 · 中键左右拖", "Scroll · Middle-drag horizontal");
+    pub const SC_MOUSE_SNAP_BYPASS: Str = Str::new("临时关闭磁吸对齐", "Temporarily bypass snap");
+    pub const SC_MOUSE_SNAP_GESTURE: Str =
+        Str::new("按住 Alt 拖动字幕块", "Hold Alt while dragging cue");
+    pub const SC_MOUSE_WAVE_HEIGHT: Str = Str::new("调整波形高度", "Resize waveform height");
+    pub const SC_MOUSE_WAVE_GESTURE: Str = Str::new(
+        "拖动分隔线 · 双击恢复默认",
+        "Drag divider · Double-click to reset",
+    );
+    pub const SC_MOUSE_SPEED: Str = Str::new("调整播放倍速", "Adjust playback speed");
+    pub const SC_MOUSE_SPEED_GESTURE: Str = Str::new("倍速按钮上滚轮", "Scroll on speed button");
+    pub const SC_MOUSE_VOLUME: Str = Str::new("调整音量", "Adjust volume");
+    pub const SC_MOUSE_VOLUME_GESTURE: Str = Str::new("音量按钮上滚轮", "Scroll on volume button");
+    pub const SC_MOUSE_CUE_EDIT: Str = Str::new("字幕块编辑 / 菜单", "Edit cue / context menu");
+    pub const SC_MOUSE_CUE_GESTURE: Str = Str::new(
+        "双击字幕块编辑 · 右键菜单",
+        "Double-click to edit · Right-click menu",
+    );
     pub const S_SHORTCUTS_RESET_ALL: Str = Str::new("恢复全部默认", "Reset all");
     pub const S_SHORTCUTS_RESET_ONE: Str = Str::new("恢复默认", "Reset to default");
     pub const S_SHORTCUTS_RECORDING: Str = Str::new("请按键…", "Press key…");
@@ -2345,16 +2381,16 @@ pub fn se_preset_delete_title_in(lang: UiLang, name: &str) -> String {
     }
 }
 
-pub fn se_volume_tooltip(muted: bool, pct: u32) -> String {
-    se_volume_tooltip_in(ui_lang(), muted, pct)
+pub fn se_volume_tooltip(muted: bool, pct: u32, mute_key: &str) -> String {
+    se_volume_tooltip_in(ui_lang(), muted, pct, mute_key)
 }
 
-pub fn se_volume_tooltip_in(lang: UiLang, muted: bool, pct: u32) -> String {
+pub fn se_volume_tooltip_in(lang: UiLang, muted: bool, pct: u32, mute_key: &str) -> String {
     match (lang, muted) {
-        (UiLang::Zh, true) => format!("取消静音 (M) · 滚轮调音量（{pct}%）"),
-        (UiLang::Zh, false) => format!("静音 (M) · 滚轮调音量（{pct}%）"),
-        (UiLang::En, true) => format!("Unmute (M) · Scroll for volume ({pct}%)"),
-        (UiLang::En, false) => format!("Mute (M) · Scroll for volume ({pct}%)"),
+        (UiLang::Zh, true) => format!("取消静音 ({mute_key}) · 滚轮调音量（{pct}%）"),
+        (UiLang::Zh, false) => format!("静音 ({mute_key}) · 滚轮调音量（{pct}%）"),
+        (UiLang::En, true) => format!("Unmute ({mute_key}) · Scroll for volume ({pct}%)"),
+        (UiLang::En, false) => format!("Mute ({mute_key}) · Scroll for volume ({pct}%)"),
     }
 }
 
@@ -2889,20 +2925,20 @@ mod tests {
     #[test]
     fn se_volume_tooltip_bilingual() {
         assert_eq!(
-            se_volume_tooltip_in(UiLang::Zh, true, 75),
+            se_volume_tooltip_in(UiLang::Zh, true, 75, "M"),
             "取消静音 (M) · 滚轮调音量（75%）"
         );
         assert_eq!(
-            se_volume_tooltip_in(UiLang::Zh, false, 50),
-            "静音 (M) · 滚轮调音量（50%）"
+            se_volume_tooltip_in(UiLang::Zh, false, 50, "Shift+M"),
+            "静音 (Shift+M) · 滚轮调音量（50%）"
         );
         assert_eq!(
-            se_volume_tooltip_in(UiLang::En, true, 75),
+            se_volume_tooltip_in(UiLang::En, true, 75, "M"),
             "Unmute (M) · Scroll for volume (75%)"
         );
         assert_eq!(
-            se_volume_tooltip_in(UiLang::En, false, 50),
-            "Mute (M) · Scroll for volume (50%)"
+            se_volume_tooltip_in(UiLang::En, false, 50, "Ctrl+M"),
+            "Mute (Ctrl+M) · Scroll for volume (50%)"
         );
     }
 

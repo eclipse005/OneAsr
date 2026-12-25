@@ -749,7 +749,7 @@ fn transport_controls(
                         .font_features(crate::design::tabular())
                         .label(speed_label)
                         .accessibility_label(speed_aria)
-                        .tooltip(t(L::SE_PLAYBACK_SPEED))
+                        .tooltip(t(L::SE_SPEED_TIP))
                         .disabled(duration_ms == 0)
                         .open(speed_open)
                         .aria_expanded(speed_open)
@@ -797,12 +797,10 @@ fn transport_controls(
                         mute_tip,
                     )
                     .small()
-                    .tooltip(format!(
-                        "{} ({mute_shortcut})",
-                        i18n::se_volume_tooltip(
-                            muted,
-                            (state.audio.volume() * 100.).round() as u32,
-                        )
+                    .tooltip(i18n::se_volume_tooltip(
+                        muted,
+                        (state.audio.volume() * 100.).round() as u32,
+                        &mute_shortcut,
                     ))
                     .disabled(duration_ms == 0)
                     .toggled(muted)
