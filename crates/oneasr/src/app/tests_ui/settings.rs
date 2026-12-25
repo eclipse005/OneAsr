@@ -716,3 +716,172 @@ fn settings_output_formats_stay_on_one_row_at_1360(cx: &mut TestAppContext) {
         .expect("check output formats row layout");
     }
 }
+
+#[gpui_kit::test]
+fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Settings;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 3600.0);
+    let mod_key = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.find("settings-block-shortcuts");
+        window.find("sc-record-play-toggle");
+        window.find("sc-reset-all");
+
+        // 点击进入录制，再按单个字母：记录成功并立刻标脏。
+        window.click("sc-record-play-toggle", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).keybinding_recording, Some("play-toggle"));
+        window.press("p", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).keybinding_recording, None);
+        assert_eq!(
+            app.read(cx)
+                .settings()
+                .keybindings
+                .get("play-toggle")
+                .map(String::as_str),
+            Some("p")
+        );
+        assert!(app.read(cx).settings_dirty(), "录制成功应标记设置未保存");
+        assert_eq!(
+            window.find("sc-record-play-toggle").label(),
+            Some("P"),
+            "录制后按键按钮应显示新键位"
+        );
+
+        // Esc 取消录制，不写入。
+        window.click("sc-record-seek-back", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).keybinding_recording, Some("seek-back"));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).keybinding_recording, None);
+        assert_eq!(app.read(cx).settings().keybindings.get("seek-back"), None);
+
+        // 冲突：seek-back 录成 p（与 play-toggle 的覆盖冲突），拒绝写入并保留录制。
+        window.click("sc-record-seek-back", cx);
+        window.render_frame(cx);
+        window.press("p", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).keybinding_recording,
+            Some("seek-back"),
+            "冲突后仍停在录制态，等用户重按或 Esc"
+        );
+        assert_eq!(
+            app.read(cx).settings().keybindings.get("seek-back"),
+            None,
+            "冲突键位不能写入设置"
+        );
+        assert!(matches!(
+            app.read(cx).keybinding_feedback,
+            Some(crate::app::KeybindingFeedback::Conflict {
+                with: "play-toggle",
+                ..
+            })
+        ));
+        assert!(
+            window
+                .find("sc-feedback-text")
+                .label()
+                .is_some_and(|text| !text.is_empty()),
+            "冲突提示必须可见"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 允许在输入框内生效的命令（CueEditing）不能录成裸字母，避免抢走输入。
+        window.click("sc-record-cue-continue-next", cx);
+        window.render_frame(cx);
+        window.press("k", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).keybinding_recording, Some("cue-continue-next"));
+        assert!(matches!(
+            app.read(cx).keybinding_feedback,
+            Some(crate::app::KeybindingFeedback::Problem(
+                crate::keymap::OverrideProblem::StealsTextInput
+            ))
+        ));
+        assert_eq!(
+            app.read(cx).settings().keybindings.get("cue-continue-next"),
+            None
+        );
+
+        // 录制态必须截获 F1：不能顺手打开快捷键一览；F1 是 shortcuts-toggle 的固定别名，判冲突。
+        window.press("f1", cx);
+        window.render_frame(cx);
+        assert!(
+            !app.read(cx).shortcut_sheet_open,
+            "录制时 F1 必须被录制器捕获，不能打开快捷键一览"
+        );
+        assert_eq!(app.read(cx).keybinding_recording, Some("cue-continue-next"));
+        assert!(matches!(
+            app.read(cx).keybinding_feedback,
+            Some(crate::app::KeybindingFeedback::Conflict {
+                with: "shortcuts-toggle",
+                ..
+            })
+        ));
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // Ctrl/Cmd+T 在录制态被记录而不是触发别处快捷键；
+        // offset-panel 的默认键位就是 Ctrl/Cmd+T，录回默认即从稀疏覆盖表移除。
+        let ctrl_t = format!("{mod_key}-t");
+        window.click("sc-record-offset-panel", cx);
+        window.render_frame(cx);
+        window.press(&ctrl_t, cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).keybinding_recording, None);
+        assert_eq!(
+            app.read(cx).settings().keybindings.get("offset-panel"),
+            None
+        );
+
+        // 再录一个非默认键位，供「恢复全部默认」用例验证。
+        window.click("sc-record-seek-forward", cx);
+        window.render_frame(cx);
+        window.press("shift-y", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).keybinding_recording, None);
+        assert_eq!(
+            app.read(cx)
+                .settings()
+                .keybindings
+                .get("seek-forward")
+                .map(String::as_str),
+            Some("shift-y")
+        );
+
+        // 单条恢复默认。
+        window.click("sc-reset-play-toggle", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).settings().keybindings.get("play-toggle"), None);
+        assert!(
+            app.read(cx)
+                .settings()
+                .keybindings
+                .contains_key("seek-forward")
+        );
+
+        // 恢复全部默认。
+        window.click("sc-reset-all", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).settings().keybindings.is_empty());
+        assert_eq!(window.find("sc-record-play-toggle").label(), Some("Space"));
+    })
+    .unwrap();
+}

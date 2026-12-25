@@ -16,7 +16,8 @@ use crate::app::subtitle_edit::{SubtitleLocalKind, SubtitleOpenRequest};
 use crate::design::ink;
 use crate::design::motion;
 use crate::design::tokens::{fs, layout, radius, size, space};
-use crate::i18n::{self, L, t};
+use crate::i18n::{self, L, ShortcutPlatform, t};
+use crate::keymap::{self, ShortcutHandler, ShortcutScope};
 use crate::ui::MenuHandler;
 use crate::ui::btn;
 use crate::ui::subtitle_style;
@@ -339,7 +340,7 @@ fn toolbar_title(title: String, doc_meta: String, ink: &crate::design::Ink) -> A
         .into_any_element()
 }
 
-fn toolbar_edit_hint(ink: &crate::design::Ink, progress: f32) -> AnyElement {
+fn toolbar_edit_hint(ink: &crate::design::Ink, progress: f32, label: String) -> AnyElement {
     div()
         .id("subtitle-edit-hint")
         .test_support()
@@ -354,7 +355,7 @@ fn toolbar_edit_hint(ink: &crate::design::Ink, progress: f32) -> AnyElement {
         .text_size(px(fs::META))
         .text_color(ink.muted)
         .opacity(progress)
-        .child(t(L::SE_EDITING_HINT))
+        .child(label)
         .into_any_element()
 }
 
@@ -682,6 +683,25 @@ fn render_toolbar(
     let compact = matches!(width, layout::Width::Compact);
     let actions = toolbar_actions(app, ink, selection_count, selected, merge_available, cx);
     let tools = tools_menu_button(cx.entity(), selection_count, has_media);
+    let edit_hint = i18n::se_editing_hint(
+        &keymap::shortcut_hint("cue-continue-prev", &app.settings().keybindings),
+        &keymap::shortcut_hint("cue-continue-next", &app.settings().keybindings),
+        app.ui_lang(),
+    );
+    let shortcuts_tip = format!(
+        "{} ({})",
+        t(L::SC_SHEET_TITLE),
+        keymap::shortcut_hint("shortcuts-toggle", &app.settings().keybindings)
+    );
+    let shortcuts_button = (!compact).then(|| {
+        btn::icon("se-shortcuts", IconName::Keyboard, t(L::SC_SHEET_TITLE))
+            .small()
+            .tooltip(shortcuts_tip)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.toggle_shortcut_sheet(cx);
+            }))
+            .into_any_element()
+    });
     div()
         .id("subtitle-toolbar")
         .test_support()
@@ -697,13 +717,14 @@ fn render_toolbar(
         .bg(ink.raised)
         .child(toolbar_title(title, doc_meta, ink))
         .when(edit_hint_sample.should_render(), |this| {
-            this.child(toolbar_edit_hint(ink, edit_hint_sample.progress))
+            this.child(toolbar_edit_hint(ink, edit_hint_sample.progress, edit_hint))
         })
         .when(dirty_sample.should_render(), |this| {
             this.child(toolbar_dirty_pill(ink, dirty_sample.progress))
         })
         .child(toolbar_close_button(compact, cx))
         .child(toolbar_style_button(app, compact, cx))
+        .when_some(shortcuts_button, |this, button| this.child(button))
         .child(div().flex_shrink_0().w(px(1.0)).h(px(16.0)).bg(ink.control))
         .child(actions)
         .child(tools)
@@ -897,6 +918,122 @@ fn render_body_row(
         .into_any_element()
 }
 
+fn subtitle_command_allowed(
+    handler: ShortcutHandler,
+    list_focused: bool,
+    surface: bool,
+    inspector_open: bool,
+) -> bool {
+    match handler {
+        ShortcutHandler::SelectPrev
+        | ShortcutHandler::SelectNext
+        | ShortcutHandler::ExtendPrev
+        | ShortcutHandler::ExtendNext
+        | ShortcutHandler::SelectToStart
+        | ShortcutHandler::SelectToEnd
+        | ShortcutHandler::BeginEdit
+        | ShortcutHandler::DeleteCue
+        | ShortcutHandler::CopyCueText => list_focused,
+        ShortcutHandler::AlignStart
+        | ShortcutHandler::AlignEnd
+        | ShortcutHandler::SplitAtPlayhead => list_focused || !inspector_open,
+        ShortcutHandler::MergeCues
+        | ShortcutHandler::ToggleOffsetPanel
+        | ShortcutHandler::NextQualityIssue => list_focused || surface,
+        _ => false,
+    }
+}
+
+fn dispatch_subtitle_command(
+    this: &mut OneAsrApp,
+    handler: ShortcutHandler,
+    row_ix: Option<usize>,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> bool {
+    match handler {
+        ShortcutHandler::BeginEdit => {
+            let ix = row_ix.or_else(|| this.subtitle_state().and_then(|state| state.selected));
+            if let Some(ix) = ix {
+                this.begin_subtitle_edit(ix, window, cx);
+            }
+            true
+        }
+        ShortcutHandler::DeleteCue => {
+            if let Some(ix) = row_ix
+                && !this
+                    .subtitle_state()
+                    .is_some_and(|state| state.is_selected(ix))
+            {
+                this.select_subtitle_cue(ix, cx);
+            }
+            this.subtitle_delete_cue(cx);
+            true
+        }
+        ShortcutHandler::CopyCueText => {
+            this.subtitle_copy_text(cx);
+            true
+        }
+        ShortcutHandler::MergeCues => {
+            this.subtitle_merge_cue(cx);
+            true
+        }
+        ShortcutHandler::ToggleOffsetPanel => {
+            let open = !this.subtitle_offset_open;
+            this.pick_offset_panel(open, window, cx);
+            true
+        }
+        ShortcutHandler::NextQualityIssue => {
+            this.jump_to_next_subtitle_issue(window, cx);
+            true
+        }
+        ShortcutHandler::AlignStart => {
+            this.subtitle_align_cue_edge_to_playhead(true, cx);
+            true
+        }
+        ShortcutHandler::AlignEnd => {
+            this.subtitle_align_cue_edge_to_playhead(false, cx);
+            true
+        }
+        ShortcutHandler::SplitAtPlayhead => {
+            this.subtitle_split_at_playhead(cx);
+            true
+        }
+        ShortcutHandler::SelectPrev | ShortcutHandler::SelectNext => {
+            let delta = if handler == ShortcutHandler::SelectNext {
+                1
+            } else {
+                -1
+            };
+            this.select_subtitle_relative(delta, window, cx);
+            if row_ix.is_some() {
+                this.subtitle_focus.focus(window, cx);
+            }
+            true
+        }
+        ShortcutHandler::ExtendPrev | ShortcutHandler::ExtendNext => {
+            let delta = if handler == ShortcutHandler::ExtendNext {
+                1
+            } else {
+                -1
+            };
+            this.extend_subtitle_selection(delta, cx);
+            if row_ix.is_some() {
+                this.subtitle_focus.focus(window, cx);
+            }
+            true
+        }
+        ShortcutHandler::SelectToStart | ShortcutHandler::SelectToEnd => {
+            this.select_subtitle_to_edge(handler == ShortcutHandler::SelectToEnd, cx);
+            if row_ix.is_some() {
+                this.subtitle_focus.focus(window, cx);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
 fn handle_subtitle_shortcut(
     this: &mut OneAsrApp,
     ev: &KeyDownEvent,
@@ -904,11 +1041,20 @@ fn handle_subtitle_shortcut(
     cx: &mut Context<OneAsrApp>,
 ) {
     let key = &ev.keystroke;
-    let m = &key.modifiers;
-    // Esc 优先：拖拽 → 浮层 → 多选，文档与撤销栈丝毫不动。
+    // Esc 优先：拖拽 → 倍速浮层 → 快捷键一览 → 查找 → 偏移 → 质量 → 多选，
+    // 文档与撤销栈丝毫不动。
     if key.key.eq_ignore_ascii_case("escape") {
         if this.style_state().timeline.cue_drag.is_some() {
             this.cancel_cue_drag(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if this.style_state().speed_popover_open {
+            this.close_speed_popover(true, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if this.close_shortcut_sheet(cx) {
             cx.stop_propagation();
             return;
         }
@@ -933,6 +1079,25 @@ fn handle_subtitle_shortcut(
             return;
         }
     }
+    // 偏移面板打开时输入框自己收键，但同一个开关键必须能把它关掉。
+    if this.subtitle_offset_open {
+        let platform = ShortcutPlatform::current();
+        let matched = {
+            let overrides = &this.settings().keybindings;
+            keymap::match_command(
+                key,
+                &[ShortcutScope::SubtitleList],
+                false,
+                overrides,
+                platform,
+            )
+        };
+        if matched.is_some_and(|spec| spec.handler == ShortcutHandler::ToggleOffsetPanel) {
+            this.pick_offset_panel(false, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+    }
     if this.subtitle_text_input_focused(window, cx) {
         return;
     }
@@ -942,69 +1107,28 @@ fn handle_subtitle_shortcut(
         return;
     }
     let list_focused = this.subtitle_focus.is_focused(window);
-    if (m.control || m.platform)
-        && !m.alt
-        && !m.shift
-        && key.key.eq_ignore_ascii_case("c")
-        && list_focused
-    {
-        this.subtitle_copy_text(cx);
+    let surface = this.player_surface_owns_keys(window, cx);
+    let inspector_open = this.style_state().inspector_open;
+    let platform = ShortcutPlatform::current();
+    let matched = {
+        let overrides = &this.settings().keybindings;
+        keymap::match_command(
+            key,
+            &[ShortcutScope::SubtitleList],
+            false,
+            overrides,
+            platform,
+        )
+    };
+    let Some(spec) = matched else {
+        return;
+    };
+    if !subtitle_command_allowed(spec.handler, list_focused, surface, inspector_open) {
+        return;
+    }
+    if dispatch_subtitle_command(this, spec.handler, None, window, cx) {
         cx.stop_propagation();
-        return;
     }
-    if m.shift && !m.control && !m.platform && !m.alt && list_focused {
-        match key.key.as_str() {
-            "up" | "down" => {
-                let delta = if key.key == "down" { 1 } else { -1 };
-                this.extend_subtitle_selection(delta, cx);
-                cx.stop_propagation();
-                return;
-            }
-            "home" | "end" => {
-                this.select_subtitle_to_edge(key.key == "end", cx);
-                cx.stop_propagation();
-                return;
-            }
-            _ => {}
-        }
-    }
-    if m.control
-        || m.alt
-        || m.platform
-        || m.shift
-        || (!list_focused && this.style_state().inspector_open)
-    {
-        return;
-    }
-    match key.key.as_str() {
-        "enter" | "f2" if list_focused => {
-            if let Some(ix) = this.subtitle_state().and_then(|state| state.selected) {
-                this.begin_subtitle_edit(ix, window, cx);
-            }
-        }
-        "up" | "down" if list_focused => {
-            let delta = if key.key == "down" { 1 } else { -1 };
-            this.move_subtitle_selection(delta, cx);
-            if let Some(ms) = this
-                .subtitle_state()
-                .and_then(|s| s.selected.and_then(|ix| s.doc.get(ix)).map(|c| c.start_ms))
-            {
-                this.seek_to_cue_selection(ms as i64, window, cx);
-            }
-        }
-        "delete" | "backspace" if list_focused => this.subtitle_delete_cue(cx),
-        "[" => {
-            this.subtitle_align_cue_edge_to_playhead(true, cx);
-        }
-        "]" => {
-            this.subtitle_align_cue_edge_to_playhead(false, cx);
-        }
-        "s" | "S" => {
-            this.subtitle_split_at_playhead(cx);
-        }
-        _ => return,
-    }
-    cx.stop_propagation();
 }
 
 fn render_editor_root(
@@ -1353,6 +1477,10 @@ fn cue_row(
         &ink,
     );
     if let Some((start_state, end_state, text_state)) = editing {
+        let split_tip = i18n::se_split_at_cursor_tip(
+            &keymap::shortcut_hint("cue-split-edit", &app.settings().keybindings),
+            app.ui_lang(),
+        );
         return cue_row_editing(
             row,
             ix,
@@ -1364,6 +1492,7 @@ fn cue_row(
             start_state,
             end_state,
             text_state,
+            split_tip,
             window,
             cx,
         );
@@ -1384,32 +1513,43 @@ fn handle_cue_edit_key(
     cx: &mut Context<OneAsrApp>,
 ) {
     let key = &ev.keystroke;
-    if key.modifiers.alt
-        && !key.modifiers.control
-        && !key.modifiers.platform
-        && !key.modifiers.shift
-        && matches!(key.key.as_str(), "up" | "down")
-    {
-        cx.stop_propagation();
-        let delta = if key.key == "down" { 1 } else { -1 };
-        this.continue_subtitle_edit(delta, window, cx);
-    } else if key.key.eq_ignore_ascii_case("escape") {
+    if key.key.eq_ignore_ascii_case("escape") {
         cx.stop_propagation();
         this.cancel_subtitle_edit(cx);
         this.subtitle_focus.focus(window, cx);
-    } else if key.key == "enter"
-        && (key.modifiers.control || key.modifiers.platform)
-        && !key.modifiers.alt
-    {
-        cx.stop_propagation();
-        this.subtitle_split_edit_at_cursor(window, cx);
-    } else if key.key == "tab"
+        return;
+    }
+    if key.key == "tab"
         && !key.modifiers.control
         && !key.modifiers.platform
         && !key.modifiers.alt
         && key.modifiers.shift
     {
         cycle_edit_field(this, true, window, cx);
+        return;
+    }
+    let platform = ShortcutPlatform::current();
+    let matched = {
+        let overrides = &this.settings().keybindings;
+        keymap::match_command(key, &[ShortcutScope::CueEditing], true, overrides, platform)
+    };
+    let Some(spec) = matched else {
+        return;
+    };
+    match spec.handler {
+        ShortcutHandler::ContinueEditPrev => {
+            cx.stop_propagation();
+            this.continue_subtitle_edit(-1, window, cx);
+        }
+        ShortcutHandler::ContinueEditNext => {
+            cx.stop_propagation();
+            this.continue_subtitle_edit(1, window, cx);
+        }
+        ShortcutHandler::SplitEditAtCursor => {
+            cx.stop_propagation();
+            this.subtitle_split_edit_at_cursor(window, cx);
+        }
+        _ => {}
     }
 }
 
@@ -1425,6 +1565,7 @@ fn cue_row_editing(
     start_state: Entity<gpui_kit::component::input::InputState>,
     end_state: Entity<gpui_kit::component::input::InputState>,
     text_state: Entity<gpui_kit::component::input::TextareaState>,
+    split_tip: String,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
@@ -1479,7 +1620,7 @@ fn cue_row_editing(
                 t(L::SE_SPLIT_AT_CURSOR),
             )
             .small()
-            .tooltip(crate::i18n::shortcut(t(L::SE_SPLIT_AT_CURSOR_TIP)))
+            .tooltip(split_tip)
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.subtitle_split_edit_at_cursor(window, cx);
             })),
@@ -1512,52 +1653,35 @@ fn handle_cue_row_key(
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) {
-    let mods = &ev.keystroke.modifiers;
-    if mods.shift && !mods.control && !mods.platform && !mods.alt {
-        match ev.keystroke.key.as_str() {
-            "up" | "down" => {
-                let delta = if ev.keystroke.key == "down" { 1 } else { -1 };
-                this.extend_subtitle_selection(delta, cx);
-                this.subtitle_focus.focus(window, cx);
-                cx.stop_propagation();
-                return;
-            }
-            "home" | "end" => {
-                this.select_subtitle_to_edge(ev.keystroke.key == "end", cx);
-                this.subtitle_focus.focus(window, cx);
-                cx.stop_propagation();
-                return;
-            }
-            _ => {}
-        }
-    }
-    match ev.keystroke.key.as_str() {
-        "enter" | "f2" => this.begin_subtitle_edit(ix, window, cx),
-        "delete" | "backspace" => {
-            if !this
-                .subtitle_state()
-                .is_some_and(|state| state.is_selected(ix))
-            {
-                this.select_subtitle_cue(ix, cx);
-            }
-            this.subtitle_delete_cue(cx);
-        }
-        // 行自己拿到焦点时，上下键仍要换条，然后把焦点交回列表。
-        // 下一记方向键走列表的捕获处理，不必每行都停在 Tab 序里。
-        "up" | "down" => {
-            if mods.modified() {
-                return;
-            }
-            let delta = if ev.keystroke.key == "down" { 1 } else { -1 };
-            this.move_subtitle_selection(delta, cx);
-            if let Some(ms) = this.subtitle_state().and_then(|s| {
-                s.selected
-                    .and_then(|index| s.doc.get(index))
-                    .map(|cue| cue.start_ms)
-            }) {
-                this.seek_to_cue_selection(ms as i64, window, cx);
-            }
-            this.subtitle_focus.focus(window, cx);
+    let key = &ev.keystroke;
+    let platform = ShortcutPlatform::current();
+    let matched = {
+        let overrides = &this.settings().keybindings;
+        keymap::match_command(
+            key,
+            &[ShortcutScope::SubtitleList],
+            false,
+            overrides,
+            platform,
+        )
+    };
+    let Some(spec) = matched else {
+        return;
+    };
+    match spec.handler {
+        ShortcutHandler::BeginEdit
+        | ShortcutHandler::DeleteCue
+        | ShortcutHandler::CopyCueText
+        | ShortcutHandler::SelectPrev
+        | ShortcutHandler::SelectNext
+        | ShortcutHandler::ExtendPrev
+        | ShortcutHandler::ExtendNext
+        | ShortcutHandler::SelectToStart
+        | ShortcutHandler::SelectToEnd
+        | ShortcutHandler::MergeCues
+        | ShortcutHandler::ToggleOffsetPanel
+        | ShortcutHandler::NextQualityIssue => {
+            dispatch_subtitle_command(this, spec.handler, Some(ix), window, cx);
         }
         _ => return,
     }
@@ -1680,6 +1804,7 @@ fn cue_context_menu_edit_items(
     menu: OneAsrMenu,
     sel_count: usize,
     merge_ready: bool,
+    hints: &(String, String),
 ) -> OneAsrMenu {
     menu.item(
         OneAsrMenuItem::new(t(L::TR_EDIT_LINE))
@@ -1721,7 +1846,7 @@ fn cue_context_menu_edit_items(
         }),
     )
     .item(
-        OneAsrMenuItem::new(t(L::SE_ALIGN_START))
+        OneAsrMenuItem::new(format!("{} ({})", t(L::SE_ALIGN_START), hints.0))
             .icon(IconName::ArrowLeftToLine)
             .on_click({
                 let app = app_entity.clone();
@@ -1734,7 +1859,7 @@ fn cue_context_menu_edit_items(
             }),
     )
     .item(
-        OneAsrMenuItem::new(t(L::SE_ALIGN_END))
+        OneAsrMenuItem::new(format!("{} ({})", t(L::SE_ALIGN_END), hints.1))
             .icon(IconName::ArrowRightToLine)
             .on_click({
                 let app = app_entity;
@@ -1874,7 +1999,7 @@ pub(super) fn cue_context_menu(
     menu: OneAsrMenu,
     cx: &App,
 ) -> OneAsrMenu {
-    let (sel_count, merge_ready, has_selection, has_media, range_blocked) = {
+    let (sel_count, merge_ready, has_selection, has_media, range_blocked, hints) = {
         let app = app_entity.read(cx);
         let Some(state) = app.subtitle_state() else {
             return menu;
@@ -1885,15 +2010,21 @@ pub(super) fn cue_context_menu(
         } else {
             state.selected.is_some_and(|ix| ix + 1 < state.doc.len())
         };
+        let overrides = &app.settings().keybindings;
         (
             state.selection_count(),
             merge_ready,
             state.selection_count() > 0,
             app.style_state().video.is_some() || state.media_path.is_some(),
             state.selection_count() >= 2 && contiguous.is_none(),
+            (
+                keymap::shortcut_hint("align-start", overrides),
+                keymap::shortcut_hint("align-end", overrides),
+            ),
         )
     };
-    let menu = cue_context_menu_edit_items(app_entity.clone(), ix, menu, sel_count, merge_ready);
+    let menu =
+        cue_context_menu_edit_items(app_entity.clone(), ix, menu, sel_count, merge_ready, &hints);
     cue_context_menu_actions(
         app_entity,
         menu,

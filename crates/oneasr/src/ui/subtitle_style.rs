@@ -27,6 +27,7 @@ use crate::app::subtitle_style::{
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{ink, motion};
 use crate::i18n::{self, L, t};
+use crate::keymap;
 use crate::ui::MenuHandler;
 use crate::ui::btn;
 use oneasr_core::i18n::{UiLang, ui_lang};
@@ -578,7 +579,31 @@ fn transport_controls(
     } else {
         t(L::SE_PLAY)
     };
-    let loop_tip = t(L::SE_LOOP_CUE);
+    let overrides = &app.settings().keybindings;
+    let loop_tip = format!(
+        "{} ({})",
+        t(L::SE_LOOP_CUE),
+        keymap::shortcut_hint("loop-cue", overrides)
+    );
+    let prev_frame_tip = format!(
+        "{} ({})",
+        t(L::SE_PREV_FRAME),
+        keymap::shortcut_hint("frame-prev", overrides)
+    );
+    let next_frame_tip = format!(
+        "{} ({})",
+        t(L::SE_NEXT_FRAME),
+        keymap::shortcut_hint("frame-next", overrides)
+    );
+    let fullscreen_tip = if fullscreen {
+        t(L::SE_EXIT_FULLSCREEN).to_owned()
+    } else {
+        format!(
+            "{} ({})",
+            t(L::SE_FULLSCREEN),
+            keymap::shortcut_hint("fullscreen-toggle", overrides)
+        )
+    };
     let speed = state.audio.speed();
     let speed_label = crate::app::subtitle_audio::format_playback_speed(speed);
     let speed_aria = format!("{} {speed_label}", t(L::SE_PLAYBACK_SPEED));
@@ -617,7 +642,7 @@ fn transport_controls(
             bar.child(transport_btn(
                 "se-prev-frame",
                 IconName::ChevronLeft,
-                t(L::SE_PREV_FRAME),
+                prev_frame_tip,
                 duration_ms == 0,
                 cx,
                 |this, w, cx| this.step_frame(false, w, cx),
@@ -638,7 +663,7 @@ fn transport_controls(
             bar.child(transport_btn(
                 "se-next-frame",
                 IconName::ChevronRight,
-                t(L::SE_NEXT_FRAME),
+                next_frame_tip,
                 duration_ms == 0,
                 cx,
                 |this, w, cx| this.step_frame(true, w, cx),
@@ -665,7 +690,7 @@ fn transport_controls(
         .child({
             let blocked = app.range_playback_blocked();
             let tip = if blocked {
-                t(L::SE_RANGE_NEEDS_CONTIGUOUS)
+                t(L::SE_RANGE_NEEDS_CONTIGUOUS).to_owned()
             } else {
                 loop_tip
             };
@@ -835,11 +860,7 @@ fn transport_controls(
             } else {
                 IconName::Maximize2
             },
-            t(if fullscreen {
-                L::SE_EXIT_FULLSCREEN
-            } else {
-                L::SE_FULLSCREEN
-            }),
+            fullscreen_tip,
             !fullscreen && app.subtitle_state().is_none() && state.video.is_none(),
             cx,
             OneAsrApp::toggle_preview_fullscreen,
@@ -1278,6 +1299,10 @@ pub(crate) fn fullscreen_preview(
                 cx.stop_propagation();
                 return;
             }
+            if k.key.eq_ignore_ascii_case("escape") && this.close_shortcut_sheet(cx) {
+                cx.stop_propagation();
+                return;
+            }
             if this.subtitle_text_input_focused(w, cx) {
                 return;
             }
@@ -1317,7 +1342,7 @@ type TransportAction = fn(&mut OneAsrApp, &mut Window, &mut Context<OneAsrApp>);
 fn transport_btn(
     id: &'static str,
     icon: IconName,
-    label: &'static str,
+    label: impl Into<SharedString>,
     disabled: bool,
     cx: &mut Context<OneAsrApp>,
     action: TransportAction,

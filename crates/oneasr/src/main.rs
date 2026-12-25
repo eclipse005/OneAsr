@@ -6,6 +6,7 @@ mod design;
 mod feedback;
 mod history;
 mod i18n;
+mod keymap;
 mod sfx;
 mod shell;
 mod tray;

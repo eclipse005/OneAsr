@@ -7,7 +7,8 @@ use oneasr_core::settings::Settings;
 use crate::app::confirm::{Confirm, ConfirmKind};
 use crate::app::effects::{AppCommand, AppEffects};
 use crate::app::{Notice, OneAsrApp};
-use crate::i18n::L;
+use crate::i18n::{L, ShortcutPlatform};
+use crate::keymap;
 use crate::ui::setup::SetupState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +18,12 @@ pub(crate) enum UpdateState {
     UpToDate,
     Available { tag: String, url: String },
     Failed(oneasr_core::update::UpdateError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum KeybindingFeedback {
+    Problem(keymap::OverrideProblem),
+    Conflict { with: &'static str, chord: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -503,13 +510,146 @@ impl OneAsrApp {
     }
 
     pub(crate) fn settings_save(&mut self, cx: &mut Context<Self>) {
+        self.cancel_keybinding_record(cx);
         let effects = self.settings.save();
         self.apply_effects(effects, cx);
     }
 
     pub(crate) fn settings_discard(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_keybinding_record(cx);
         let effects = self.settings.discard();
         self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn toggle_shortcut_sheet(&mut self, cx: &mut Context<Self>) {
+        self.shortcut_sheet_open = !self.shortcut_sheet_open;
+        cx.notify();
+    }
+
+    pub(crate) fn close_shortcut_sheet(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.shortcut_sheet_open {
+            return false;
+        }
+        self.shortcut_sheet_open = false;
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn begin_keybinding_record(
+        &mut self,
+        id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.keybinding_recording = Some(id);
+        self.keybinding_feedback = None;
+        // 根节点负责在捕获阶段吃掉录制按键：把键盘焦点收到根上，
+        // 避免点击按钮后焦点留在别处或为空。
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_keybinding_record(&mut self, cx: &mut Context<Self>) {
+        if self.keybinding_recording.take().is_some() || self.keybinding_feedback.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// 录制模式下的按键入口：消费所有按键，Esc 取消，修饰键继续等。
+    /// 非法或冲突的键位只给提示，不写入设置。
+    pub(crate) fn record_keybinding_key(
+        &mut self,
+        keystroke: &gpui_kit::Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(id) = self.keybinding_recording else {
+            return false;
+        };
+        if keystroke.key.eq_ignore_ascii_case("escape") {
+            self.cancel_keybinding_record(cx);
+            return true;
+        }
+        if keystroke.is_modifier_key() {
+            return true;
+        }
+        let Some(spec) = keymap::command_by_id(id) else {
+            self.cancel_keybinding_record(cx);
+            return true;
+        };
+        let platform = ShortcutPlatform::current();
+        let Some(chord) = keymap::KeyChord::from_keystroke(keystroke, platform) else {
+            self.keybinding_feedback = Some(KeybindingFeedback::Problem(
+                keymap::OverrideProblem::Invalid,
+            ));
+            cx.notify();
+            return true;
+        };
+        if let Err(problem) = keymap::validate_override(spec, &chord) {
+            self.keybinding_feedback = Some(KeybindingFeedback::Problem(problem));
+            cx.notify();
+            return true;
+        }
+        let default = keymap::default_chord(spec, platform);
+        let is_default = chord.normalized_for(platform) == default.normalized_for(platform);
+        let storage = chord.to_storage_string();
+        let mut candidate = self.settings().keybindings.clone();
+        if is_default {
+            candidate.remove(spec.id);
+        } else {
+            candidate.insert(spec.id.to_owned(), storage.clone());
+        }
+        let conflict = keymap::detect_conflicts(keymap::COMMANDS, &candidate, platform)
+            .into_iter()
+            .find(|c| c.first == spec.id || c.second == spec.id);
+        if let Some(conflict) = conflict {
+            let with = if conflict.first == spec.id {
+                conflict.second
+            } else {
+                conflict.first
+            };
+            self.keybinding_feedback = Some(KeybindingFeedback::Conflict {
+                with,
+                chord: chord.format_for(platform),
+            });
+            cx.notify();
+            return true;
+        }
+        self.keybinding_recording = None;
+        self.keybinding_feedback = None;
+        self.update_settings(cx, |s| {
+            if is_default {
+                s.keybindings.remove(spec.id);
+            } else {
+                s.keybindings.insert(spec.id.to_owned(), storage);
+            }
+        });
+        true
+    }
+
+    pub(crate) fn reset_keybinding(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.settings().keybindings.contains_key(id) {
+            return;
+        }
+        self.update_settings(cx, |s| {
+            s.keybindings.remove(id);
+        });
+        if self.keybinding_recording.is_some_and(|active| active == id) {
+            self.keybinding_recording = None;
+            self.keybinding_feedback = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reset_all_keybindings(&mut self, cx: &mut Context<Self>) {
+        if self.settings().keybindings.is_empty() {
+            return;
+        }
+        self.update_settings(cx, |s| {
+            s.keybindings.clear();
+        });
+        self.keybinding_recording = None;
+        self.keybinding_feedback = None;
+        cx.notify();
     }
 
     pub(crate) fn request_reset_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -534,6 +674,7 @@ impl OneAsrApp {
     }
 
     pub(crate) fn settings_reset_default(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_keybinding_record(cx);
         let effects = self.settings.reset_default();
         self.apply_effects(effects, cx);
     }

@@ -332,24 +332,20 @@ pub mod L {
     pub const SE_EXPORT_ASS: Str = Str::new("导出 ASS…", "Export ASS…");
     pub const SE_ADD_CUE: Str = Str::new("添加条目", "Add cue");
     pub const SE_DELETE_CUE: Str = Str::new("删除条目", "Delete cue");
-    pub const SE_ALIGN_START: Str = Str::new("起点对齐播放头 [", "Align start to playhead [");
-    pub const SE_ALIGN_END: Str = Str::new("终点对齐播放头 ]", "Align end to playhead ]");
+    pub const SE_ALIGN_START: Str = Str::new("起点对齐播放头", "Align start to playhead");
+    pub const SE_ALIGN_END: Str = Str::new("终点对齐播放头", "Align end to playhead");
     pub const SE_PLAYBACK_SPEED: Str = Str::new("播放倍速", "Playback speed");
-    pub const SE_PREV_FRAME: Str = Str::new("上一帧 (,)", "Previous frame (,)");
-    pub const SE_NEXT_FRAME: Str = Str::new("下一帧 (.)", "Next frame (.)");
+    pub const SE_PREV_FRAME: Str = Str::new("上一帧", "Previous frame");
+    pub const SE_NEXT_FRAME: Str = Str::new("下一帧", "Next frame");
     pub const SE_MUTE: Str = Str::new("静音", "Mute");
     pub const SE_UNMUTE: Str = Str::new("取消静音", "Unmute");
-    pub const SE_FULLSCREEN: Str = Str::new("全屏预览 (F)", "Fullscreen preview (F)");
+    pub const SE_FULLSCREEN: Str = Str::new("全屏预览", "Fullscreen preview");
     pub const SE_EXIT_FULLSCREEN: Str = Str::new("退出全屏 (Esc)", "Exit fullscreen (Esc)");
     pub const SE_FS_PIN_HUD: Str = Str::new("固定控制栏", "Pin controls");
     pub const SE_FS_UNPIN_HUD: Str = Str::new("取消固定控制栏", "Unpin controls");
     pub const SE_FS_PROGRESS: Str = Str::new("拖动调整播放进度", "Drag to seek playback position");
-    pub const SE_LOOP_CUE: Str = Str::new("单条循环试听 (L)", "Loop selected cue (L)");
+    pub const SE_LOOP_CUE: Str = Str::new("单条循环试听", "Loop selected cue");
     pub const SE_SPLIT_CUE: Str = Str::new("拆分条目", "Split cue");
-    pub const SE_EDITING_HINT: Str = Str::new(
-        "Enter 保存 · Alt+↓/↑ 下/上一条 · Esc 取消",
-        "Enter save · Alt+↓/↑ next/prev · Esc cancel",
-    );
     pub const SE_MERGE_CUE: Str = Str::new("合并下一条", "Merge with next");
     pub const SE_REDO: Str = Str::new("重做", "Redo");
     pub const SE_REGENERATE: Str = Str::new("重新生成", "Regenerate");
@@ -470,8 +466,8 @@ pub mod L {
         "Last cue: no next cue to continue editing",
     );
     pub const SE_SPLIT_AT_CURSOR_TIP: Str = Str::new(
-        "按正文光标拆分当前编辑条目 ({mod}+Enter)",
-        "Split the editing cue at the text cursor ({mod}+Enter)",
+        "按正文光标拆分当前编辑条目",
+        "Split the editing cue at the text cursor",
     );
     pub const SE_SELECT_TO_START: Str = Str::new("选至开头", "Select to start");
     pub const SE_SELECT_TO_END: Str = Str::new("选至末尾", "Select to end");
@@ -1409,6 +1405,120 @@ pub mod L {
         "所需模型尚未下载，可随时在「模型」页下载或指定已有目录。",
         "Required models aren't downloaded yet. You can download them or pick existing folders anytime in Models.",
     );
+
+    // ---- 快捷键注册表 / 快捷键一览 / 设置页快捷键区 ----
+    pub const SC_GROUP_PLAYBACK: Str = Str::new("播放", "Playback");
+    pub const SC_GROUP_PROOFREADING: Str = Str::new("校对", "Proofreading");
+    pub const SC_GROUP_TIMING: Str = Str::new("时间与拆分", "Timing & split");
+    pub const SC_GROUP_SELECTION: Str = Str::new("选择与导航", "Selection & navigation");
+    pub const SC_GROUP_GLOBAL: Str = Str::new("全局", "Global");
+
+    pub const SC_PLAY_TOGGLE: Str = Str::new("播放 / 暂停", "Play / pause");
+    pub const SC_SEEK_BACK: Str = Str::new("后退 1 秒", "Back 1 second");
+    pub const SC_SEEK_FORWARD: Str = Str::new("前进 1 秒", "Forward 1 second");
+    pub const SC_SEEK_BACK_5: Str = Str::new("后退 5 秒", "Back 5 seconds");
+    pub const SC_SEEK_FORWARD_5: Str = Str::new("前进 5 秒", "Forward 5 seconds");
+    pub const SC_FRAME_PREV: Str = Str::new("上一帧", "Previous frame");
+    pub const SC_FRAME_NEXT: Str = Str::new("下一帧", "Next frame");
+    pub const SC_SHUTTLE_BACK: Str = Str::new("倒带", "Shuttle back");
+    pub const SC_SHUTTLE_PAUSE: Str = Str::new("停止倒带 / 快进", "Stop shuttle");
+    pub const SC_SHUTTLE_FORWARD: Str = Str::new("快进", "Shuttle forward");
+    pub const SC_SPEED_DOWN: Str = Str::new("减速", "Slower");
+    pub const SC_SPEED_UP: Str = Str::new("加速", "Faster");
+    pub const SC_MUTE_TOGGLE: Str = Str::new("静音", "Mute");
+    pub const SC_LOOP_CUE: Str = Str::new("循环当前条", "Loop current cue");
+    pub const SC_FULLSCREEN_TOGGLE: Str = Str::new("全屏预览", "Fullscreen preview");
+    pub const SC_VOLUME_UP: Str = Str::new("音量 +", "Volume up");
+    pub const SC_VOLUME_DOWN: Str = Str::new("音量 −", "Volume down");
+    pub const SC_REPLAY_CUE: Str = Str::new("重播当前条", "Replay current cue");
+
+    pub const SC_CUE_EDIT: Str = Str::new("编辑所选条目", "Edit selected cue");
+    pub const SC_CUE_DELETE: Str = Str::new("删除所选条目", "Delete selected cues");
+    pub const SC_CUE_COPY: Str = Str::new("复制所选正文", "Copy selected text");
+    pub const SC_CUE_MERGE: Str = Str::new("合并所选条目", "Merge selected cues");
+    pub const SC_CUE_SPLIT_EDIT: Str = Str::new("在光标处拆分编辑", "Split edit at cursor");
+    pub const SC_CUE_CONTINUE_PREV: Str = Str::new("提交并编辑上一条", "Commit and edit previous");
+    pub const SC_CUE_CONTINUE_NEXT: Str = Str::new("提交并编辑下一条", "Commit and edit next");
+    pub const SC_NEXT_QUALITY_ISSUE: Str = Str::new("下一条质量问题", "Next quality issue");
+
+    pub const SC_ALIGN_START: Str = Str::new("对齐起点到播放头", "Align start to playhead");
+    pub const SC_ALIGN_END: Str = Str::new("对齐终点到播放头", "Align end to playhead");
+    pub const SC_SPLIT_AT_PLAYHEAD: Str = Str::new("在播放头拆分", "Split at playhead");
+    pub const SC_OFFSET_PANEL: Str = Str::new("时间偏移面板", "Time offset panel");
+
+    pub const SC_SELECT_PREV: Str = Str::new("上一条", "Previous cue");
+    pub const SC_SELECT_NEXT: Str = Str::new("下一条", "Next cue");
+    pub const SC_EXTEND_PREV: Str = Str::new("向上扩选", "Extend selection up");
+    pub const SC_EXTEND_NEXT: Str = Str::new("向下扩选", "Extend selection down");
+    pub const SC_SELECT_TO_START: Str = Str::new("选到开头", "Select to start");
+    pub const SC_SELECT_TO_END: Str = Str::new("选到结尾", "Select to end");
+    pub const SC_SHORTCUTS_TOGGLE: Str = Str::new("快捷键一览", "Keyboard shortcuts");
+
+    pub const SC_SHEET_TITLE: Str = Str::new("快捷键一览", "Keyboard shortcuts");
+    pub const SC_SHEET_HINT: Str = Str::new(
+        "按 Esc 或点击空白处关闭",
+        "Press Esc or click outside to close",
+    );
+    pub const SC_SHEET_CLOSE: Str = Str::new("关闭", "Close");
+    pub const SC_SHEET_CUSTOMIZED: Str = Str::new("已自定义", "Customized");
+    pub const SC_SHEET_CUSTOMIZED_SHORT: Str = Str::new("自定义", "Custom");
+
+    pub const S_TAB_SHORTCUTS: Str = Str::new("快捷键", "Shortcuts");
+    pub const S_SHORTCUTS_HINT: Str = Str::new(
+        "点击按键可重新录制；Esc 取消",
+        "Click a key to record; Esc cancels",
+    );
+    pub const S_SHORTCUTS_RESET_ALL: Str = Str::new("恢复全部默认", "Reset all");
+    pub const S_SHORTCUTS_RESET_ONE: Str = Str::new("恢复默认", "Reset to default");
+    pub const S_SHORTCUTS_RECORDING: Str = Str::new("录制中…", "Recording…");
+}
+
+/// 编辑态提示条里的继续校对快捷键：键位从 keymap 读取，不再写死 Alt+↑/↓。
+pub(crate) fn se_editing_hint(prev: &str, next: &str, lang: UiLang) -> String {
+    match lang {
+        UiLang::Zh => format!("Enter 保存 · {prev}/{next} 上/下一条 · Esc 取消"),
+        UiLang::En => format!("Enter save · {prev}/{next} prev/next · Esc cancel"),
+    }
+}
+
+/// 「在光标处拆分编辑」按钮的 tooltip：主文案来自双语表，键位来自 keymap。
+pub(crate) fn se_split_at_cursor_tip(chord: &str, lang: UiLang) -> String {
+    let label = L::SE_SPLIT_AT_CURSOR_TIP.get(lang);
+    match lang {
+        UiLang::Zh => format!("{label}（{chord}）"),
+        UiLang::En => format!("{label} ({chord})"),
+    }
+}
+
+/// 设置页录制快捷键时的校验错误文案。
+pub(crate) fn sc_problem(problem: crate::keymap::OverrideProblem, lang: UiLang) -> &'static str {
+    use crate::keymap::OverrideProblem;
+    match problem {
+        OverrideProblem::Invalid => match lang {
+            UiLang::Zh => "无法识别该按键",
+            UiLang::En => "Unrecognized key",
+        },
+        OverrideProblem::NotEditable => match lang {
+            UiLang::Zh => "该快捷键不可自定义",
+            UiLang::En => "This shortcut cannot be customized",
+        },
+        OverrideProblem::ReservedKey => match lang {
+            UiLang::Zh => "该按键已保留，不能绑定",
+            UiLang::En => "That key is reserved and cannot be bound",
+        },
+        OverrideProblem::StealsTextInput => match lang {
+            UiLang::Zh => "该快捷键会抢走文字输入，请加上 Ctrl/Cmd 或 Alt",
+            UiLang::En => "That shortcut would steal text input — add Ctrl/Cmd or Alt",
+        },
+    }
+}
+
+/// 设置页录制快捷键时的冲突文案。
+pub(crate) fn sc_conflict(with: &str, chord: &str, lang: UiLang) -> String {
+    match lang {
+        UiLang::Zh => format!("与「{with}」冲突（{chord}）"),
+        UiLang::En => format!("Conflicts with \"{with}\" ({chord})"),
+    }
 }
 
 pub fn history_day_label(day: &str) -> String {

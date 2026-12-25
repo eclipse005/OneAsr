@@ -40,7 +40,7 @@ pub(crate) use queue::{BATCH_BAR_CLEARANCE, QueueState, UndoKind, UndoState};
 pub(crate) use runner::RunnerState;
 use score_tip::ScoreTipState;
 pub use settings::DirTarget;
-pub(crate) use settings::{SettingsState, UpdateState};
+pub(crate) use settings::{KeybindingFeedback, SettingsState, UpdateState};
 pub(crate) use stats::{StatsHover, StatsState};
 
 /// 测试里数「一次按键触发了几次动作」。生产构建里函数体是空的。
@@ -333,6 +333,9 @@ pub(crate) struct OneAsrApp {
     pub(crate) subtitle_offset_input: Option<Entity<gpui_kit::component::input::InputState>>,
     subtitle_offset_subs: Vec<Subscription>,
     pub(crate) subtitle_quality_open: bool,
+    pub(crate) shortcut_sheet_open: bool,
+    pub(crate) keybinding_recording: Option<&'static str>,
+    pub(crate) keybinding_feedback: Option<KeybindingFeedback>,
     pub(crate) subtitle_local_job: Option<subtitle_edit::SubtitleLocalJob>,
     pub(crate) subtitle_local_preview: Option<subtitle_edit::SubtitleLocalPreview>,
     pub(crate) subtitle_local_gen: u64,
@@ -570,6 +573,9 @@ impl OneAsrApp {
             subtitle_offset_input: None,
             subtitle_offset_subs: Vec::new(),
             subtitle_quality_open: false,
+            shortcut_sheet_open: false,
+            keybinding_recording: None,
+            keybinding_feedback: None,
             subtitle_local_job: None,
             subtitle_local_preview: None,
             subtitle_local_gen: 0,
@@ -1368,6 +1374,8 @@ impl OneAsrApp {
             self.stop_preview();
         }
         self.screen = screen;
+        self.keybinding_recording = None;
+        self.keybinding_feedback = None;
         if screen == crate::ui::Screen::Queue {
             self.queue_focus.focus(window, cx);
         }
@@ -1403,6 +1411,9 @@ impl OneAsrApp {
 
     pub(crate) fn dismiss_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.score_tip_close(cx);
+        if self.close_shortcut_sheet(cx) {
+            return;
+        }
         if self.screen == crate::ui::Screen::Transcript && self.is_transcript_search_open() {
             self.close_transcript_search(window, cx);
             return;

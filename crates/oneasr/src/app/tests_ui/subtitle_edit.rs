@@ -5977,3 +5977,240 @@ fn subtitle_alt_arrow_without_media_and_shift_tab_cycles_back(cx: &mut TestAppCo
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn new_editor_shortcuts_replay_merge_offset_and_quality(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    let body = "\
+1
+00:00:00,100 --> 00:00:01,000
+短
+
+2
+00:00:00,500 --> 00:00:02,000
+这一句特别特别特别特别特别特别特别特别特别长
+
+3
+00:00:02,100 --> 00:00:03,000
+第三句
+";
+    let (app, handle) = open_editor_with(cx, "新增快捷.srt", body);
+    let mod_key = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            app.select_subtitle_cue(1, cx);
+            app.subtitle_style.position_ms = 0;
+        });
+        window.key_down("r", false, cx);
+        assert!(app.read(cx).style_state().playing, "R 应开始播放");
+        assert_eq!(
+            app.read(cx).style_state().position_ms,
+            500,
+            "R 应回到当前条起点"
+        );
+        app.update(cx, |app, _| app.stop_preview());
+
+        let offset_key = format!("{mod_key}-t");
+        window.key_down(&offset_key, false, cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("se-offset-card").is_some(),
+            "Ctrl/Cmd+T 打开偏移面板"
+        );
+        window.key_down(&offset_key, false, cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("se-offset-card").is_none(),
+            "再按一次关闭偏移面板"
+        );
+
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(0);
+            state.range_select(1, false);
+            cx.notify();
+        });
+        let merge_key = format!("{mod_key}-shift-m");
+        window.key_down(&merge_key, false, cx);
+        assert_eq!(
+            app.read(cx).subtitle_state().unwrap().doc.len(),
+            2,
+            "Ctrl/Cmd+Shift+M 合并所选条目"
+        );
+        app.update(cx, |app, cx| app.subtitle_undo(cx));
+        assert_eq!(app.read(cx).subtitle_state().unwrap().doc.len(), 3);
+
+        let before = app.read(cx).subtitle_state().unwrap().selected;
+        let issues = app.read(cx).subtitle_quality_issues();
+        assert!(!issues.is_empty(), "夹具必须有质量问题");
+        let expected = issues
+            .iter()
+            .find(|issue| before.is_none_or(|cur| issue.cue_ix > cur))
+            .or_else(|| issues.first())
+            .unwrap()
+            .cue_ix;
+        let quality_key = format!("{mod_key}-e");
+        window.key_down(&quality_key, false, cx);
+        window.render_frame(cx);
+        assert!(
+            app.read(cx).subtitle_quality_open,
+            "Ctrl/Cmd+E 打开质量面板"
+        );
+        assert!(window.try_find("se-quality-panel").is_some());
+        assert_eq!(
+            app.read(cx).subtitle_state().unwrap().selected,
+            Some(expected),
+            "Ctrl/Cmd+E 跳到下一条质量问题"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn keymap_rebind_hot_reloads_and_invalid_input_override_is_ignored(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    let (app, handle) = open_editor_with(cx, "改键热更新.srt", FOUR_CUES);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| {
+                s.keybindings
+                    .insert("play-toggle".to_owned(), "shift-p".to_owned());
+                s.keybindings
+                    .insert("cue-continue-next".to_owned(), "k".to_owned());
+            });
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.key_down("space", false, cx);
+        assert!(
+            !app.read(cx).style_state().playing,
+            "改键后旧键位应立即失效"
+        );
+        window.key_down("shift-p", false, cx);
+        assert!(
+            app.read(cx).style_state().playing,
+            "改键后新键位应立即生效（无需重启）"
+        );
+        app.update(cx, |app, _| app.stop_preview());
+
+        app.update(cx, |app, cx| app.begin_subtitle_edit(0, window, cx));
+        window.render_frame(cx);
+        window.key_down("k", false, cx);
+        assert_eq!(
+            app.read(cx).subtitle_editing_ix(),
+            Some(0),
+            "会抢走输入的危险覆盖必须被忽略，不能跳去下一条"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn shortcut_sheet_opens_from_f1_ctrl_slash_and_toolbar_and_closes(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{MouseButton, point, px};
+    let (app, handle) = open_editor_with(cx, "快捷键一览.srt", FOUR_CUES);
+    let mod_key = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| {
+                s.keybindings
+                    .insert("play-toggle".to_owned(), "shift-p".to_owned());
+            });
+        });
+    });
+    let settle = |cx: &mut TestAppContext| {
+        cx.executor()
+            .advance_clock(crate::design::motion::DUR_EXIT * 2);
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .unwrap();
+    };
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.key_down("f1", false, cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).shortcut_sheet_open, "F1 打开快捷键一览");
+        assert!(window.try_find("shortcut-sheet").is_some());
+        assert!(window.try_find("shortcut-sheet-title").is_some());
+        for group in [
+            "Playback",
+            "Proofreading",
+            "TimingAndSplit",
+            "SelectionAndNav",
+            "Global",
+        ] {
+            assert!(
+                window.try_find(format!("shortcut-group-{group}")).is_some(),
+                "快捷键一览缺少分组 {group}"
+            );
+        }
+        assert_eq!(
+            window.find("shortcut-chord-play-toggle").label(),
+            Some("Shift+P"),
+            "快捷键一览必须显示实时生效键位"
+        );
+        assert_eq!(
+            window.find("shortcut-chord-cue-merge").label(),
+            Some(if cfg!(target_os = "macos") {
+                "Cmd+Shift+M"
+            } else {
+                "Ctrl+Shift+M"
+            })
+        );
+        window.key_down("escape", false, cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).shortcut_sheet_open, "Esc 关闭快捷键一览");
+    })
+    .unwrap();
+    settle(cx);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.try_find("shortcut-sheet").is_none());
+        let slash = format!("{mod_key}-/");
+        window.key_down(&slash, false, cx);
+        window.render_frame(cx);
+        assert!(
+            app.read(cx).shortcut_sheet_open,
+            "Ctrl/Cmd+/ 打开快捷键一览"
+        );
+        window.pointer_move(point(px(12.0), px(12.0)), None, cx);
+        window.pointer_down(point(px(12.0), px(12.0)), MouseButton::Left, cx);
+        window.pointer_up(point(px(12.0), px(12.0)), MouseButton::Left, cx);
+        window.render_frame(cx);
+        assert!(
+            !app.read(cx).shortcut_sheet_open,
+            "点击空白处关闭快捷键一览"
+        );
+    })
+    .unwrap();
+    settle(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("se-shortcuts", cx);
+        window.render_frame(cx);
+        assert!(
+            app.read(cx).shortcut_sheet_open,
+            "工具栏键盘按钮打开快捷键一览"
+        );
+        window.click("shortcut-sheet-close", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).shortcut_sheet_open, "关闭按钮关闭快捷键一览");
+    })
+    .unwrap();
+    settle(cx);
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("shortcut-sheet").is_none());
+    })
+    .unwrap();
+}

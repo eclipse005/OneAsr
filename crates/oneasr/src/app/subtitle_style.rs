@@ -34,7 +34,8 @@ use crate::app::subtitle_timeline::{
     snap_threshold_ms, solve_cue_drag,
 };
 use crate::app::{AppEffects, Msg, Notice, OneAsrApp};
-use crate::i18n::{self, L, t};
+use crate::i18n::{self, L, ShortcutPlatform, t};
+use crate::keymap::{self, ShortcutHandler, ShortcutScope};
 
 /// 预览帧防抖：拖滑块时每次变化都重编号，停手 250ms 才真的抽一次帧。
 const FRAME_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -1800,7 +1801,7 @@ impl OneAsrApp {
 
     /// 播放键的归属：字幕列表、预览或走带条。文本输入、对话框、
     /// 检查器里的具体控件都不算。
-    fn player_surface_owns_keys(&self, window: &mut Window, cx: &mut App) -> bool {
+    pub(crate) fn player_surface_owns_keys(&self, window: &mut Window, cx: &mut App) -> bool {
         if self.subtitle_text_input_focused(window, cx)
             || self.inspector_control_owns_focus(window, cx)
         {
@@ -1815,40 +1816,103 @@ impl OneAsrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let m = &keystroke.modifiers;
-        if self.subtitle_text_input_focused(window, cx) || m.control || m.alt || m.platform {
+        if self.subtitle_text_input_focused(window, cx) {
             return false;
         }
-        // 部分操作已刷新浮层，避免一次按键启动两次隐藏计时。
-        let hud_gen = self.subtitle_style.fullscreen_hud_gen;
-        if self.subtitle_style.speed_popover_open && keystroke.key.eq_ignore_ascii_case("escape") {
-            self.close_speed_popover(true, window, cx);
-            return true;
-        }
+        let platform = ShortcutPlatform::current();
+        let matched = {
+            let overrides = &self.settings().keybindings;
+            let scopes: &[ShortcutScope] = if self.preview_fullscreen() {
+                &[ShortcutScope::Fullscreen, ShortcutScope::Player]
+            } else {
+                &[ShortcutScope::Player]
+            };
+            keymap::match_command(keystroke, scopes, false, overrides, platform)
+        };
+        let Some(spec) = matched else {
+            return false;
+        };
         // 播放键只归播放面。检查器里真正聚焦的滑条、开关、按钮要自己收键；
         // 刚打开检查器时焦点在容器上，仍算播放面，空格继续播放。
         if !self.player_surface_owns_keys(window, cx) {
             return false;
         }
-        match (m.shift, keystroke.key.as_str()) {
-            (_, "space" | " ") => self.toggle_play(cx),
-            (true, "j" | "J") => self.shuttle_back(window, cx),
-            (true, "k" | "K") => self.shuttle_pause(cx),
-            (true, "l" | "L") => self.shuttle_forward(cx),
-            (true, "left") => self.seek_by_ms(-5_000, window, cx),
-            (true, "right") => self.seek_by_ms(5_000, window, cx),
-            (false, "f" | "F") => self.toggle_preview_fullscreen(window, cx),
-            (false, "l" | "L") => self.toggle_loop_cue(cx),
-            (false, "m" | "M") => self.toggle_playback_mute(cx),
-            (false, ",") => self.step_frame(false, window, cx),
-            (false, ".") => self.step_frame(true, window, cx),
-            (false, "-") => self.step_playback_speed_by(false, cx),
-            (false, "=") => self.step_playback_speed_by(true, cx),
-            (false, "left") => self.seek_by_ms(-1_000, window, cx),
-            (false, "right") => self.seek_by_ms(1_000, window, cx),
-            (false, "up") if self.preview_fullscreen() => self.step_playback_volume_by(0.1, cx),
-            (false, "down") if self.preview_fullscreen() => self.step_playback_volume_by(-0.1, cx),
-            _ => return false,
+        // 部分操作已刷新浮层，避免一次按键启动两次隐藏计时。
+        let hud_gen = self.subtitle_style.fullscreen_hud_gen;
+        let handled = match spec.handler {
+            ShortcutHandler::TogglePlay => {
+                self.toggle_play(cx);
+                true
+            }
+            ShortcutHandler::SeekBack => {
+                self.seek_by_ms(-1_000, window, cx);
+                true
+            }
+            ShortcutHandler::SeekForward => {
+                self.seek_by_ms(1_000, window, cx);
+                true
+            }
+            ShortcutHandler::SeekBack5 => {
+                self.seek_by_ms(-5_000, window, cx);
+                true
+            }
+            ShortcutHandler::SeekForward5 => {
+                self.seek_by_ms(5_000, window, cx);
+                true
+            }
+            ShortcutHandler::FramePrev => {
+                self.step_frame(false, window, cx);
+                true
+            }
+            ShortcutHandler::FrameNext => {
+                self.step_frame(true, window, cx);
+                true
+            }
+            ShortcutHandler::ShuttleBack => {
+                self.shuttle_back(window, cx);
+                true
+            }
+            ShortcutHandler::ShuttlePause => {
+                self.shuttle_pause(cx);
+                true
+            }
+            ShortcutHandler::ShuttleForward => {
+                self.shuttle_forward(cx);
+                true
+            }
+            ShortcutHandler::SpeedDown => {
+                self.step_playback_speed_by(false, cx);
+                true
+            }
+            ShortcutHandler::SpeedUp => {
+                self.step_playback_speed_by(true, cx);
+                true
+            }
+            ShortcutHandler::ToggleMute => {
+                self.toggle_playback_mute(cx);
+                true
+            }
+            ShortcutHandler::ToggleLoopCue => {
+                self.toggle_loop_cue(cx);
+                true
+            }
+            ShortcutHandler::ToggleFullscreen => {
+                self.toggle_preview_fullscreen(window, cx);
+                true
+            }
+            ShortcutHandler::VolumeUp => {
+                self.step_playback_volume_by(0.1, cx);
+                true
+            }
+            ShortcutHandler::VolumeDown => {
+                self.step_playback_volume_by(-0.1, cx);
+                true
+            }
+            ShortcutHandler::ReplayCue => self.replay_current_cue(window, cx),
+            _ => false,
+        };
+        if !handled {
+            return false;
         }
         if self.preview_fullscreen() && hud_gen == self.subtitle_style.fullscreen_hud_gen {
             self.bump_fullscreen_hud(cx);

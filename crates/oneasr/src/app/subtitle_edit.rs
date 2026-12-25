@@ -1218,6 +1218,57 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    /// 键盘上下移动选条并 seek 到新条起点（列表与行焦点共用）。
+    pub(crate) fn select_subtitle_relative(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_subtitle_selection(delta, cx);
+        if let Some(ms) = self.subtitle_state().and_then(|state| {
+            state
+                .selected
+                .and_then(|ix| state.doc.get(ix))
+                .map(|cue| cue.start_ms)
+        }) {
+            self.seek_to_cue_selection(ms as i64, window, cx);
+        }
+    }
+
+    /// R：从当前选中条（没有选中时取播放头所在条）重播。
+    pub(crate) fn replay_current_cue(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let target = self.subtitle.as_ref().and_then(|state| {
+            let selected = state
+                .selected
+                .and_then(|ix| state.doc.get(ix))
+                .map(|cue| cue.start_ms);
+            let now = self.subtitle_style.position_ms;
+            let active = state
+                .doc
+                .cues()
+                .iter()
+                .find(|cue| cue.start_ms <= now && now < cue.end_ms)
+                .map(|cue| cue.start_ms);
+            selected.or(active)
+        });
+        let Some(start) = target else {
+            return false;
+        };
+        if self.subtitle_style.playing {
+            self.stop_preview();
+        }
+        self.seek_to_cue_selection(start as i64, window, cx);
+        self.toggle_play(cx);
+        self.subtitle_style.suppress_karaoke = false;
+        cx.notify();
+        true
+    }
+
     /// Shift+↑/↓：从锚点扩选到新位置，不 seek（修饰键不改变播放头）。
     pub(crate) fn extend_subtitle_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         if self.subtitle_edit.is_some() {
@@ -2825,6 +2876,29 @@ impl OneAsrApp {
             self.subtitle_offset_open = false;
         }
         cx.notify();
+    }
+
+    /// Ctrl/Cmd+E：面板未开先打开，然后跳到下一条质量问题（到末尾回绕）。
+    pub(crate) fn jump_to_next_subtitle_issue(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.subtitle_quality_open {
+            self.toggle_subtitle_quality(cx);
+        }
+        let issues = self.subtitle_quality_issues();
+        let current = self.subtitle.as_ref().and_then(|state| state.selected);
+        let Some(issue) = issues
+            .iter()
+            .find(|issue| current.is_none_or(|cur| issue.cue_ix > cur))
+            .or_else(|| issues.first())
+        else {
+            cx.notify();
+            return;
+        };
+        let ix = issue.cue_ix;
+        self.jump_to_subtitle_issue(ix, window, cx);
     }
 
     pub(crate) fn jump_to_subtitle_issue(

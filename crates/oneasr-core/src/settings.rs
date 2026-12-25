@@ -144,6 +144,11 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clean_modes: BTreeMap<String, bool>,
 
+    /// 自定义快捷键的稀疏覆盖表（命令 id → 归一化键位串）。
+    /// 只记改过的命令；空表不写回 JSON，旧配置缺字段时按默认键位运行。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keybindings: BTreeMap<String, String>,
+
     /// 干净转录（去语气词）。只有当前 ASR 支持时才生效。这是老存档的全局开关，
     /// 现在只作每卡开关未记录时的兜底默认。
     #[serde(default, alias = "fluid_clean_mode")]
@@ -321,6 +326,7 @@ impl Default for Settings {
             legacy_native_timestamps: None,
             asr_timing: BTreeMap::new(),
             clean_modes: BTreeMap::new(),
+            keybindings: BTreeMap::new(),
             clean_mode: false,
             text_script: default_text_script(),
             sensevoice_model_dir: default_sensevoice_model_dir(),
@@ -2814,5 +2820,47 @@ mod tests {
             "重置 SenseVoice 目录后 normalize 不能把旧自定义路径复活"
         );
         assert!(!s.model_dir_is_custom(ModelId::SenseVoiceSmall));
+    }
+
+    #[test]
+    fn keybindings_default_empty_and_omitted_from_json() {
+        let s = Settings::default();
+        assert!(s.keybindings.is_empty());
+        let text = serde_json::to_string(&s).expect("serialize default settings");
+        assert!(
+            !text.contains("keybindings"),
+            "空覆盖表不该写回 JSON：{text}"
+        );
+    }
+
+    #[test]
+    fn keybindings_round_trip_sparsely() {
+        let mut s = Settings::default();
+        s.keybindings
+            .insert("play-toggle".to_owned(), "shift-p".to_owned());
+        s.keybindings
+            .insert("cue-merge".to_owned(), "cmd-alt-m".to_owned());
+        let text = serde_json::to_string(&s).expect("serialize settings");
+        assert!(text.contains("keybindings"), "有覆盖时必须写出：{text}");
+        let parsed = Settings::parse(&text).expect("parse settings");
+        assert_eq!(parsed.keybindings, s.keybindings);
+
+        // 清空后再次写出，字段必须重新消失。
+        let mut cleared = parsed;
+        cleared.keybindings.clear();
+        let text = serde_json::to_string(&cleared).expect("serialize cleared settings");
+        assert!(
+            !text.contains("keybindings"),
+            "清空覆盖后字段不该残留：{text}"
+        );
+    }
+
+    #[test]
+    fn legacy_settings_without_keybindings_loads_empty_overrides() {
+        let parsed: Settings = serde_json::from_str("{}").expect("empty settings object");
+        assert!(parsed.keybindings.is_empty());
+        let parsed = Settings::parse(r#"{"sound":false}"#).expect("legacy settings");
+        assert!(!parsed.sound);
+        assert!(parsed.keybindings.is_empty());
     }
 }

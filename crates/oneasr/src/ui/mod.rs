@@ -1,6 +1,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Scrollbar;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -8,7 +8,8 @@ use crate::app::OneAsrApp;
 use crate::design::motion as design_motion;
 use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink};
-use crate::i18n::{L, t};
+use crate::i18n::{L, ShortcutPlatform, t};
+use crate::keymap::{self, ShortcutHandler, ShortcutScope};
 
 pub mod btn;
 pub mod chrome;
@@ -27,6 +28,7 @@ pub(crate) mod scores;
 pub(crate) mod segmented;
 pub mod settings;
 pub(crate) mod setup;
+pub(crate) mod shortcuts;
 pub mod stats;
 pub mod subtitle_edit;
 mod subtitle_overlay;
@@ -412,23 +414,11 @@ impl Render for OneAsrApp {
             }))
             .on_action(cx.listener(|this, _: &crate::UndoLast, _, cx| this.undo_last(cx)))
             .on_action(cx.listener(|this, _: &crate::RedoLast, _, cx| this.redo_last(cx)))
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                handle_global_key(this, ev, window, cx);
+            }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let k = &ev.keystroke;
-                let save_mod = if cfg!(target_os = "macos") {
-                    k.modifiers.platform
-                } else {
-                    k.modifiers.control
-                };
-                if save_mod
-                    && !k.modifiers.shift
-                    && !k.modifiers.alt
-                    && k.key.eq_ignore_ascii_case("s")
-                {
-                    this.save_shortcut_in(window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-
                 if k.key.eq_ignore_ascii_case("escape") {
                     this.dismiss_overlays(window, cx);
                     cx.stop_propagation();
@@ -508,8 +498,37 @@ impl Render for OneAsrApp {
                 this.child(div().absolute().left(anchor.x).top(anchor.y).child(popover))
             })
             .child(fps_overlay(window, cx))
+            .child(shortcuts::layer(self, window, cx))
             .children(menu::layer(window, cx))
             .into_any_element()
+    }
+}
+
+fn handle_global_key(
+    this: &mut OneAsrApp,
+    ev: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    let key = &ev.keystroke;
+    if this.keybinding_recording.is_some() {
+        this.record_keybinding_key(key, cx);
+        cx.stop_propagation();
+        return;
+    }
+    let platform = ShortcutPlatform::current();
+    let matched = {
+        let overrides = &this.settings().keybindings;
+        keymap::match_command(key, &[ShortcutScope::Global], false, overrides, platform)
+    };
+    if let Some(spec) = matched
+        && spec.handler == ShortcutHandler::ToggleShortcutsSheet
+    {
+        this.toggle_shortcut_sheet(cx);
+        cx.stop_propagation();
     }
 }
 
