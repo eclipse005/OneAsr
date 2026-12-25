@@ -341,6 +341,8 @@ pub mod L {
     pub const SE_UNMUTE: Str = Str::new("取消静音", "Unmute");
     pub const SE_FULLSCREEN: Str = Str::new("全屏预览 (F)", "Fullscreen preview (F)");
     pub const SE_EXIT_FULLSCREEN: Str = Str::new("退出全屏 (Esc)", "Exit fullscreen (Esc)");
+    pub const SE_FS_PIN_HUD: Str = Str::new("固定控制栏", "Pin controls");
+    pub const SE_FS_UNPIN_HUD: Str = Str::new("取消固定控制栏", "Unpin controls");
     pub const SE_FS_PROGRESS: Str = Str::new("拖动调整播放进度", "Drag to seek playback position");
     pub const SE_LOOP_CUE: Str = Str::new("单条循环试听 (L)", "Loop selected cue (L)");
     pub const SE_SPLIT_CUE: Str = Str::new("拆分条目", "Split cue");

@@ -748,7 +748,38 @@ fn transport_controls(
                 .font_features(crate::design::tabular())
                 .child(clock),
         )
-        .when(fullscreen, |bar| bar.child(div().flex_1()));
+        .when(fullscreen, |bar| {
+            let hud_pinned = state.fullscreen_hud_pinned;
+            let open = state.inspector_open;
+            let pin_tip = t(if hud_pinned {
+                L::SE_FS_UNPIN_HUD
+            } else {
+                L::SE_FS_PIN_HUD
+            });
+            bar.child(div().flex_1())
+                .child(
+                    btn::icon("se-fs-pin", IconName::Pin, pin_tip)
+                        .small()
+                        .selected(hud_pinned)
+                        .toggled(hud_pinned)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.toggle_fullscreen_hud_pin(cx);
+                        })),
+                )
+                .child(
+                    btn::ghost("se-fs-style-toggle")
+                        .small()
+                        .icon(IconName::SlidersHorizontal)
+                        .label(t(L::SE_STYLE_TOGGLE))
+                        .accessibility_label(t(L::SE_STYLE_TOGGLE))
+                        .tooltip(t(L::SE_STYLE_TOGGLE))
+                        .selected(open)
+                        .toggled(open)
+                        .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                            this.toggle_style_inspector(w, cx)
+                        })),
+                )
+        });
 
     transport
         .child(transport_btn(
@@ -1096,21 +1127,6 @@ pub(crate) fn fullscreen_preview(
         .motion_tokens()
         .distance_medium
         .to_pixels(window.rem_size());
-    let top_sample = motion::presence_sample(
-        "se-fs-topbar-presence",
-        hud_visible,
-        enter_duration,
-        window,
-        cx,
-    );
-    let top_offset = motion::overlay_slide_offset(
-        "se-fs-topbar-presence",
-        hud_visible,
-        top_sample.should_render(),
-        -distance,
-        window,
-        cx,
-    );
     let bottom_sample = motion::presence_sample(
         "se-fs-controls-presence",
         hud_visible,
@@ -1163,55 +1179,6 @@ pub(crate) fn fullscreen_preview(
         .flex_col()
         .bg(black())
         .child(preview_stage(app, cx));
-    if top_sample.should_render() {
-        stage = stage.child(
-            bar("se-fs-topbar", hud_visible)
-                .top(top_offset)
-                .opacity(top_sample.progress.clamp(0.0, 1.0))
-                .items_center()
-                .px(px(space::S3))
-                .gap(px(space::S2))
-                .h(px(40.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(fs::META))
-                        .text_color(ink.fg)
-                        .child(
-                            video_name(app).unwrap_or_else(|| t(L::SE_PREVIEW_TITLE).to_owned()),
-                        ),
-                )
-                .child(
-                    btn::ghost("se-fs-style-toggle")
-                        .small()
-                        .icon(IconName::SlidersHorizontal)
-                        .label(t(L::SE_STYLE_TOGGLE))
-                        .accessibility_label(t(L::SE_STYLE_TOGGLE))
-                        .tooltip(t(L::SE_STYLE_TOGGLE))
-                        .selected(open)
-                        .toggled(open)
-                        .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                            this.toggle_style_inspector(w, cx)
-                        })),
-                )
-                .child(
-                    btn::ghost("se-fs-exit")
-                        .small()
-                        .icon(IconName::Minimize2)
-                        .label(t(L::SE_EXIT_FULLSCREEN))
-                        .accessibility_label(t(L::SE_EXIT_FULLSCREEN))
-                        .tooltip(t(L::SE_EXIT_FULLSCREEN))
-                        .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                            this.exit_preview_fullscreen(w, cx)
-                        })),
-                )
-                .when(!hud_visible, |el| {
-                    el.child(block_pointer("se-fs-topbar-block"))
-                }),
-        );
-    }
     if bottom_sample.should_render() {
         stage = stage.child(
             bar("se-fs-controls", hud_visible)

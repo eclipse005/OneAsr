@@ -5338,6 +5338,41 @@ fn fullscreen_hud_does_not_shift_subtitles_and_uses_tight_autohide(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn fullscreen_hud_pin_keeps_controls_visible(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{point, px};
+    use std::time::Duration;
+    let (app, handle) = karaoke_editor(cx, "全屏固定控制栏.ass");
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.enter_preview_fullscreen(window, cx);
+            app.subtitle_style.playing = true;
+        });
+        window.render_frame(cx);
+        window.click("se-fs-pin", cx);
+        assert!(app.read(cx).style_state().fullscreen_hud_pinned);
+        // 移出热区并超过自动隐藏延时后，上下栏仍应驻留可见。
+        window.pointer_move(point(px(640.), px(380.)), None, cx);
+        assert!(app.read(cx).fullscreen_hud_visible());
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("se-fs-topbar").is_none());
+        assert!(window.try_find("se-fs-controls").is_some());
+        assert!(window.try_find("se-fs-pin").is_some());
+        // 取消固定后，移出热区立刻开始退场隐藏。
+        window.click("se-fs-pin", cx);
+        assert!(!app.read(cx).style_state().fullscreen_hud_pinned);
+        window.pointer_move(point(px(640.), px(380.)), None, cx);
+        assert!(!app.read(cx).fullscreen_hud_visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn subtitle_multiselect_toolbar_fits_narrow_with_inspector(cx: &mut TestAppContext) {
     use gpui_kit::px;
     use gpui_kit::test::TestWindowExt as _;

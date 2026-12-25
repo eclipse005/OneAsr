@@ -741,13 +741,15 @@ fn fullscreen_preview_lifecycle(cx: &mut TestAppContext) {
         assert!(generation > before);
         for id in [
             "se-fullscreen-view",
-            "se-fs-topbar",
             "se-fs-controls",
+            "se-fs-pin",
+            "se-fs-style-toggle",
             "se-subtitle-overlay",
             "se-fs-scrubber",
         ] {
             assert!(window.try_find(id).is_some(), "{id}");
         }
+        assert!(window.try_find("se-fs-topbar").is_none());
         assert!(window.try_find("canvas-wrap").is_none());
         window.key_down("escape", false, cx);
         window.render_frame(cx);
@@ -864,10 +866,10 @@ fn fullscreen_hud_resets_on_activity(cx: &mut TestAppContext) {
         // 在画面中央晃动鼠标不打扰、不唤出浮层。
         window.pointer_move(point(px(640.), px(380.)), None, cx);
         assert!(window.try_find("se-fs-controls").is_none());
-        // 移入底部热区立刻唤出。
+        // 移入底部热区立刻唤出单底栏。
         window.pointer_move(point(px(640.), px(740.)), None, cx);
         assert!(window.try_find("se-fs-controls").is_some());
-        assert!(window.try_find("se-fs-topbar").is_some());
+        assert!(window.try_find("se-fs-topbar").is_none());
     })
     .unwrap();
     // 暂停态悬停在底部热区超过 2.5s 也不自动隐藏。
@@ -890,7 +892,7 @@ fn fullscreen_hud_resets_on_activity(cx: &mut TestAppContext) {
         // 单击画面可临时唤出，双击退出全屏。
         window.click("se-preview-frame", cx);
         window.render_frame(cx);
-        assert!(window.try_find("se-fs-topbar").is_some());
+        assert!(window.try_find("se-fs-controls").is_some());
         window.double_click("se-preview-frame", cx);
         window.render_frame(cx);
         assert!(!app.read(cx).preview_fullscreen());

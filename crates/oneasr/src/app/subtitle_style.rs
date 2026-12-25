@@ -157,6 +157,7 @@ pub(crate) struct SubtitleStyleState {
     /// 仅当影院模式主动切入原生全屏时，退出才负责还原。
     fullscreen_entered_native: bool,
     pub(crate) fullscreen_chrome_visible: bool,
+    pub(crate) fullscreen_hud_pinned: bool,
     fullscreen_hud_hovered: bool,
     fullscreen_hud_gen: u64,
     pub(crate) fs_scrub_bounds: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
@@ -222,6 +223,7 @@ impl Default for SubtitleStyleState {
             fullscreen_preview: false,
             fullscreen_entered_native: false,
             fullscreen_chrome_visible: true,
+            fullscreen_hud_pinned: false,
             fullscreen_hud_hovered: false,
             fullscreen_hud_gen: 0,
             fs_scrub_bounds: Default::default(),
@@ -432,8 +434,7 @@ fn window_text_system(window: &Window) -> &gpui_kit::TextSystem {
     window.text_system().as_ref().deref().deref()
 }
 
-/// 全屏悬浮控制栏的边缘热区（严格贴合顶栏 40+12 与底栏 22+42+12 高度，避免误锁视频区）。
-const FULLSCREEN_TOP_HOTZONE_PX: f32 = 52.;
+/// 全屏底部悬浮控制栏的热区（仅保留底部 22+42+12，顶栏已合并到底部、顶边不再误唤出）。
 const FULLSCREEN_BOTTOM_HOTZONE_PX: f32 = 76.;
 /// 全屏悬浮控制栏自动隐藏延时（毫秒）：进全屏/按键/播放中悬停热区时使用；
 /// 鼠标离开热区则立即启动退场渐隐，不干等秒数。
@@ -445,8 +446,7 @@ pub(crate) fn in_fullscreen_hud_hotzone(pointer_y: f32, viewport_h: f32) -> bool
     if !pointer_y.is_finite() || !viewport_h.is_finite() || viewport_h <= 0. {
         return false;
     }
-    pointer_y <= FULLSCREEN_TOP_HOTZONE_PX
-        || pointer_y >= (viewport_h - FULLSCREEN_BOTTOM_HOTZONE_PX).max(0.)
+    pointer_y >= (viewport_h - FULLSCREEN_BOTTOM_HOTZONE_PX).max(0.)
 }
 
 pub(crate) fn fullscreen_hud_hide_delay(playing: bool) -> Duration {
@@ -464,10 +464,24 @@ impl OneAsrApp {
 
     fn hud_can_hide(&self) -> bool {
         let s = &self.subtitle_style;
-        !s.inspector_open
+        !s.fullscreen_hud_pinned
+            && !s.inspector_open
             && s.scrub.is_none()
             && !s.speed_popover_open
             && (s.playing || !s.fullscreen_hud_hovered)
+    }
+
+    pub(crate) fn toggle_fullscreen_hud_pin(&mut self, cx: &mut Context<Self>) {
+        let pinned = !self.subtitle_style.fullscreen_hud_pinned;
+        self.subtitle_style.fullscreen_hud_pinned = pinned;
+        if pinned {
+            self.subtitle_style.fullscreen_chrome_visible = true;
+            self.subtitle_style.fullscreen_hud_gen =
+                self.subtitle_style.fullscreen_hud_gen.wrapping_add(1);
+        } else {
+            self.arm_fullscreen_hud_hide(cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn fullscreen_hud_visible(&self) -> bool {
@@ -2912,9 +2926,9 @@ mod tests {
     #[test]
     fn fullscreen_hud_hotzone_matches_top_and_bottom_edges() {
         for (y, expected) in [
-            (0., true),
-            (40., true),
-            (52., true),
+            (0., false),
+            (40., false),
+            (52., false),
             (53., false),
             (540., false),
             (1003., false),
