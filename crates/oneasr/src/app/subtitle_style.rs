@@ -435,9 +435,9 @@ fn window_text_system(window: &Window) -> &gpui_kit::TextSystem {
 /// 全屏悬浮控制栏的边缘热区（严格贴合顶栏 40+12 与底栏 22+42+12 高度，避免误锁视频区）。
 const FULLSCREEN_TOP_HOTZONE_PX: f32 = 52.;
 const FULLSCREEN_BOTTOM_HOTZONE_PX: f32 = 76.;
-/// 全屏悬浮控制栏自动隐藏延时（毫秒）：播放中更利索，暂停稍宽裕但不常驻挡帧。
+/// 全屏悬浮控制栏自动隐藏延时（毫秒）：进全屏/按键/播放中悬停热区时使用；
+/// 鼠标离开热区则立即启动退场渐隐，不干等秒数。
 const HUD_HIDE_PLAYING_MS: u64 = 1_200;
-const HUD_HIDE_LEAVE_PLAYING_MS: u64 = 700;
 const HUD_HIDE_HOVER_PLAYING_MS: u64 = 2_500;
 const HUD_HIDE_PAUSED_MS: u64 = 2_200;
 
@@ -449,11 +449,11 @@ pub(crate) fn in_fullscreen_hud_hotzone(pointer_y: f32, viewport_h: f32) -> bool
         || pointer_y >= (viewport_h - FULLSCREEN_BOTTOM_HOTZONE_PX).max(0.)
 }
 
-pub(crate) fn fullscreen_hud_hide_delay(playing: bool, left_hotzone: bool) -> Duration {
-    Duration::from_millis(match (playing, left_hotzone) {
-        (true, true) => HUD_HIDE_LEAVE_PLAYING_MS,
-        (true, false) => HUD_HIDE_PLAYING_MS,
-        (false, _) => HUD_HIDE_PAUSED_MS,
+pub(crate) fn fullscreen_hud_hide_delay(playing: bool) -> Duration {
+    Duration::from_millis(if playing {
+        HUD_HIDE_PLAYING_MS
+    } else {
+        HUD_HIDE_PAUSED_MS
     })
 }
 
@@ -499,7 +499,7 @@ impl OneAsrApp {
     }
 
     fn arm_fullscreen_hud_hide(&mut self, cx: &mut Context<Self>) {
-        let delay = fullscreen_hud_hide_delay(self.subtitle_style.playing, false);
+        let delay = fullscreen_hud_hide_delay(self.subtitle_style.playing);
         self.arm_fullscreen_hud_hide_after(delay, cx);
     }
 
@@ -511,8 +511,8 @@ impl OneAsrApp {
         self.arm_fullscreen_hud_hide(cx);
     }
 
-    /// 鼠标进入贴合顶/底栏本身的窄热区才唤出控制栏；播放中即使停在热区里也按
-    /// 2.5s 无操作自动淡出，不再永久锁死画面；移出热区则按更短延时收起。
+    /// 鼠标进入贴合顶/底栏本身的窄热区才唤出控制栏；离开热区（或在非热区移动时）
+    /// 立即启动退场渐隐，不干等秒数。播放中即使停在热区里也按 2.5s 无操作淡出。
     pub(crate) fn on_fullscreen_pointer_move(
         &mut self,
         pointer_y: f32,
@@ -536,10 +536,19 @@ impl OneAsrApp {
             if changed {
                 cx.notify();
             }
-        } else if self.subtitle_style.fullscreen_hud_hovered {
-            self.subtitle_style.fullscreen_hud_hovered = false;
-            let delay = fullscreen_hud_hide_delay(self.subtitle_style.playing, true);
-            self.arm_fullscreen_hud_hide_after(delay, cx);
+        } else if self.subtitle_style.fullscreen_hud_hovered
+            || (self.subtitle_style.fullscreen_chrome_visible && self.hud_can_hide())
+        {
+            let can_hide = {
+                let s = &mut self.subtitle_style;
+                s.fullscreen_hud_hovered = false;
+                s.fullscreen_hud_gen = s.fullscreen_hud_gen.wrapping_add(1);
+                s.fullscreen_chrome_visible
+            } && self.hud_can_hide();
+            if can_hide {
+                self.subtitle_style.fullscreen_chrome_visible = false;
+                cx.notify();
+            }
         }
     }
 
@@ -2924,15 +2933,11 @@ mod tests {
         assert!(!super::in_fullscreen_hud_hotzone(10., 0.));
         assert!(!super::in_fullscreen_hud_hotzone(10., -100.));
         assert_eq!(
-            super::fullscreen_hud_hide_delay(true, true),
-            std::time::Duration::from_millis(700)
-        );
-        assert_eq!(
-            super::fullscreen_hud_hide_delay(true, false),
+            super::fullscreen_hud_hide_delay(true),
             std::time::Duration::from_millis(1_200)
         );
         assert_eq!(
-            super::fullscreen_hud_hide_delay(false, true),
+            super::fullscreen_hud_hide_delay(false),
             std::time::Duration::from_millis(2_200)
         );
     }

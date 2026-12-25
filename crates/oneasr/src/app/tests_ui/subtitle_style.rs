@@ -870,22 +870,15 @@ fn fullscreen_hud_resets_on_activity(cx: &mut TestAppContext) {
         assert!(window.try_find("se-fs-topbar").is_some());
     })
     .unwrap();
-    // 鼠标停在底部热区超过 2.5s 也不自动隐藏。
+    // 暂停态悬停在底部热区超过 2.5s 也不自动隐藏。
     executor.advance_clock(Duration::from_secs(3));
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("se-fs-controls").is_some());
-        // 移回画面中央后重新计时，2s 仍可见，满 2.5s 后隐藏。
+        // 移出热区后立即进入退场渐隐，无需再等数秒。
         window.pointer_move(point(px(640.), px(380.)), None, cx);
-    })
-    .unwrap();
-    executor.advance_clock(Duration::from_secs(2));
-    cx.run_until_parked();
-    assert!(cx.update(|cx| app.read(cx).fullscreen_hud_visible()));
-    executor.advance_clock(Duration::from_millis(501));
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
+        assert!(!app.read(cx).fullscreen_hud_visible());
         window.render_frame(cx);
     })
     .unwrap();
