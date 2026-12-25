@@ -5277,6 +5277,67 @@ fn waveform_middle_drag_pans_and_zooms_with_axis_lock(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn fullscreen_hud_does_not_shift_subtitles_and_uses_tight_autohide(cx: &mut TestAppContext) {
+    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = karaoke_editor(cx, "全屏浮层独立.ass");
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.subtitle_style.position_ms = 1_500;
+            app.enter_preview_fullscreen(window, cx);
+            app.subtitle_style.fullscreen_chrome_visible = true;
+        });
+        // 首帧更新 fullscreen canvas 的 preview_stage_size，第二帧才按全屏尺寸排版。
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let overlay_visible = window.find("se-subtitle-overlay-text").bounds();
+        // 时间码紧邻静音按钮，不再在宽屏上甩到最右端。
+        let mute_right = window.find("se-mute-toggle").bounds().right();
+        let clock_left = window.find("se-transport-clock").bounds().left();
+        assert!(
+            clock_left - mute_right < px(32.0),
+            "全屏时间码应紧跟播放控制：{mute_right:?} -> {clock_left:?}"
+        );
+
+        // 隐藏上下悬浮栏后，字幕纵向位置必须完全一致（不能上下跳动）。
+        app.update(cx, |app, cx| {
+            app.subtitle_style.fullscreen_chrome_visible = false;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let overlay_hidden = window.find("se-subtitle-overlay-text").bounds();
+        assert_eq!(
+            overlay_visible.origin.y, overlay_hidden.origin.y,
+            "全屏上下栏显隐不应顶动字幕：{overlay_visible:?} vs {overlay_hidden:?}"
+        );
+
+        // 原先会误锁底栏的 y=H-90 现在已在窄热区外；播放中停在底栏内仍允许超时自动隐藏。
+        app.update(cx, |app, cx| {
+            app.subtitle_style.playing = true;
+            app.on_fullscreen_pointer_move(760.0 - 90.0, 760.0, cx);
+            assert!(!app.fullscreen_hud_visible(), "H-90 不应再误触底部热区");
+
+            app.on_fullscreen_pointer_move(760.0 - 40.0, 760.0, cx);
+            assert!(app.fullscreen_hud_visible(), "进入真实底栏应唤出浮层");
+            assert!(
+                !app.subtitle_style.playing || app.fullscreen_hud_visible(),
+                "播放中进入底栏先保持可见"
+            );
+            // 播放中把 chrome_visible 置 false 时，即使悬停底栏也不得再永久锁死。
+            app.subtitle_style.fullscreen_chrome_visible = false;
+            assert!(
+                !app.fullscreen_hud_visible(),
+                "播放中停在底栏内仍必须允许自动隐藏"
+            );
+            // 暂停时停在真实底栏内才保留可见，方便点按钮/读时间码。
+            app.subtitle_style.playing = false;
+            assert!(app.fullscreen_hud_visible(), "暂停且悬停在底栏内应保持可见");
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn subtitle_multiselect_toolbar_fits_narrow_with_inspector(cx: &mut TestAppContext) {
     use gpui_kit::px;
     use gpui_kit::test::TestWindowExt as _;

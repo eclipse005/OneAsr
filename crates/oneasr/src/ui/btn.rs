@@ -9,7 +9,7 @@ use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Element, ElementId, GlobalElementId, Hitbox, Hsla,
     InspectorElementId, InteractiveElement, Interactivity, IntoElement, LayoutId, MouseButton,
     ParentElement, Pixels, RenderOnce, Rgba, SharedString, StyleRefinement, Styled, Window, px,
-    transparent_black,
+    transparent_black, white,
 };
 
 use crate::design::{ink, motion};
@@ -19,6 +19,7 @@ enum BtnRole {
     Primary,
     Secondary,
     Ghost,
+    OverlayGhost,
     Danger,
     DangerGhost,
 }
@@ -111,6 +112,11 @@ impl BtnRole {
                 quiet(p.hover, p.fg),
                 quiet(p.accent_soft, p.accent_fg),
             ],
+            Self::OverlayGhost => [
+                quiet(transparent_black(), white().alpha(0.90)),
+                quiet(white().alpha(0.14), white()),
+                quiet(p.accent.alpha(0.32), white()),
+            ],
             Self::DangerGhost => [
                 quiet(p.danger_soft.opacity(0.), p.danger),
                 quiet(p.danger_soft, p.danger),
@@ -142,7 +148,11 @@ impl BtnRole {
         let mut paint = if disabled {
             let p = ink(cx);
             Paint {
-                fg: p.muted,
+                fg: if self == BtnRole::OverlayGhost {
+                    white().alpha(0.38)
+                } else {
+                    p.muted
+                },
                 bg: if normal.bg.a == 0. {
                     normal.bg
                 } else {
@@ -259,6 +269,20 @@ pub(crate) fn secondary(id: impl Into<ElementId>) -> OneAsrButton {
 }
 pub(crate) fn ghost(id: impl Into<ElementId>) -> OneAsrButton {
     button(id, BtnRole::Ghost)
+}
+pub(crate) fn overlay_ghost(id: impl Into<ElementId>) -> OneAsrButton {
+    button(id, BtnRole::OverlayGhost)
+}
+pub(crate) fn overlay_icon(
+    id: impl Into<ElementId>,
+    icon: impl Into<Icon>,
+    tip: impl Into<SharedString>,
+) -> OneAsrButton {
+    let tip = tip.into();
+    overlay_ghost(id)
+        .icon(icon)
+        .accessibility_label(tip.clone())
+        .tooltip(tip)
 }
 pub(crate) fn danger(id: impl Into<ElementId>) -> OneAsrButton {
     button(id, BtnRole::Danger)

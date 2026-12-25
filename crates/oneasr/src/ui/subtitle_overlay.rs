@@ -68,31 +68,7 @@ pub(super) fn scaled_metrics(style: &AssStyle, scale: f32) -> OverlayMetrics {
     }
 }
 
-/// 全屏悬浮顶栏/底栏可见且压到视频画面内接矩形时，抬高字幕上下边距避免遮挡；
-/// 浮层隐藏或画幅留黑足够容纳浮层时返回 `(0., 0.)`，字幕严格回到 ASS 原位。
-pub(crate) fn hud_overlay_insets(
-    stage_h: f32,
-    rect: VideoViewportRect,
-    hud_visible: bool,
-) -> (f32, f32) {
-    if !hud_visible
-        || !stage_h.is_finite()
-        || stage_h <= 0.
-        || rect.height <= 0.
-        || !rect.top.is_finite()
-        || !rect.height.is_finite()
-    {
-        return (0., 0.);
-    }
-    const TOP_HUD_CLEARANCE: f32 = 62.;
-    const BOTTOM_HUD_CLEARANCE: f32 = 88.;
-    let top_inset = (TOP_HUD_CLEARANCE - rect.top.max(0.)).max(0.);
-    let bottom_letterbox = (stage_h - (rect.top + rect.height)).max(0.);
-    let bottom_inset = (BOTTOM_HUD_CLEARANCE - bottom_letterbox).max(0.);
-    (top_inset, bottom_inset)
-}
-
-/// 样例与视频共用文字层，前景由调用方追加（视频还要标记卡拉 OK 进度）。
+/// 渲染样例与视频共用的文字层，前景由调用方追加（视频还要标记卡拉 OK 进度）。
 pub(super) fn styled_text_layers(
     style: &AssStyle,
     content: &str,
@@ -315,25 +291,6 @@ mod tests {
         assert_eq!(
             (clear.outline_px, clear.shadow_px),
             (style.outline_width, style.shadow)
-        );
-    }
-
-    #[test]
-    fn hud_insets_clear_fullbleed_and_ignore_letterbox() {
-        let full = contained_video_rect(1920., 1080., Some((1920, 1080)));
-        assert_eq!(super::hud_overlay_insets(1080., full, true), (62., 88.));
-        assert_eq!(super::hud_overlay_insets(1080., full, false), (0., 0.));
-        // 全屏展开 300px 样式栏后舞台剩 1620x1080，16:9 画面上下各留 ~84.375px 黑边。
-        let with_panel = contained_video_rect(1620., 1080., Some((1920, 1080)));
-        let (top, bottom) = super::hud_overlay_insets(1080., with_panel, true);
-        assert_eq!(top, 0.);
-        assert!(
-            bottom < 4.,
-            "黑边已容纳大部分底栏，额外退让应很小：{bottom}"
-        );
-        assert_eq!(
-            super::hud_overlay_insets(0., VideoViewportRect::default(), true),
-            (0., 0.)
         );
     }
 

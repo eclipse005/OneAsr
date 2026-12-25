@@ -488,11 +488,7 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 })
             });
             let rect = super::subtitle_overlay::contained_video_rect(w, h, dims);
-            let insets = super::subtitle_overlay::hud_overlay_insets(
-                h,
-                rect,
-                app.preview_fullscreen() && app.fullscreen_hud_visible(),
-            );
+            // 字幕与全屏悬浮控制栏相互独立，严格按字幕样式与视频画幅渲染，不随浮层显隐跳动。
             let highlight = app.karaoke_highlight_range(cue, now);
             let style = app
                 .subtitle_state()
@@ -502,7 +498,7 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             el.child(super::subtitle_overlay::render_subtitle_overlay(
                 &style,
                 rect,
-                insets,
+                (0., 0.),
                 cue,
                 highlight,
                 &preview_family,
@@ -559,6 +555,7 @@ fn transport_controls(
                 IconName::RotateCcw,
                 t(L::SE_SEEK_BACK),
                 duration_ms == 0,
+                fullscreen,
                 cx,
                 |this, _w, cx| this.seek_by_ms(-5_000, _w, cx),
             ))
@@ -568,6 +565,7 @@ fn transport_controls(
             IconName::SkipBack,
             t(L::SE_PREV_CUE),
             duration_ms == 0,
+            fullscreen,
             cx,
             |this, _w, cx| this.seek_to_neighbor_cue(false, _w, cx),
         ))
@@ -577,6 +575,7 @@ fn transport_controls(
                 IconName::ChevronLeft,
                 t(L::SE_PREV_FRAME),
                 duration_ms == 0,
+                true,
                 cx,
                 |this, w, cx| this.step_frame(false, w, cx),
             ))
@@ -586,6 +585,7 @@ fn transport_controls(
             play_icon,
             play_label,
             duration_ms == 0,
+            fullscreen,
             cx,
             |this, _w, cx| {
                 let _ = _w;
@@ -598,6 +598,7 @@ fn transport_controls(
                 IconName::ChevronRight,
                 t(L::SE_NEXT_FRAME),
                 duration_ms == 0,
+                true,
                 cx,
                 |this, w, cx| this.step_frame(true, w, cx),
             ))
@@ -607,6 +608,7 @@ fn transport_controls(
             IconName::SkipForward,
             t(L::SE_NEXT_CUE),
             duration_ms == 0,
+            fullscreen,
             cx,
             |this, _w, cx| this.seek_to_neighbor_cue(true, _w, cx),
         ))
@@ -616,6 +618,7 @@ fn transport_controls(
                 IconName::RotateCw,
                 t(L::SE_SEEK_FWD),
                 duration_ms == 0,
+                fullscreen,
                 cx,
                 |this, _w, cx| this.seek_by_ms(5_000, _w, cx),
             ))
@@ -627,7 +630,12 @@ fn transport_controls(
             } else {
                 loop_tip
             };
-            btn::icon("se-loop-cue", IconName::Repeat1, tip)
+            let loop_btn = if fullscreen {
+                btn::overlay_icon("se-loop-cue", IconName::Repeat1, tip)
+            } else {
+                btn::icon("se-loop-cue", IconName::Repeat1, tip)
+            };
+            loop_btn
                 .small()
                 .disabled(duration_ms == 0 || blocked)
                 .toggled(state.timeline.loop_cue)
@@ -656,37 +664,43 @@ fn transport_controls(
                         .size_full(),
                 )
                 .child(
-                    btn::ghost("se-speed-toggle")
-                        .small()
-                        .w(px(70.))
-                        .px(px(space::S2))
-                        .font_features(crate::design::tabular())
-                        .label(speed_label)
-                        .accessibility_label(speed_aria)
-                        .tooltip(t(L::SE_PLAYBACK_SPEED))
-                        .disabled(duration_ms == 0)
-                        .open(speed_open)
-                        .aria_expanded(speed_open)
-                        .when(speed_modified && !speed_open, |b| b.text_color(ink.accent))
-                        .child(
-                            Icon::new(if speed_open {
-                                IconName::ChevronUp
-                            } else {
-                                IconName::ChevronDown
-                            })
-                            .size(px(12.0))
-                            .text_color(
-                                if speed_open || speed_modified {
-                                    ink.accent
-                                } else {
-                                    ink.faint
-                                },
-                            ),
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    (if fullscreen {
+                        btn::overlay_ghost("se-speed-toggle")
+                    } else {
+                        btn::ghost("se-speed-toggle")
+                    })
+                    .small()
+                    .w(px(70.))
+                    .px(px(space::S2))
+                    .font_features(crate::design::tabular())
+                    .label(speed_label)
+                    .accessibility_label(speed_aria)
+                    .tooltip(t(L::SE_PLAYBACK_SPEED))
+                    .disabled(duration_ms == 0)
+                    .open(speed_open)
+                    .aria_expanded(speed_open)
+                    .when(speed_modified && !speed_open, |b| b.text_color(ink.accent))
+                    .child(
+                        Icon::new(if speed_open {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(px(12.0))
+                        .text_color(if speed_open || speed_modified {
+                            ink.accent
+                        } else if fullscreen {
+                            white().alpha(0.64)
+                        } else {
+                            ink.faint
+                        }),
+                    )
+                    .on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             this.toggle_speed_popover(window, cx);
-                        })),
+                        },
+                    )),
                 )
                 .when_some(popover, |el, pop| el.child(pop)),
         )
@@ -701,15 +715,27 @@ fn transport_controls(
                     }
                 }))
                 .child(
-                    btn::icon(
-                        "se-mute-toggle",
-                        if muted {
-                            IconName::VolumeX
-                        } else {
-                            IconName::Volume2
-                        },
-                        mute_tip,
-                    )
+                    (if fullscreen {
+                        btn::overlay_icon(
+                            "se-mute-toggle",
+                            if muted {
+                                IconName::VolumeX
+                            } else {
+                                IconName::Volume2
+                            },
+                            mute_tip,
+                        )
+                    } else {
+                        btn::icon(
+                            "se-mute-toggle",
+                            if muted {
+                                IconName::VolumeX
+                            } else {
+                                IconName::Volume2
+                            },
+                            mute_tip,
+                        )
+                    })
                     .small()
                     .tooltip(i18n::se_volume_tooltip(
                         muted,
@@ -732,7 +758,11 @@ fn transport_controls(
                 .id("se-transport-clock")
                 .test_support()
                 .aria_label(clock.clone())
-                .flex_1()
+                .when_else(
+                    fullscreen,
+                    |el| el.pl(px(space::S2)).justify_start(),
+                    |el| el.flex_1().justify_end(),
+                )
                 .flex_shrink_0()
                 .min_w(px(if show_millis {
                     CLOCK_WITH_MILLIS
@@ -742,13 +772,17 @@ fn transport_controls(
                 .h_full()
                 .flex()
                 .items_center()
-                .justify_end()
                 .whitespace_nowrap()
                 .text_size(px(fs::META))
-                .text_color(ink.muted)
+                .text_color(if fullscreen {
+                    white().alpha(0.84)
+                } else {
+                    ink.muted
+                })
                 .font_features(crate::design::tabular())
                 .child(clock),
-        );
+        )
+        .when(fullscreen, |bar| bar.child(div().flex_1()));
 
     transport
         .child(transport_btn(
@@ -764,6 +798,7 @@ fn transport_controls(
                 L::SE_FULLSCREEN
             }),
             !fullscreen && app.subtitle_state().is_none() && state.video.is_none(),
+            fullscreen,
             cx,
             OneAsrApp::toggle_preview_fullscreen,
         ))
@@ -876,9 +911,21 @@ fn speed_popover(
                 .text_size(px(fs::META))
                 .font_features(crate::design::tabular())
                 .font_weight(FontWeight(if is_current { 600.0 } else { 500.0 }))
-                .text_color(if is_current { ink.accent } else { ink.muted })
+                .text_color(if is_current {
+                    ink.accent
+                } else if fullscreen {
+                    white().alpha(0.76)
+                } else {
+                    ink.muted
+                })
                 .when(!is_current && open, |el| {
-                    el.hover(|s| s.bg(ink.hover).text_color(ink.fg))
+                    el.hover(|s| {
+                        if fullscreen {
+                            s.bg(white().alpha(0.14)).text_color(white())
+                        } else {
+                            s.bg(ink.hover).text_color(ink.fg)
+                        }
+                    })
                 })
                 .when(open, |el| {
                     el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -903,9 +950,17 @@ fn speed_popover(
         .occlude()
         .p(px(PAD))
         .rounded_full()
-        .bg(ink.surface)
+        .bg(if fullscreen {
+            black().alpha(0.84)
+        } else {
+            ink.surface
+        })
         .border_1()
-        .border_color(ink.control)
+        .border_color(if fullscreen {
+            white().alpha(0.16)
+        } else {
+            ink.control
+        })
         .shadow_lg()
         .opacity(opacity)
         .when(open, |el| {
@@ -955,6 +1010,7 @@ fn speed_popover(
 
 fn scrub_to(app: &mut OneAsrApp, x: Pixels, cx: &mut Context<OneAsrApp>) {
     let (left, width) = app.style_state().fs_scrub_bounds.get();
+    app.subtitle_style.suppress_karaoke = false;
     app.subtitle_style.position_ms =
         fullscreen_scrub_ms(x.into(), left, width, app.transport_duration());
     app.schedule_frame(cx);
@@ -1003,7 +1059,7 @@ fn fullscreen_scrubber(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyEleme
                 .w_full()
                 .h(px(4.))
                 .rounded_full()
-                .bg(ink.fg.alpha(0.22))
+                .bg(white().alpha(0.24))
                 .child(
                     div()
                         .h_full()
@@ -1086,7 +1142,6 @@ pub(crate) fn fullscreen_preview(
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
-    let ink = ink(cx);
     let open = app.style_state().inspector_open;
     let hud_visible = app.fullscreen_hud_visible();
     let enter_duration = cx.theme().motion_tokens().duration_normal;
@@ -1135,9 +1190,9 @@ pub(crate) fn fullscreen_preview(
             .right_0()
             .m(px(space::S3))
             .flex()
-            .bg(ink.surface.alpha(0.96))
+            .bg(black().alpha(0.72))
             .border_1()
-            .border_color(ink.border)
+            .border_color(white().alpha(0.12))
             .rounded(px(radius::CARD))
             .when(interactive, |el| {
                 el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1177,13 +1232,13 @@ pub(crate) fn fullscreen_preview(
                         .min_w_0()
                         .truncate()
                         .text_size(px(fs::META))
-                        .text_color(ink.fg)
+                        .text_color(white().alpha(0.92))
                         .child(
                             video_name(app).unwrap_or_else(|| t(L::SE_PREVIEW_TITLE).to_owned()),
                         ),
                 )
                 .child(
-                    btn::ghost("se-fs-style-toggle")
+                    btn::overlay_ghost("se-fs-style-toggle")
                         .small()
                         .icon(IconName::SlidersHorizontal)
                         .label(t(L::SE_STYLE_TOGGLE))
@@ -1196,7 +1251,7 @@ pub(crate) fn fullscreen_preview(
                         })),
                 )
                 .child(
-                    btn::ghost("se-fs-exit")
+                    btn::overlay_ghost("se-fs-exit")
                         .small()
                         .icon(IconName::Minimize2)
                         .label(t(L::SE_EXIT_FULLSCREEN))
@@ -1305,11 +1360,16 @@ fn transport_btn(
     icon: IconName,
     label: &'static str,
     disabled: bool,
+    fullscreen: bool,
     cx: &mut Context<OneAsrApp>,
     action: TransportAction,
 ) -> AnyElement {
-    btn::icon(id, icon, label)
-        .small()
+    let b = if fullscreen {
+        btn::overlay_icon(id, icon, label)
+    } else {
+        btn::icon(id, icon, label)
+    };
+    b.small()
         .disabled(disabled)
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             if this.commit_and_focus_subtitles(window, cx) {
