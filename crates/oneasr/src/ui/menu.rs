@@ -32,6 +32,7 @@ pub struct OneAsrMenu {
 pub struct OneAsrMenuItem {
     label: SharedString,
     shortcut: Option<SharedString>,
+    chord: Option<crate::keymap::KeyChord>,
     icon: Option<Icon>,
     checked: bool,
     disabled: bool,
@@ -59,8 +60,11 @@ impl OneAsrMenuItem {
         self.icon = Some(icon.into());
         self
     }
-    pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
-        self.shortcut = Some(shortcut.into());
+    /// 同时设置右侧快捷键显示与菜单打开时的按键直达触发。
+    pub fn shortcut_chord(mut self, chord: crate::keymap::KeyChord) -> Self {
+        let label = chord.format_for(crate::i18n::ShortcutPlatform::current());
+        self.shortcut = Some(label.into());
+        self.chord = Some(chord);
         self
     }
     pub fn checked(mut self, value: bool) -> Self {
@@ -783,10 +787,20 @@ fn key(ev: &KeyDownEvent, w: &mut Window, cx: &mut App) {
         .as_ref()
         .is_some_and(|sub| sub.open && sub.focused);
     let key = ev.keystroke.key.as_str();
+    let mods = &ev.keystroke.modifiers;
+    let plain_nav = !mods.control && !mods.platform && !mods.alt && !mods.shift;
     match key {
-        "escape" => cancel(w, cx),
-        "tab" => close(w, cx),
-        "home" | "end" => {
+        "escape" => {
+            cancel(w, cx);
+            cx.stop_propagation();
+            return;
+        }
+        "tab" if plain_nav => {
+            close(w, cx);
+            cx.stop_propagation();
+            return;
+        }
+        "home" | "end" if plain_nav => {
             let first = key == "home";
             change(w, cx, |s| {
                 if let Some(sub) = s.submenu.as_mut().filter(|sub| sub.open && sub.focused) {
@@ -817,8 +831,10 @@ fn key(ev: &KeyDownEvent, w: &mut Window, cx: &mut App) {
                     }
                 }
             });
+            cx.stop_propagation();
+            return;
         }
-        "up" | "down" | "arrowup" | "arrowdown" => {
+        "up" | "down" | "arrowup" | "arrowdown" if plain_nav => {
             let down = key.ends_with("down");
             change(w, cx, |s| {
                 if let Some(sub) = s.submenu.as_mut().filter(|sub| sub.open && sub.focused) {
@@ -841,21 +857,29 @@ fn key(ev: &KeyDownEvent, w: &mut Window, cx: &mut App) {
                     }
                 }
             });
+            cx.stop_propagation();
+            return;
         }
-        "left" | "arrowleft" if sub_focused => change(w, cx, |s| {
-            if let Some(sub) = s.submenu.as_mut() {
-                sub.open = false;
-                sub.focused = false;
-            }
-        }),
-        "right" | "arrowright" if !sub_focused => {
+        "left" | "arrowleft" if sub_focused && plain_nav => {
+            change(w, cx, |s| {
+                if let Some(sub) = s.submenu.as_mut() {
+                    sub.open = false;
+                    sub.focused = false;
+                }
+            });
+            cx.stop_propagation();
+            return;
+        }
+        "right" | "arrowright" if !sub_focused && plain_nav => {
             if let Some(ix) = s.root.selected
                 && s.root.menu.items[ix].submenu.is_some()
             {
                 change(w, cx, |s| open_submenu_for(s, ix, true));
+                cx.stop_propagation();
+                return;
             }
         }
-        "enter" | "space" => {
+        "enter" | "space" if plain_nav => {
             let button = if key == "space" {
                 KeyboardButton::Space
             } else {
@@ -872,6 +896,8 @@ fn key(ev: &KeyDownEvent, w: &mut Window, cx: &mut App) {
                         w,
                         cx,
                     );
+                    cx.stop_propagation();
+                    return;
                 }
             } else if let Some(ix) = s.root.selected {
                 let bounds = s.root.scroll.bounds_for_item(ix + 1).unwrap_or_default();
@@ -881,11 +907,64 @@ fn key(ev: &KeyDownEvent, w: &mut Window, cx: &mut App) {
                     w,
                     cx,
                 );
+                cx.stop_propagation();
+                return;
             }
         }
-        _ => return,
+        _ => {}
     }
-    cx.stop_propagation();
+
+    // 菜单打开时按下某个菜单项自身的快捷键（例如 Ctrl+C、Delete、Shift+End）：
+    // 直接关闭菜单并执行对应动作，不用先点空白关闭再按第二次。
+    let matched_sub = sub_focused.then(|| {
+        s.submenu.as_ref().and_then(|sub| {
+            let ix = sub.pane.menu.items.iter().position(|item| {
+                !item.disabled
+                    && item.submenu.is_none()
+                    && item
+                        .chord
+                        .as_ref()
+                        .is_some_and(|c| c.matches(&ev.keystroke))
+            })?;
+            let bounds = sub.pane.scroll.bounds_for_item(ix + 1).unwrap_or_default();
+            Some((ix, bounds))
+        })
+    });
+    if let Some(Some((ix, bounds))) = matched_sub {
+        activate_submenu(
+            ix,
+            &ClickEvent::Keyboard(KeyboardClickEvent {
+                button: KeyboardButton::Enter,
+                bounds,
+            }),
+            w,
+            cx,
+        );
+        cx.stop_propagation();
+        return;
+    }
+    if !sub_focused
+        && let Some(ix) = s.root.menu.items.iter().position(|item| {
+            !item.disabled
+                && item.submenu.is_none()
+                && item
+                    .chord
+                    .as_ref()
+                    .is_some_and(|c| c.matches(&ev.keystroke))
+        })
+    {
+        let bounds = s.root.scroll.bounds_for_item(ix + 1).unwrap_or_default();
+        activate_root(
+            ix,
+            &ClickEvent::Keyboard(KeyboardClickEvent {
+                button: KeyboardButton::Enter,
+                bounds,
+            }),
+            w,
+            cx,
+        );
+        cx.stop_propagation();
+    }
 }
 
 struct SurfaceMotion {

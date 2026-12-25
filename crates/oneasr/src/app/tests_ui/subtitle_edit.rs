@@ -5481,6 +5481,62 @@ fn subtitle_cue_right_click_opens_menu_at_pointer_and_keeps_selection(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn subtitle_context_menu_dispatches_item_shortcut_and_closes(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{point, px};
+    let (app, handle) = open_editor_with(cx, "右键快捷键.srt", FOUR_CUES);
+    let mod_key = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let copy_key = format!("{mod_key}-c");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        right_click_at(window, "cue-0", point(px(24.0), px(12.0)), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_some());
+        window.key_down(&copy_key, false, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("一".to_owned()),
+            "菜单打开时按 Ctrl/Cmd+C 应复制所选字幕"
+        );
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(crate::design::motion::DUR_EXIT * 2);
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("popup-menu").is_none(),
+            "按快捷键执行后右键菜单必须关闭"
+        );
+        // Shift+End 不得被菜单普通 End 导航吞掉，而应直接触发「选至末尾」。
+        right_click_at(window, "cue-1", point(px(24.0), px(12.0)), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_some());
+        window.key_down("shift-end", false, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).subtitle_state().unwrap().selected_indices(),
+            vec![1, 2, 3],
+            "菜单打开时按 Shift+End 应执行选至末尾"
+        );
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(crate::design::motion::DUR_EXIT * 2);
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("popup-menu").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn subtitle_offset_panel_steps_input_applies_once_and_resets(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
     let (app, handle) = open_editor_with(cx, "偏移面板.srt", FOUR_CUES);

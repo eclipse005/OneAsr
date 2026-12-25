@@ -1843,16 +1843,26 @@ fn cue_row_view(
         .into_any_element()
 }
 
-struct CueMenuHints {
-    edit: String,
-    merge: String,
-    align_start: String,
-    align_end: String,
-    copy: String,
-    select_all: String,
-    select_to_start: String,
-    select_to_end: String,
-    delete: String,
+struct CueMenuChords {
+    edit: keymap::KeyChord,
+    merge: keymap::KeyChord,
+    align_start: keymap::KeyChord,
+    align_end: keymap::KeyChord,
+    copy: keymap::KeyChord,
+    select_all: keymap::KeyChord,
+    select_to_start: keymap::KeyChord,
+    select_to_end: keymap::KeyChord,
+    delete: keymap::KeyChord,
+}
+
+fn menu_chord(
+    id: &str,
+    overrides: &std::collections::BTreeMap<String, String>,
+) -> keymap::KeyChord {
+    let platform = crate::i18n::ShortcutPlatform::current();
+    keymap::command_by_id(id)
+        .map(|spec| keymap::effective_chord(spec, overrides, platform))
+        .unwrap_or_default()
 }
 
 fn cue_context_menu_edit_items(
@@ -1861,12 +1871,12 @@ fn cue_context_menu_edit_items(
     menu: OneAsrMenu,
     sel_count: usize,
     merge_ready: bool,
-    hints: &CueMenuHints,
+    chords: &CueMenuChords,
 ) -> OneAsrMenu {
     menu.item(
         OneAsrMenuItem::new(t(L::TR_EDIT_LINE))
             .icon(IconName::PenLine)
-            .shortcut(hints.edit.clone())
+            .shortcut_chord(chords.edit.clone())
             .on_click({
                 let app = app_entity.clone();
                 move |_, window, cx| {
@@ -1895,7 +1905,7 @@ fn cue_context_menu_edit_items(
             t(L::SE_MERGE_CUE)
         })
         .icon(IconName::Merge)
-        .shortcut(hints.merge.clone())
+        .shortcut_chord(chords.merge.clone())
         .disabled(!merge_ready)
         .on_click({
             let app = app_entity.clone();
@@ -1907,7 +1917,7 @@ fn cue_context_menu_edit_items(
     .item(
         OneAsrMenuItem::new(t(L::SE_ALIGN_START))
             .icon(IconName::ArrowLeftToLine)
-            .shortcut(hints.align_start.clone())
+            .shortcut_chord(chords.align_start.clone())
             .on_click({
                 let app = app_entity.clone();
                 move |_, _, cx| {
@@ -1921,7 +1931,7 @@ fn cue_context_menu_edit_items(
     .item(
         OneAsrMenuItem::new(t(L::SE_ALIGN_END))
             .icon(IconName::ArrowRightToLine)
-            .shortcut(hints.align_end.clone())
+            .shortcut_chord(chords.align_end.clone())
             .on_click({
                 let app = app_entity;
                 move |_, _, cx| {
@@ -1942,14 +1952,14 @@ fn cue_context_menu_actions(
     has_selection: bool,
     has_media: bool,
     range_blocked: bool,
-    hints: &CueMenuHints,
+    chords: &CueMenuChords,
 ) -> OneAsrMenu {
     let mut menu = menu
         .item(OneAsrMenuItem::separator())
         .item(
             OneAsrMenuItem::new(t(L::SE_COPY_TEXT))
                 .icon(IconName::Copy)
-                .shortcut(hints.copy.clone())
+                .shortcut_chord(chords.copy.clone())
                 .disabled(!has_selection)
                 .on_click({
                     let app = app_entity.clone();
@@ -1960,7 +1970,7 @@ fn cue_context_menu_actions(
         )
         .item(
             OneAsrMenuItem::new(t(L::SE_SELECT_ALL))
-                .shortcut(hints.select_all.clone())
+                .shortcut_chord(chords.select_all.clone())
                 .disabled(!has_selection)
                 .on_click({
                     let app = app_entity.clone();
@@ -1983,7 +1993,7 @@ fn cue_context_menu_actions(
         )
         .item(
             OneAsrMenuItem::new(t(L::SE_SELECT_TO_START))
-                .shortcut(hints.select_to_start.clone())
+                .shortcut_chord(chords.select_to_start.clone())
                 .disabled(!has_selection)
                 .on_click({
                     let app = app_entity.clone();
@@ -1994,7 +2004,7 @@ fn cue_context_menu_actions(
         )
         .item(
             OneAsrMenuItem::new(t(L::SE_SELECT_TO_END))
-                .shortcut(hints.select_to_end.clone())
+                .shortcut_chord(chords.select_to_end.clone())
                 .disabled(!has_selection)
                 .on_click({
                     let app = app_entity.clone();
@@ -2048,7 +2058,7 @@ fn cue_context_menu_actions(
     menu.item(OneAsrMenuItem::separator()).item(
         OneAsrMenuItem::new(t(L::SE_DELETE_CUE))
             .icon(IconName::Trash)
-            .shortcut(hints.delete.clone())
+            .shortcut_chord(chords.delete.clone())
             .danger()
             .disabled(!has_selection)
             .on_click({
@@ -2066,7 +2076,7 @@ pub(super) fn cue_context_menu(
     menu: OneAsrMenu,
     cx: &App,
 ) -> OneAsrMenu {
-    let (sel_count, merge_ready, has_selection, has_media, range_blocked, hints) = {
+    let (sel_count, merge_ready, has_selection, has_media, range_blocked, chords) = {
         let app = app_entity.read(cx);
         let Some(state) = app.subtitle_state() else {
             return menu;
@@ -2084,21 +2094,27 @@ pub(super) fn cue_context_menu(
             state.selection_count() > 0,
             app.style_state().video.is_some() || state.media_path.is_some(),
             state.selection_count() >= 2 && contiguous.is_none(),
-            CueMenuHints {
-                edit: keymap::shortcut_hint("cue-edit", overrides),
-                merge: keymap::shortcut_hint("cue-merge", overrides),
-                align_start: keymap::shortcut_hint("align-start", overrides),
-                align_end: keymap::shortcut_hint("align-end", overrides),
-                copy: keymap::shortcut_hint("cue-copy", overrides),
-                select_all: crate::i18n::shortcut("{mod}A"),
-                select_to_start: keymap::shortcut_hint("select-to-start", overrides),
-                select_to_end: keymap::shortcut_hint("select-to-end", overrides),
-                delete: keymap::shortcut_hint("cue-delete", overrides),
+            CueMenuChords {
+                edit: menu_chord("cue-edit", overrides),
+                merge: menu_chord("cue-merge", overrides),
+                align_start: menu_chord("align-start", overrides),
+                align_end: menu_chord("align-end", overrides),
+                copy: menu_chord("cue-copy", overrides),
+                select_all: keymap::KeyChord::parse("cmd-a").unwrap_or_default(),
+                select_to_start: menu_chord("select-to-start", overrides),
+                select_to_end: menu_chord("select-to-end", overrides),
+                delete: menu_chord("cue-delete", overrides),
             },
         )
     };
-    let menu =
-        cue_context_menu_edit_items(app_entity.clone(), ix, menu, sel_count, merge_ready, &hints);
+    let menu = cue_context_menu_edit_items(
+        app_entity.clone(),
+        ix,
+        menu,
+        sel_count,
+        merge_ready,
+        &chords,
+    );
     cue_context_menu_actions(
         app_entity,
         menu,
@@ -2106,7 +2122,7 @@ pub(super) fn cue_context_menu(
         has_selection,
         has_media,
         range_blocked,
-        &hints,
+        &chords,
     )
 }
 
