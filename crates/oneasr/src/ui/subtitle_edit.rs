@@ -989,7 +989,7 @@ fn handle_subtitle_shortcut(
                 .subtitle_state()
                 .and_then(|s| s.selected.and_then(|ix| s.doc.get(ix)).map(|c| c.start_ms))
             {
-                this.seek_to_ms(ms as i64, window, cx);
+                this.seek_to_cue_selection(ms as i64, window, cx);
             }
         }
         "delete" | "backspace" if list_focused => this.subtitle_delete_cue(cx),
@@ -1306,7 +1306,7 @@ fn cue_row(
     let active = cue.start_ms <= now && now < cue.end_ms;
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> = karaoke_highlight_range(
         app.effective_style().karaoke_enabled,
-        state.highlight_range(&cue, now),
+        app.karaoke_highlight_range(&cue, now),
     )
     .map(|range| {
         vec![(
@@ -1555,7 +1555,7 @@ fn handle_cue_row_key(
                     .and_then(|index| s.doc.get(index))
                     .map(|cue| cue.start_ms)
             }) {
-                this.seek_to_ms(ms as i64, window, cx);
+                this.seek_to_cue_selection(ms as i64, window, cx);
             }
             this.subtitle_focus.focus(window, cx);
         }
@@ -1631,7 +1631,7 @@ fn cue_row_view(
             let ctrl_or_cmd = mods.control || mods.platform;
             let plain = this.click_subtitle_cue(ix, shift, ctrl_or_cmd, cx);
             if plain {
-                this.seek_to_ms(cue_start_ms as i64, window, cx);
+                this.seek_to_cue_selection(cue_start_ms as i64, window, cx);
                 if ev.click_count() >= 2 {
                     this.begin_subtitle_edit(ix, window, cx);
                 }
@@ -1868,7 +1868,7 @@ fn cue_context_menu_actions(
     )
 }
 
-fn cue_context_menu(
+pub(super) fn cue_context_menu(
     app_entity: Entity<OneAsrApp>,
     ix: usize,
     menu: OneAsrMenu,

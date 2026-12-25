@@ -4857,6 +4857,425 @@ fn subtitle_karaoke_survives_shift_undo_and_noncontiguous_play_is_independent(
     .unwrap();
 }
 
+/// 真实带逐字计时的 ASS：两段各 500ms，起点与中途可区分。
+const KARAOKE_ASS: &str = "\
+[Script Info]\nTitle: karaoke\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,20,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\k50}你好{\\k50}世界\nDialogue: 0,0:00:04.00,0:00:06.00,Default,,0,0,0,,{\\k50}再{\\k50}见\n";
+
+fn karaoke_editor(
+    cx: &mut TestAppContext,
+    name: &str,
+) -> (
+    gpui_kit::Entity<crate::app::OneAsrApp>,
+    gpui_kit::AnyWindowHandle,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let ass = write_srt(&dir, name, KARAOKE_ASS);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(ass), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.subtitle_focus.clone().focus(window, cx));
+        window.render_frame(cx);
+    })
+    .expect("render karaoke editor");
+    (app, handle)
+}
+
+#[gpui_kit::test]
+fn cue_selection_suppresses_word_highlight_until_real_movement(cx: &mut TestAppContext) {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = karaoke_editor(cx, "逐字选行.ass");
+    let hl = |cx: &mut gpui_kit::App| -> Option<std::ops::Range<usize>> {
+        app.read(cx).karaoke_highlight_range(
+            app.read(cx).subtitle_state().unwrap().doc.get(0).unwrap(),
+            1_000,
+        )
+    };
+    // 真实逐字计时存在（起点染第一个词，中途染更多），否则整条用例是假绿。
+    cx.update(|cx| {
+        let state = app.read(cx).subtitle_state().unwrap();
+        assert_eq!(
+            state.highlight_range(state.doc.get(0).unwrap(), 1_000),
+            Some(0..6)
+        );
+        assert_eq!(
+            state.highlight_range(state.doc.get(0).unwrap(), 1_700),
+            Some(0..12)
+        );
+    });
+
+    // 单击行：精确 seek 到 1000ms，但不染第一个词。
+    cx.update_window(handle, |_, window, cx| {
+        window.click("cue-0", cx);
+        assert_eq!(app.read(cx).style_state().position_ms, 1_000);
+        assert_eq!(app.read(cx).subtitle_state().unwrap().selected, Some(0));
+        assert!(
+            app.read(cx).style_state().suppress_karaoke,
+            "单击选行应抑制逐字高亮"
+        );
+        assert_eq!(
+            app.read(cx).karaoke_highlight_range(
+                app.read(cx).subtitle_state().unwrap().doc.get(0).unwrap(),
+                1_000,
+            ),
+            None,
+            "单击选行应抑制逐字高亮"
+        );
+    })
+    .expect("click row");
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(hl(cx), None, "后台任务不应恢复逐字高亮"));
+    // 暂停保留抑制。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, _cx| app.stop_preview());
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(hl(cx), None, "暂停不应恢复逐字高亮"));
+
+    // 双击选行（进入编辑再取消）仍精确 seek 到起点且不染色。
+    cx.update_window(handle, |_, window, cx| {
+        window.double_click("cue-0", cx);
+        app.update(cx, |app, cx| app.cancel_subtitle_edit(cx));
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).style_state().position_ms, 1_000);
+        assert_eq!(
+            app.read(cx).karaoke_highlight_range(
+                app.read(cx).subtitle_state().unwrap().doc.get(0).unwrap(),
+                1_000,
+            ),
+            None,
+            "双击选行应抑制逐字高亮"
+        );
+    })
+    .unwrap();
+
+    // 上下键选行、上一条/下一条按钮都走选行定位。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.move_subtitle_selection(1, cx);
+            let ms = app
+                .subtitle_state()
+                .unwrap()
+                .selected
+                .and_then(|ix| app.subtitle_state().unwrap().doc.get(ix))
+                .map(|cue| cue.start_ms)
+                .unwrap();
+            app.seek_to_cue_selection(ms as i64, window, cx);
+        });
+        assert_eq!(app.read(cx).style_state().position_ms, 4_000);
+        assert!(app.read(cx).style_state().suppress_karaoke);
+        window.click("se-prev-cue", cx);
+        assert_eq!(app.read(cx).style_state().position_ms, 1_000);
+        assert!(app.read(cx).style_state().suppress_karaoke);
+        app.update(cx, |app, cx| {
+            app.move_subtitle_selection(-1, cx);
+            let ms = app
+                .subtitle_state()
+                .unwrap()
+                .selected
+                .and_then(|ix| app.subtitle_state().unwrap().doc.get(ix))
+                .map(|cue| cue.start_ms)
+                .unwrap();
+            app.seek_to_cue_selection(ms as i64, window, cx);
+        });
+        assert_eq!(app.read(cx).style_state().position_ms, 1_000);
+        assert!(app.read(cx).style_state().suppress_karaoke);
+        window.press("down", cx);
+        assert_eq!(app.read(cx).style_state().position_ms, 4_000);
+        assert!(app.read(cx).style_state().suppress_karaoke);
+    })
+    .unwrap();
+
+    // Ctrl/Shift 扩选既不 seek 也不改变高亮。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.seek_to_cue_selection(1_000, window, cx);
+        });
+        assert_eq!(app.read(cx).style_state().position_ms, 1_000);
+        assert_eq!(hl(cx), None);
+        app.update(cx, |app, cx| app.seek_to_ms(1_700, window, cx));
+        assert_eq!(hl(cx), Some(0..6), "ASS 首段 500ms，1700ms 仍唱第一词");
+        app.update(cx, |app, _cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(0);
+            state.toggle_select(1);
+        });
+        assert_eq!(app.read(cx).style_state().position_ms, 1_700);
+        assert_eq!(hl(cx), Some(0..6), "扩选不改变高亮");
+    })
+    .unwrap();
+
+    // 手动 seek 回同一毫秒也不残留抑制。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.seek_to_cue_selection(1_000, window, cx));
+        assert_eq!(hl(cx), None);
+        app.update(cx, |app, cx| app.seek_to_ms(1_000, window, cx));
+        assert_eq!(hl(cx), Some(0..6), "手动 seek 回起点应恢复正常高亮");
+    })
+    .unwrap();
+
+    // 播放头真正推进后恢复正常时间驱动高亮；暂停保留、不依赖 playing 状态。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.seek_to_cue_selection(1_000, window, cx));
+        assert_eq!(hl(cx), None);
+        app.update(cx, |app, _cx| {
+            app.subtitle_style.playing = true;
+            // 播放 tick 位置推进：清除抑制，按新时间 1700ms 点亮第一个词。
+            app.subtitle_style.position_ms = 1_700;
+            app.subtitle_style.suppress_karaoke = false;
+        });
+        assert_eq!(hl(cx), Some(0..6), "播放推进应恢复时间驱动高亮");
+        app.update(cx, |app, _cx| app.stop_preview());
+        assert_eq!(hl(cx), Some(0..6), "暂停保留已恢复的高亮");
+        app.update(cx, |app, cx| app.seek_to_cue_selection(1_000, window, cx));
+        assert_eq!(hl(cx), None, "暂停中再选行仍应抑制");
+        app.update(cx, |app, _cx| app.stop_preview());
+        assert_eq!(hl(cx), None, "暂停保留选行抑制");
+    })
+    .unwrap();
+
+    // 切文档/媒体清理抑制态。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.seek_to_cue_selection(1_000, window, cx));
+        assert!(app.read(cx).style_state().suppress_karaoke);
+        app.update(cx, |app, cx| app.reset_preview(None, cx));
+        assert!(!app.read(cx).style_state().suppress_karaoke);
+    })
+    .unwrap();
+
+    // 单击时间轴字幕块也抑制高亮；开始播放立刻清除（不必等首帧 tick），暂停保留。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("se-block-0", cx);
+        assert_eq!(app.read(cx).style_state().position_ms, 1_000);
+        assert!(
+            app.read(cx).style_state().suppress_karaoke,
+            "单击时间轴块选行应抑制逐字高亮"
+        );
+        app.update(cx, |app, cx| app.toggle_play(cx));
+        assert!(
+            !app.read(cx).style_state().suppress_karaoke,
+            "开始播放应立即恢复逐字高亮"
+        );
+        app.update(cx, |app, _cx| app.stop_preview());
+        assert!(!app.read(cx).style_state().suppress_karaoke);
+    })
+    .unwrap();
+
+    // 拖动波形/标尺 scrub 期间立即清除抑制（不必等松手）。
+    cx.update_window(handle, |_, window, cx| {
+        use gpui_kit::test::TestEventExt as _;
+        app.update(cx, |app, cx| app.seek_to_cue_selection(1_000, window, cx));
+        assert!(app.read(cx).style_state().suppress_karaoke);
+        let bounds = window.find("se-timeline").bounds();
+        let at = gpui_kit::point(
+            bounds.origin.x + bounds.size.width * 0.25,
+            bounds.origin.y + gpui_kit::px(60.0),
+        );
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
+        assert!(
+            !app.read(cx).style_state().suppress_karaoke,
+            "按下波形 scrub 应立即恢复时间驱动高亮"
+        );
+        let dragged = gpui_kit::point(
+            bounds.origin.x + bounds.size.width * 0.3,
+            bounds.origin.y + gpui_kit::px(60.0),
+        );
+        window.pointer_move(dragged, Some(gpui_kit::MouseButton::Left), cx);
+        assert!(!app.read(cx).style_state().suppress_karaoke);
+        window.pointer_up(dragged, gpui_kit::MouseButton::Left, cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn waveform_resize_drag_clamps_and_double_click_resets(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{MouseButton, point, px};
+    let (app, handle) = karaoke_editor(cx, "波形调高.ass");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx)
+                .style_state()
+                .timeline
+                .resolved_waveform_height(760.0),
+            74.0
+        );
+        let bounds = window.find("se-wave-resize-handle").bounds();
+        let start = point(
+            bounds.origin.x + bounds.size.width * 0.5,
+            bounds.origin.y + bounds.size.height * 0.5,
+        );
+        window.pointer_move(start, None, cx);
+        window.pointer_down(start, MouseButton::Left, cx);
+        let up = point(start.x, start.y - px(80.0));
+        window.pointer_move(up, Some(MouseButton::Left), cx);
+        window.pointer_up(up, MouseButton::Left, cx);
+        window.render_frame(cx);
+        let grown = app.read(cx).style_state().timeline.waveform_height_px;
+        assert_eq!(grown, Some(154.0), "向上拖 80px 波形应从 74px 增到 154px");
+
+        // 拖得过高时应被动态上限夹住，保证上方列表至少留出空间。
+        let bounds = window.find("se-wave-resize-handle").bounds();
+        let start = point(
+            bounds.origin.x + bounds.size.width * 0.5,
+            bounds.origin.y + bounds.size.height * 0.5,
+        );
+        window.pointer_move(start, None, cx);
+        window.pointer_down(start, MouseButton::Left, cx);
+        let far_up = point(start.x, px(10.0));
+        window.pointer_move(far_up, Some(MouseButton::Left), cx);
+        window.pointer_up(far_up, MouseButton::Left, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).style_state().timeline.waveform_height_px,
+            Some(crate::app::subtitle_timeline::WAVEFORM_HEIGHT_HARD_MAX_PX)
+        );
+
+        // 双击分隔线恢复默认高度。
+        window.double_click("se-wave-resize-handle", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).style_state().timeline.waveform_height_px, None);
+        assert_eq!(
+            app.read(cx)
+                .style_state()
+                .timeline
+                .resolved_waveform_height(760.0),
+            74.0
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn timeline_block_double_click_edits_and_right_click_preserves_selection(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{point, px};
+    let (app, handle) = karaoke_editor(cx, "时间轴块交互.ass");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // 右键未选中的第 2 条：切到单选 [1] 并弹出菜单。
+        right_click_at(window, "se-block-1", point(px(12.0), px(12.0)), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).subtitle_state().unwrap().selected_indices(),
+            vec![1]
+        );
+        let _ = window
+            .within("popup-menu")
+            .find_by_label(crate::i18n::t(crate::i18n::L::TR_EDIT_LINE));
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 多选 [0, 1] 后右键已选中的第 1 条：必须保留多选。
+        app.update(cx, |app, _cx| {
+            let state = app.subtitle.as_mut().unwrap();
+            state.select_single(0);
+            state.toggle_select(1);
+        });
+        window.render_frame(cx);
+        right_click_at(window, "se-block-0", point(px(12.0), px(12.0)), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).subtitle_state().unwrap().selected_indices(),
+            vec![0, 1],
+            "右键已选中的字幕块必须保留多选"
+        );
+        let _ = window
+            .within("popup-menu")
+            .find_by_label(crate::i18n::t(crate::i18n::L::SE_MERGE_SELECTED));
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 双击字幕块：打开右侧对应条目编辑并抑制选行首词高亮。
+        window.double_click("se-block-1", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).subtitle_editing_ix(), Some(1));
+        assert_eq!(app.read(cx).style_state().position_ms, 4_000);
+        assert!(app.read(cx).style_state().suppress_karaoke);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn waveform_middle_drag_pans_and_zooms_with_axis_lock(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{MouseButton, point, px};
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "中键拖动.srt",
+        "1\n00:00:00,000 --> 00:00:02,000\nalpha\n\n2\n00:01:50,000 --> 00:02:00,000\nbeta\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.timeline.view_start_ms = 20_000;
+            app.subtitle_style.timeline.view_len_ms = Some(20_000);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find("se-timeline").bounds();
+        let start = point(
+            bounds.origin.x + bounds.size.width * 0.5,
+            bounds.origin.y + px(80.0),
+        );
+        // 水平拖拽并混入纵向微抖：锁水平平移，视口长度不变。
+        window.pointer_move(start, None, cx);
+        window.pointer_down(start, MouseButton::Middle, cx);
+        let panned = point(start.x + px(120.0), start.y + px(24.0));
+        window.pointer_move(panned, Some(MouseButton::Middle), cx);
+        assert!(app.read(cx).style_state().timeline.view_start_ms < 20_000);
+        assert_eq!(
+            app.read(cx).style_state().timeline.view_len_ms,
+            Some(20_000)
+        );
+        window.pointer_up(panned, MouseButton::Middle, cx);
+        assert_eq!(app.read(cx).style_state().timeline.middle_drag, None);
+
+        // 纵向拖拽并混入横向抖动：锁纵向缩放，上拖放大缩短视口长度。
+        let before_len = app
+            .read(cx)
+            .style_state()
+            .timeline
+            .resolved_span(120_000)
+            .len;
+        window.pointer_move(start, None, cx);
+        window.pointer_down(start, MouseButton::Middle, cx);
+        let zoomed = point(start.x + px(30.0), start.y - px(120.0));
+        window.pointer_move(zoomed, Some(MouseButton::Middle), cx);
+        let after_len = app
+            .read(cx)
+            .style_state()
+            .timeline
+            .resolved_span(120_000)
+            .len;
+        assert!(
+            after_len < before_len,
+            "中键上拖应放大：{before_len} -> {after_len}"
+        );
+        window.pointer_up(zoomed, MouseButton::Middle, cx);
+        assert_eq!(app.read(cx).style_state().timeline.middle_drag, None);
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn subtitle_multiselect_toolbar_fits_narrow_with_inspector(cx: &mut TestAppContext) {
     use gpui_kit::px;

@@ -11,6 +11,17 @@ use std::ops::Range;
 pub(crate) const MIN_CUE_DURATION_MS: u64 = 100;
 /// 磁吸判定半径（屏幕像素）。
 pub(crate) const SNAP_THRESHOLD_PX: f32 = 8.0;
+/// 波形高度默认、紧凑与动态上下界（逻辑像素）。
+pub(crate) const WAVEFORM_HEIGHT_DEFAULT_PX: f32 = 74.0;
+pub(crate) const WAVEFORM_HEIGHT_COMPACT_PX: f32 = 44.0;
+pub(crate) const WAVEFORM_HEIGHT_MIN_PX: f32 = 44.0;
+pub(crate) const WAVEFORM_HEIGHT_HARD_MAX_PX: f32 = 260.0;
+/// 窗口中除波形外至少保留的固定高度（标题栏、工具栏、底栏、表头、5 行字幕、标尺/块/概览条）。
+pub(crate) const WAVEFORM_RESERVED_OUTSIDE_PX: f32 = 452.0;
+/// 中键拖动越过此像素阈值后锁定主方向，避免平移时微抖触发误缩放。
+pub(crate) const MIDDLE_DRAG_DEADZONE_PX: f32 = 4.0;
+/// 中键纵向拖动缩放灵敏度：每移动该像素数按 e 倍缩放。
+pub(crate) const MIDDLE_ZOOM_PX_PER_E: f32 = 140.0;
 
 /// 字幕块的拖拽种类：整块平移 / 左端修边 / 右端修边。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,7 +102,33 @@ pub(crate) struct PanDragState {
     pub(crate) bar_width: f32,
 }
 
-/// 时间轴视口：起点、长度、跟随开关、平移条与字幕块的拖拽状态。
+/// 波形高度拖拽的按下快照：以初始高度为基准算绝对目标，避免累加漂移。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct WaveResizeDragState {
+    pub(crate) anchor_y: f32,
+    pub(crate) anchor_height_px: f32,
+}
+
+/// 中键拖动时间轴/波形锁定的单一方向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MiddleDragAxis {
+    Horizontal,
+    Vertical,
+}
+
+/// 中键（滚轮按下）拖动时间轴/波形的按下快照。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MiddleDragState {
+    pub(crate) anchor_x: f32,
+    pub(crate) anchor_y: f32,
+    pub(crate) anchor_start_ms: u64,
+    pub(crate) anchor_len_ms: u64,
+    pub(crate) anchor_fraction: f32,
+    pub(crate) track_width: f32,
+    pub(crate) axis: Option<MiddleDragAxis>,
+}
+
+/// 时间轴视口：起点、长度、跟随开关、平移条、波形高度与各类拖拽状态。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TimelineViewport {
     pub(crate) view_start_ms: u64,
@@ -99,6 +136,10 @@ pub(crate) struct TimelineViewport {
     pub(crate) follow_playhead: bool,
     pub(crate) pan_drag: Option<PanDragState>,
     pub(crate) cue_drag: Option<CueDragState>,
+    pub(crate) wave_resize_drag: Option<WaveResizeDragState>,
+    pub(crate) middle_drag: Option<MiddleDragState>,
+    /// 用户拖过的波形高度（像素）；`None` 随窗口高度取默认档。切文件不重置。
+    pub(crate) waveform_height_px: Option<f32>,
     /// 磁吸开关：用户偏好，reset() 切文件时不重置，避免开关被悄悄改掉。
     pub(crate) snap_enabled: bool,
     pub(crate) loop_cue: bool,
@@ -112,6 +153,9 @@ impl Default for TimelineViewport {
             follow_playhead: true,
             pan_drag: None,
             cue_drag: None,
+            wave_resize_drag: None,
+            middle_drag: None,
+            waveform_height_px: None,
             snap_enabled: true,
             loop_cue: false,
         }
@@ -148,7 +192,117 @@ impl TimelineViewport {
         self.loop_cue = false;
         self.pan_drag = None;
         self.cue_drag = None;
-        // snap_enabled 是有意保留的：它是用户偏好，不是视口状态。
+        self.wave_resize_drag = None;
+        self.middle_drag = None;
+        // snap_enabled 与 waveform_height_px 是有意保留的用户偏好，不是单文件视口状态。
+    }
+
+    pub fn default_waveform_height_px(viewport_h: f32) -> f32 {
+        if viewport_h < 690.0 {
+            WAVEFORM_HEIGHT_COMPACT_PX
+        } else {
+            WAVEFORM_HEIGHT_DEFAULT_PX
+        }
+    }
+
+    pub fn max_waveform_height_px(viewport_h: f32) -> f32 {
+        (viewport_h - WAVEFORM_RESERVED_OUTSIDE_PX)
+            .clamp(WAVEFORM_HEIGHT_MIN_PX, WAVEFORM_HEIGHT_HARD_MAX_PX)
+    }
+
+    pub fn clamp_waveform_height_px(height_px: f32, viewport_h: f32) -> f32 {
+        height_px.clamp(
+            WAVEFORM_HEIGHT_MIN_PX,
+            Self::max_waveform_height_px(viewport_h),
+        )
+    }
+
+    pub fn resolved_waveform_height(&self, viewport_h: f32) -> f32 {
+        let raw = self
+            .waveform_height_px
+            .unwrap_or_else(|| Self::default_waveform_height_px(viewport_h));
+        Self::clamp_waveform_height_px(raw, viewport_h)
+    }
+
+    pub fn wave_resize_target_px(anchor_height_px: f32, dy_px: f32, viewport_h: f32) -> f32 {
+        Self::clamp_waveform_height_px(anchor_height_px - dy_px, viewport_h)
+    }
+
+    /// 按中键拖动快照计算并应用平移或锚点缩放；返回 `(轴向变化或视口变化, 是否发生了水平平移)`。
+    pub fn apply_middle_drag(
+        &mut self,
+        pointer_x: f32,
+        pointer_y: f32,
+        live_track_width: f32,
+        duration_ms: u64,
+    ) -> (bool, bool) {
+        let Some(mut drag) = self.middle_drag else {
+            return (false, false);
+        };
+        let dx = pointer_x - drag.anchor_x;
+        let dy = pointer_y - drag.anchor_y;
+        let axis_just_locked = if drag.axis.is_none() {
+            if dx.abs().max(dy.abs()) < MIDDLE_DRAG_DEADZONE_PX {
+                return (false, false);
+            }
+            drag.axis = Some(if dx.abs() >= dy.abs() {
+                MiddleDragAxis::Horizontal
+            } else {
+                MiddleDragAxis::Vertical
+            });
+            self.middle_drag = Some(drag);
+            true
+        } else {
+            false
+        };
+        if duration_ms == 0 {
+            return (axis_just_locked, false);
+        }
+        let Some(axis) = drag.axis else {
+            return (axis_just_locked, false);
+        };
+        match axis {
+            MiddleDragAxis::Horizontal => {
+                let width = if live_track_width > 1.0 {
+                    live_track_width
+                } else {
+                    drag.track_width.max(1.0)
+                };
+                let delta_ms =
+                    (-(dx as f64 / width as f64) * drag.anchor_len_ms as f64).round() as i64;
+                let max_start = duration_ms.saturating_sub(drag.anchor_len_ms.min(duration_ms));
+                let new_start = if delta_ms >= 0 {
+                    drag.anchor_start_ms
+                        .saturating_add(delta_ms as u64)
+                        .min(max_start)
+                } else {
+                    drag.anchor_start_ms.saturating_sub(delta_ms.unsigned_abs())
+                };
+                let changed = new_start != self.view_start_ms;
+                self.view_start_ms = new_start;
+                (axis_just_locked || changed, changed)
+            }
+            MiddleDragAxis::Vertical => {
+                let factor = (dy as f64 / MIDDLE_ZOOM_PX_PER_E as f64).exp();
+                let min_len = Self::min_len_ms(duration_ms);
+                let anchor_len = drag.anchor_len_ms.clamp(min_len, duration_ms);
+                let new_len = ((anchor_len as f64) * factor)
+                    .round()
+                    .max(min_len as f64)
+                    .min(duration_ms as f64) as u64;
+                let anchor_f = drag.anchor_fraction.clamp(0.0, 1.0);
+                let anchor_ms = drag
+                    .anchor_start_ms
+                    .saturating_add((anchor_f * anchor_len as f32).round() as u64);
+                let new_start = anchor_ms
+                    .saturating_sub((anchor_f * new_len as f32).round() as u64)
+                    .min(duration_ms.saturating_sub(new_len));
+                let changed = self.view_len_ms != Some(new_len) || self.view_start_ms != new_start;
+                self.view_len_ms = Some(new_len);
+                self.view_start_ms = new_start;
+                (axis_just_locked || changed, false)
+            }
+        }
     }
 
     pub fn can_zoom_in(&self, duration_ms: u64) -> bool {
@@ -977,5 +1131,136 @@ mod tests {
         assert_eq!(loop_wrap_target(20, (10, 20)), Some(10));
         assert_eq!(loop_wrap_target(21, (10, 20)), Some(10));
         assert_eq!(loop_wrap_target(50, (50, 50)), None);
+    }
+
+    #[test]
+    fn waveform_height_defaults_clamps_and_survives_reset() {
+        let mut vp = TimelineViewport::default();
+        assert_eq!(
+            vp.resolved_waveform_height(760.0),
+            WAVEFORM_HEIGHT_DEFAULT_PX
+        );
+        assert_eq!(
+            vp.resolved_waveform_height(680.0),
+            WAVEFORM_HEIGHT_COMPACT_PX
+        );
+        assert_eq!(
+            TimelineViewport::max_waveform_height_px(760.0),
+            WAVEFORM_HEIGHT_HARD_MAX_PX
+        );
+        assert_eq!(TimelineViewport::max_waveform_height_px(600.0), 148.0);
+        assert_eq!(
+            TimelineViewport::max_waveform_height_px(480.0),
+            WAVEFORM_HEIGHT_MIN_PX
+        );
+
+        assert_eq!(
+            TimelineViewport::wave_resize_target_px(74.0, -50.0, 760.0),
+            124.0
+        );
+        assert_eq!(
+            TimelineViewport::wave_resize_target_px(74.0, 120.0, 760.0),
+            WAVEFORM_HEIGHT_MIN_PX
+        );
+        assert_eq!(
+            TimelineViewport::wave_resize_target_px(74.0, -500.0, 600.0),
+            148.0
+        );
+
+        vp.waveform_height_px = Some(132.0);
+        vp.snap_enabled = false;
+        vp.wave_resize_drag = Some(WaveResizeDragState {
+            anchor_y: 500.0,
+            anchor_height_px: 132.0,
+        });
+        vp.middle_drag = Some(MiddleDragState {
+            anchor_x: 200.0,
+            anchor_y: 600.0,
+            anchor_start_ms: 1_000,
+            anchor_len_ms: 10_000,
+            anchor_fraction: 0.5,
+            track_width: 800.0,
+            axis: Some(MiddleDragAxis::Horizontal),
+        });
+        vp.reset();
+        assert_eq!(vp.wave_resize_drag, None);
+        assert_eq!(vp.middle_drag, None);
+        assert_eq!(vp.waveform_height_px, Some(132.0));
+        assert!(!vp.snap_enabled);
+    }
+
+    #[test]
+    fn middle_drag_locks_axis_pans_and_zooms_without_drift() {
+        let mut vp = TimelineViewport {
+            view_start_ms: 20_000,
+            view_len_ms: Some(20_000),
+            ..Default::default()
+        };
+        let duration = 120_000;
+        vp.middle_drag = Some(MiddleDragState {
+            anchor_x: 500.0,
+            anchor_y: 600.0,
+            anchor_start_ms: 20_000,
+            anchor_len_ms: 20_000,
+            anchor_fraction: 0.5,
+            track_width: 1_000.0,
+            axis: None,
+        });
+        // 死区内不锁轴也不改变视口。
+        assert_eq!(
+            vp.apply_middle_drag(503.0, 602.0, 1_000.0, duration),
+            (false, false)
+        );
+        assert_eq!(vp.middle_drag.unwrap().axis, None);
+        assert_eq!(vp.view_start_ms, 20_000);
+        assert_eq!(vp.view_len_ms, Some(20_000));
+
+        // 水平拖拽（含纵向微抖）：锁到 Horizontal，向右拖 250px -> 视口提前 5000ms，长度不变。
+        assert_eq!(
+            vp.apply_middle_drag(750.0, 640.0, 1_000.0, duration),
+            (true, true)
+        );
+        assert_eq!(
+            vp.middle_drag.unwrap().axis,
+            Some(MiddleDragAxis::Horizontal)
+        );
+        assert_eq!(vp.view_start_ms, 15_000);
+        assert_eq!(vp.view_len_ms, Some(20_000));
+        // 回到起点恢复精确原值。
+        let _ = vp.apply_middle_drag(500.0, 720.0, 1_000.0, duration);
+        assert_eq!(vp.view_start_ms, 20_000);
+        assert_eq!(vp.view_len_ms, Some(20_000));
+
+        // 纵向拖拽（含横向抖动）：锁到 Vertical，上拖放大、下拖缩小，锚点时刻固定且可逆。
+        vp.middle_drag = Some(MiddleDragState {
+            anchor_x: 500.0,
+            anchor_y: 600.0,
+            anchor_start_ms: 20_000,
+            anchor_len_ms: 20_000,
+            anchor_fraction: 0.4,
+            track_width: 1_000.0,
+            axis: None,
+        });
+        let anchor_ms = 20_000 + (0.4 * 20_000.0_f32).round() as u64;
+        let (changed, panned) =
+            vp.apply_middle_drag(540.0, 600.0 - MIDDLE_ZOOM_PX_PER_E, 1_000.0, duration);
+        assert!(changed);
+        assert!(!panned);
+        assert_eq!(vp.middle_drag.unwrap().axis, Some(MiddleDragAxis::Vertical));
+        let zoomed_in = vp.resolved_span(duration);
+        assert!(zoomed_in.len < 10_000, "上拖应放大缩短视口：{zoomed_in:?}");
+        assert!(
+            (zoomed_in.fraction(anchor_ms) - 0.4).abs() <= 2.0 / zoomed_in.len as f32,
+            "缩放锚点应钉在 0.4：{zoomed_in:?}"
+        );
+        let _ = vp.apply_middle_drag(420.0, 600.0 + MIDDLE_ZOOM_PX_PER_E, 1_000.0, duration);
+        let zoomed_out = vp.resolved_span(duration);
+        assert!(
+            zoomed_out.len > 40_000,
+            "下拖应缩小拉长视口：{zoomed_out:?}"
+        );
+        let _ = vp.apply_middle_drag(650.0, 600.0, 1_000.0, duration);
+        assert_eq!(vp.view_len_ms, Some(20_000));
+        assert_eq!(vp.view_start_ms, 20_000);
     }
 }

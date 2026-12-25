@@ -493,9 +493,7 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 rect,
                 app.preview_fullscreen() && app.fullscreen_hud_visible(),
             );
-            let highlight = app
-                .subtitle_state()
-                .and_then(|doc| doc.highlight_range(cue, now));
+            let highlight = app.karaoke_highlight_range(cue, now);
             let style = app
                 .subtitle_state()
                 .map(|doc| doc.doc.effective_style_for(active_ix).clone())

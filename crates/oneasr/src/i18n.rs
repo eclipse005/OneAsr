@@ -626,6 +626,10 @@ pub mod L {
         "Magnetic snap (hold Alt to bypass)",
     );
     pub const SE_TIMELINE_PAN: Str = Str::new("拖动平移时间轴", "Drag to pan timeline");
+    pub const SE_WAVE_RESIZE: Str = Str::new(
+        "拖动调整波形高度，双击恢复默认",
+        "Drag to resize waveform height, double-click to reset",
+    );
     pub const SE_PREVIEW_TITLE: Str = Str::new("预览", "Preview");
     pub const SE_VIDEO_TITLE: Str = Str::new("关联视频", "Linked video");
     pub const SE_VIDEO_PICK: Str = Str::new("关联音视频…", "Link media…");

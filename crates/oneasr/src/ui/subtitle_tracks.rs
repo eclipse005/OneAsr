@@ -1,6 +1,9 @@
 //! 标尺、字幕块、音频波形与播放头共用同一段可平移/缩放的可见时间。
 use super::btn;
-use crate::app::subtitle_timeline::{CueDragKind, PanDragState, TimelineSpan, visible_cue_indices};
+use super::menu::ContextMenuExt as _;
+use crate::app::subtitle_timeline::{
+    CueDragKind, MiddleDragAxis, PanDragState, TimelineSpan, visible_cue_indices,
+};
 use crate::app::subtitle_waveform::WaveSample;
 use crate::app::{OneAsrApp, subtitle_style::format_clock};
 use crate::design::{
@@ -441,7 +444,20 @@ fn register_timeline_pointer_capture(
         }
     });
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-        if !phase.capture() || event.button != MouseButton::Left {
+        if !phase.capture() {
+            return;
+        }
+        if event.button == MouseButton::Middle {
+            view.update(cx, |this, cx| {
+                if this.subtitle_style.timeline.middle_drag.is_some() {
+                    interaction.drag_repaint_pending.set(false);
+                    this.finish_middle_drag(cx);
+                    cx.stop_propagation();
+                }
+            });
+            return;
+        }
+        if event.button != MouseButton::Left {
             return;
         }
         view.update(cx, |this, cx| {
@@ -468,6 +484,14 @@ fn on_timeline_drag_move(
     cx: &mut Context<OneAsrApp>,
     interaction: &TimelineInteractionState,
 ) {
+    if this.subtitle_style.timeline.middle_drag.is_some() {
+        on_middle_drag_move(this, event, cx, interaction);
+        return;
+    }
+    if this.subtitle_style.timeline.wave_resize_drag.is_some() {
+        on_wave_resize_move(this, event, window, cx, interaction);
+        return;
+    }
     if this.subtitle_style.timeline.pan_drag.is_some() {
         on_pan_drag_move(this, event, cx, interaction);
         return;
@@ -479,6 +503,47 @@ fn on_timeline_drag_move(
     if this.subtitle_style.scrub.is_some() {
         on_scrub_drag_move(this, event, window, cx, interaction);
     }
+}
+
+fn on_middle_drag_move(
+    this: &mut OneAsrApp,
+    event: &MouseMoveEvent,
+    cx: &mut Context<OneAsrApp>,
+    interaction: &TimelineInteractionState,
+) {
+    if event.pressed_button != Some(MouseButton::Middle) {
+        interaction.drag_repaint_pending.set(false);
+        this.finish_middle_drag(cx);
+        cx.stop_propagation();
+        return;
+    }
+    cx.stop_propagation();
+    let width = f32::from(interaction.track_bounds.get().size.width);
+    let changed = this.update_middle_drag(
+        f32::from(event.position.x),
+        f32::from(event.position.y),
+        width,
+    );
+    request_drag_repaint(&interaction.drag_repaint_pending, changed, cx);
+}
+
+fn on_wave_resize_move(
+    this: &mut OneAsrApp,
+    event: &MouseMoveEvent,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+    interaction: &TimelineInteractionState,
+) {
+    if event.pressed_button != Some(MouseButton::Left) {
+        interaction.drag_repaint_pending.set(false);
+        this.finish_wave_resize(cx);
+        cx.stop_propagation();
+        return;
+    }
+    cx.stop_propagation();
+    let viewport_h = f32::from(window.viewport_size().height);
+    let changed = this.update_wave_resize(f32::from(event.position.y), viewport_h);
+    request_drag_repaint(&interaction.drag_repaint_pending, changed, cx);
 }
 
 fn on_pan_drag_move(
@@ -551,6 +616,7 @@ fn on_scrub_drag_move(
     let span = this.subtitle_style.timeline.resolved_span(duration);
     let next = span.time((f32::from(event.position.x) - origin) / width);
     let changed = this.subtitle_style.position_ms != next;
+    this.subtitle_style.suppress_karaoke = false;
     this.subtitle_style.position_ms = next;
     this.schedule_frame(cx);
     request_drag_repaint(&interaction.drag_repaint_pending, changed, cx);
@@ -563,6 +629,12 @@ fn on_timeline_drag_up(
     cx: &mut Context<OneAsrApp>,
     interaction: &TimelineInteractionState,
 ) {
+    if this.subtitle_style.timeline.wave_resize_drag.is_some() {
+        interaction.drag_repaint_pending.set(false);
+        this.finish_wave_resize(cx);
+        cx.stop_propagation();
+        return;
+    }
     if let Some(drag) = this.subtitle_style.timeline.pan_drag.take() {
         let bar_width = live_bar_width(interaction.pan_bounds.get(), drag.bar_width);
         let duration = this.transport_duration();
@@ -593,6 +665,62 @@ fn on_timeline_drag_up(
     }
 }
 
+fn build_wave_resize_handle(
+    ink: crate::design::Ink,
+    height_px: f32,
+    dragging: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let tip = t(L::SE_WAVE_RESIZE);
+    div()
+        .id("se-wave-resize-handle")
+        .test_support()
+        .absolute()
+        .top(px(-4.))
+        .left_0()
+        .right_0()
+        .h(px(8.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor(CursorStyle::ResizeUpDown)
+        .aria_label(tip)
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+        })
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(3.))
+                .h(px(2.))
+                .bg(if dragging {
+                    ink.accent
+                } else {
+                    ink.accent.alpha(0.0)
+                }),
+        )
+        .child(div().w(px(32.)).h(px(2.)).rounded_full().bg(if dragging {
+            ink.accent
+        } else {
+            ink.faint.alpha(0.45)
+        }))
+        .hover(|el| el.bg(ink.accent.alpha(0.14)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                if e.click_count >= 2 {
+                    this.reset_waveform_height(cx);
+                    return;
+                }
+                this.begin_wave_resize(f32::from(e.position.y), height_px, cx);
+            }),
+        )
+        .into_any_element()
+}
+
 pub(super) fn tracks(
     app: &OneAsrApp,
     window: &mut Window,
@@ -613,8 +741,8 @@ pub(super) fn tracks(
     // 视口由 TimelineViewport 独占：scrub 时 seek/播放时钟都不改 view_start_ms，
     // 所以这里只需读当前视口，不用在拖动中重算中心。
     let span = state.timeline.resolved_span(duration);
-    let compact = f32::from(window.viewport_size().height) < 690.;
-    let h = if compact { 44. } else { 74. };
+    let viewport_h = f32::from(window.viewport_size().height);
+    let h = state.timeline.resolved_waveform_height(viewport_h);
     let waveform = state.audio.waveform();
     let empty = waveform.is_empty();
     let peak_color = ink.accent.alpha(0.32);
@@ -810,7 +938,7 @@ pub(super) fn tracks(
             };
             let block_highlights = timeline_block_highlights(
                 karaoke_enabled,
-                doc.highlight_range(cue, now),
+                app.karaoke_highlight_range(cue, now),
                 sung,
                 block_bg,
                 block_fg,
@@ -899,23 +1027,44 @@ pub(super) fn tracks(
                 }
             }
             // 手柄的 stop_propagation 保证按下左右边缘不会冒泡到块体平移。
-            pill = pill.on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    if !this.commit_and_focus_subtitles(window, cx) {
+            let app_entity = cx.entity();
+            pill = pill
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                        if !this.commit_and_focus_subtitles(window, cx) {
+                            cx.stop_propagation();
+                            return;
+                        }
                         cx.stop_propagation();
-                        return;
-                    }
-                    cx.stop_propagation();
-                    let shift = e.modifiers.shift;
-                    let ctrl = e.modifiers.control || e.modifiers.platform;
-                    if shift || ctrl {
-                        this.click_subtitle_cue(ix, shift, ctrl, cx);
-                        return;
-                    }
-                    this.begin_cue_drag(ix, CueDragKind::Move, f32::from(e.position.x), cx);
-                }),
-            );
+                        let shift = e.modifiers.shift;
+                        let ctrl = e.modifiers.control || e.modifiers.platform;
+                        if shift || ctrl {
+                            this.click_subtitle_cue(ix, shift, ctrl, cx);
+                            return;
+                        }
+                        if e.click_count >= 2 {
+                            this.cancel_cue_drag(cx);
+                            this.select_subtitle_cue(ix, cx);
+                            this.subtitle_scroll
+                                .scroll_to_item(ix, ScrollStrategy::Center);
+                            this.seek_to_cue_selection(cue_start as i64, window, cx);
+                            this.begin_subtitle_edit(ix, window, cx);
+                            return;
+                        }
+                        this.begin_cue_drag(ix, CueDragKind::Move, f32::from(e.position.x), cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.prepare_subtitle_context_selection(ix, cx);
+                    }),
+                )
+                .context_menu(move |menu, _, cx| {
+                    super::subtitle_edit::cue_context_menu(app_entity.clone(), ix, menu, cx)
+                });
             let block = div()
                 .absolute()
                 .left(relative(left))
@@ -968,6 +1117,12 @@ pub(super) fn tracks(
         });
     let scroll_bounds = interaction.track_bounds.clone();
     let scrub_bounds = interaction.track_bounds.clone();
+    let middle_bounds = interaction.track_bounds.clone();
+    let middle_cursor = state.timeline.middle_drag.map(|drag| match drag.axis {
+        Some(MiddleDragAxis::Horizontal) => CursorStyle::ResizeLeftRight,
+        Some(MiddleDragAxis::Vertical) => CursorStyle::ResizeUpDown,
+        None => CursorStyle::ClosedHand,
+    });
     let track = div()
         .id("se-timeline")
         .test_support()
@@ -975,6 +1130,7 @@ pub(super) fn tracks(
         .overflow_hidden()
         .flex_1()
         .min_w_0()
+        .when_some(middle_cursor, |el, cursor| el.cursor(cursor))
         .child(ruler)
         .child(blocks)
         .child(waveform)
@@ -1055,9 +1211,34 @@ pub(super) fn tracks(
                 let w = f32::from(bounds.size.width).max(1.);
                 let span = this.subtitle_style.timeline.resolved_span(duration);
                 this.subtitle_style.scrub = Some((now, resume));
+                this.subtitle_style.suppress_karaoke = false;
                 this.subtitle_style.position_ms = span.time((f32::from(e.position.x) - origin) / w);
                 this.schedule_frame(cx);
                 cx.notify();
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                if !this.commit_and_focus_subtitles(window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if duration == 0 {
+                    return;
+                }
+                cx.stop_propagation();
+                let bounds = middle_bounds.get();
+                let origin = f32::from(bounds.origin.x);
+                let w = f32::from(bounds.size.width).max(1.);
+                let anchor = ((f32::from(e.position.x) - origin) / w).clamp(0., 1.);
+                this.begin_middle_drag(
+                    f32::from(e.position.x),
+                    f32::from(e.position.y),
+                    anchor,
+                    w,
+                    cx,
+                );
             }),
         )
         .when(
@@ -1141,6 +1322,7 @@ pub(super) fn tracks(
             .child(text)
     };
     div()
+        .relative()
         .flex()
         .w_full()
         .flex_shrink_0()
@@ -1161,6 +1343,12 @@ pub(super) fn tracks(
                 .child(div().h(px(PAN_BAR_HEIGHT)).w_full()),
         )
         .child(track)
+        .child(build_wave_resize_handle(
+            ink,
+            h,
+            state.timeline.wave_resize_drag.is_some(),
+            cx,
+        ))
         .into_any_element()
 }
 

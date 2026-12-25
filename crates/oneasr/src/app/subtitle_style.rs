@@ -30,7 +30,8 @@ use oneasr_core::subtitle::styled::{AssAlignment, AssStyle, MARGIN_MAX, Rgba8};
 
 use crate::app::effects::AppCommand;
 use crate::app::subtitle_timeline::{
-    CueDragKind, CueDragSolveParams, CueDragState, snap_threshold_ms, solve_cue_drag,
+    CueDragKind, CueDragSolveParams, CueDragState, MiddleDragState, WaveResizeDragState,
+    snap_threshold_ms, solve_cue_drag,
 };
 use crate::app::{AppEffects, Msg, Notice, OneAsrApp};
 use crate::i18n::{self, L, t};
@@ -165,6 +166,9 @@ pub(crate) struct SubtitleStyleState {
     pub(crate) preview_stage_size: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     media_gen: u64,
     pub(crate) position_ms: u64,
+    /// 仅选行定位时临时抑制逐字高亮；任何真实播放推进或手动定位都清除。
+    /// 与 `playing` 无关，暂停状态下仍能区分操作来源。
+    pub(crate) suppress_karaoke: bool,
     pub(crate) playing: bool,
     play_gen: u64,
     frame_gen: u64,
@@ -227,6 +231,7 @@ impl Default for SubtitleStyleState {
             preview_stage_size: std::rc::Rc::new(std::cell::Cell::new((600., 340.))),
             media_gen: 0,
             position_ms: 0,
+            suppress_karaoke: false,
             playing: false,
             play_gen: 0,
             frame_gen: 0,
@@ -1245,6 +1250,7 @@ impl OneAsrApp {
         state.media_gen = state.media_gen.wrapping_add(1);
         state.stream = None;
         state.playing = false;
+        state.suppress_karaoke = false;
         state.selection_playback = None;
         state.play_gen = state.play_gen.wrapping_add(1);
         state.frame_gen = state.frame_gen.wrapping_add(1);
@@ -1296,6 +1302,7 @@ impl OneAsrApp {
         })
         .detach();
         self.subtitle_style.playing = false;
+        self.subtitle_style.suppress_karaoke = false;
         self.subtitle_style.play_gen = self.subtitle_style.play_gen.wrapping_add(1);
         self.subtitle_style.position_ms = 0;
         if let Some(old) = self.subtitle_style.frame_image.take() {
@@ -1381,7 +1388,36 @@ impl OneAsrApp {
         }
     }
 
+    /// 选行为意图的定位：精确 seek 到字幕起点，同时临时抑制逐字高亮。
+    /// 与普通 seek 分开，避免用播放状态或时间偏移代替操作来源。
+    pub(crate) fn seek_to_cue_selection(
+        &mut self,
+        ms: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.subtitle_style.suppress_karaoke = true;
+        self.seek_to_ms(ms, window, cx);
+        self.subtitle_style.suppress_karaoke = true;
+    }
+
+    /// 三个高亮渲染区（列表、预览含全屏、底部字幕块）的唯一入口：
+    /// 选行定位抑制期内不染第一个词，其余时间照常按播放头取逐字范围。
+    pub(crate) fn karaoke_highlight_range(
+        &self,
+        cue: &oneasr_core::Cue,
+        now: u64,
+    ) -> Option<std::ops::Range<usize>> {
+        if self.subtitle_style.suppress_karaoke {
+            return None;
+        }
+        self.subtitle
+            .as_ref()
+            .and_then(|doc| doc.highlight_range(cue, now))
+    }
+
     pub(crate) fn seek_to_ms(&mut self, ms: i64, _window: &mut Window, cx: &mut Context<Self>) {
+        self.subtitle_style.suppress_karaoke = false;
         let duration = self
             .subtitle_style
             .video
@@ -1442,7 +1478,7 @@ impl OneAsrApp {
         {
             self.select_subtitle_cue(ix, cx);
         }
-        self.seek_to_ms(start as i64, window, cx);
+        self.seek_to_cue_selection(start as i64, window, cx);
     }
 
     pub(crate) fn transport_duration(&self) -> u64 {
@@ -1470,6 +1506,8 @@ impl OneAsrApp {
         state.audio.pause();
         state.scrub = None;
         state.timeline.pan_drag = None;
+        state.timeline.wave_resize_drag = None;
+        state.timeline.middle_drag = None;
         state.selection_playback = None;
         // 切页/停播不能遗留拖拽预览态。
         state.timeline.cue_drag = None;
@@ -1850,6 +1888,7 @@ impl OneAsrApp {
         } else if state.position_ms >= end {
             state.position_ms = 0;
         }
+        state.suppress_karaoke = false;
         state.playing = true;
         state.play_gen = state.play_gen.wrapping_add(1);
         let generation = state.play_gen;
@@ -1898,6 +1937,7 @@ impl OneAsrApp {
                             return true;
                         }
                         let state = &mut this.subtitle_style;
+                        state.suppress_karaoke = false;
                         state.position_ms = now;
                         if state.scrub.is_none() {
                             state.timeline.ensure_playhead_visible(now, end, true);
@@ -2018,6 +2058,122 @@ impl OneAsrApp {
         let snap = &mut self.subtitle_style.timeline.snap_enabled;
         *snap = !*snap;
         cx.notify();
+    }
+
+    pub(crate) fn begin_wave_resize(
+        &mut self,
+        anchor_y: f32,
+        anchor_height_px: f32,
+        cx: &mut Context<Self>,
+    ) {
+        self.subtitle_style.timeline.pan_drag = None;
+        self.subtitle_style.timeline.cue_drag = None;
+        self.subtitle_style.timeline.middle_drag = None;
+        self.subtitle_style.scrub = None;
+        self.subtitle_style.drag_group.clear();
+        self.subtitle_style.timeline.wave_resize_drag = Some(WaveResizeDragState {
+            anchor_y,
+            anchor_height_px,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn update_wave_resize(&mut self, pointer_y: f32, viewport_h: f32) -> bool {
+        let Some(drag) = self.subtitle_style.timeline.wave_resize_drag else {
+            return false;
+        };
+        let next = crate::app::subtitle_timeline::TimelineViewport::wave_resize_target_px(
+            drag.anchor_height_px,
+            pointer_y - drag.anchor_y,
+            viewport_h,
+        );
+        let changed = self
+            .subtitle_style
+            .timeline
+            .waveform_height_px
+            .is_none_or(|prev| (prev - next).abs() >= 0.5);
+        self.subtitle_style.timeline.waveform_height_px = Some(next);
+        changed
+    }
+
+    pub(crate) fn finish_wave_resize(&mut self, cx: &mut Context<Self>) {
+        if self
+            .subtitle_style
+            .timeline
+            .wave_resize_drag
+            .take()
+            .is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reset_waveform_height(&mut self, cx: &mut Context<Self>) {
+        self.subtitle_style.timeline.wave_resize_drag = None;
+        if self
+            .subtitle_style
+            .timeline
+            .waveform_height_px
+            .take()
+            .is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn begin_middle_drag(
+        &mut self,
+        anchor_x: f32,
+        anchor_y: f32,
+        anchor_fraction: f32,
+        track_width: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let duration = self.transport_duration();
+        if duration == 0 {
+            return;
+        }
+        let span = self.subtitle_style.timeline.resolved_span(duration);
+        self.subtitle_style.timeline.pan_drag = None;
+        self.subtitle_style.timeline.cue_drag = None;
+        self.subtitle_style.timeline.wave_resize_drag = None;
+        self.subtitle_style.scrub = None;
+        self.subtitle_style.drag_group.clear();
+        self.subtitle_style.timeline.middle_drag = Some(MiddleDragState {
+            anchor_x,
+            anchor_y,
+            anchor_start_ms: span.from,
+            anchor_len_ms: span.len,
+            anchor_fraction: anchor_fraction.clamp(0.0, 1.0),
+            track_width: track_width.max(1.0),
+            axis: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn update_middle_drag(
+        &mut self,
+        pointer_x: f32,
+        pointer_y: f32,
+        track_width: f32,
+    ) -> bool {
+        let duration = self.transport_duration();
+        let (changed, panned) = self.subtitle_style.timeline.apply_middle_drag(
+            pointer_x,
+            pointer_y,
+            track_width,
+            duration,
+        );
+        if panned && self.subtitle_style.playing {
+            self.subtitle_style.timeline.follow_playhead = false;
+        }
+        changed
+    }
+
+    pub(crate) fn finish_middle_drag(&mut self, cx: &mut Context<Self>) {
+        if self.subtitle_style.timeline.middle_drag.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// 开始一次字幕块拖拽：先提交行内编辑（原输入不合法则拒绝启动），
@@ -2194,7 +2350,7 @@ impl OneAsrApp {
             self.select_subtitle_cue(drag.ix, cx);
             self.subtitle_scroll
                 .scroll_to_item(drag.ix, ScrollStrategy::Center);
-            self.seek_to_ms(drag.orig_start_ms as i64, window, cx);
+            self.seek_to_cue_selection(drag.orig_start_ms as i64, window, cx);
             cx.notify();
             return true;
         }

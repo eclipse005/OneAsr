@@ -814,6 +814,7 @@ impl OneAsrApp {
         }
         self.cancel_subtitle_edit(cx);
         self.subtitle = None;
+        self.subtitle_style.suppress_karaoke = false;
         self.subtitle_edit_dirty = false;
         self.subtitle_pending_open = None;
         if let Some(find) = self.subtitle_find.as_mut() {
@@ -943,6 +944,7 @@ impl OneAsrApp {
                 self.cancel_subtitle_edit(cx);
                 let keep_media = matches!(request, SubtitleOpenRequest::External(_));
                 self.subtitle = Some(state);
+                self.subtitle_style.suppress_karaoke = false;
                 self.subtitle_style.local_style_scope = false;
                 // 成功载入（含换文档）后把文档样式同步回界面镜像。
                 self.sync_style_from_doc(cx);
@@ -1526,7 +1528,7 @@ impl OneAsrApp {
         else {
             return;
         };
-        self.seek_to_ms(cue.start_ms as i64, window, cx);
+        self.seek_to_cue_selection(cue.start_ms as i64, window, cx);
         let has_media = self.subtitle_style.video.is_some()
             || self
                 .subtitle
@@ -2410,7 +2412,7 @@ impl OneAsrApp {
                 .subtitle_state()
                 .and_then(|state| state.doc.get(cue_ix).map(|c| c.start_ms))
         {
-            self.seek_to_ms(start as i64, window, cx);
+            self.seek_to_cue_selection(start as i64, window, cx);
         }
         cx.notify();
     }
@@ -2846,7 +2848,7 @@ impl OneAsrApp {
         self.sync_style_from_doc(cx);
         self.subtitle_scroll
             .scroll_to_item(ix, ScrollStrategy::Center);
-        self.seek_to_ms(start as i64, window, cx);
+        self.seek_to_cue_selection(start as i64, window, cx);
         cx.notify();
     }
 
