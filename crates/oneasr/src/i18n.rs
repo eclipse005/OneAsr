@@ -1456,17 +1456,41 @@ pub mod L {
 
     pub const SC_SHEET_TITLE: Str = Str::new("快捷键", "Keyboard shortcuts");
     pub const SC_SHEET_CLOSE: Str = Str::new("关闭", "Close");
+    pub const SC_SHEET_ALL: Str = Str::new("全部", "All");
+    pub const SC_SHEET_CANCEL: Str = Str::new("取消", "Cancel");
+    pub const SC_SHEET_SAVE: Str = Str::new("保存", "Save");
     pub const SC_SHEET_CUSTOMIZED: Str = Str::new("已自定义", "Customized");
 
     pub const S_TAB_SHORTCUTS: Str = Str::new("快捷键", "Shortcuts");
     pub const S_SHORTCUTS_MANAGE: Str = Str::new("管理快捷键", "Manage shortcuts");
     pub const S_SHORTCUTS_HINT: Str = Str::new(
-        "点击按键可录制 · Esc 取消录制或关闭",
-        "Click a key to record · Esc cancels or closes",
+        "点击键帽录制，完成后点「保存」生效",
+        "Click a keycap to record, then save to apply",
     );
     pub const S_SHORTCUTS_RESET_ALL: Str = Str::new("恢复全部默认", "Reset all");
     pub const S_SHORTCUTS_RESET_ONE: Str = Str::new("恢复默认", "Reset to default");
-    pub const S_SHORTCUTS_RECORDING: Str = Str::new("录制中…", "Recording…");
+    pub const S_SHORTCUTS_RECORDING: Str = Str::new("请按键…", "Press key…");
+}
+
+/// 快捷键弹窗底栏状态文案：展示未保存改动数或总数。
+pub(crate) fn sc_sheet_status(dirty_count: usize, total: usize, lang: UiLang) -> String {
+    if dirty_count == 0 {
+        match lang {
+            UiLang::Zh => format!("共 {total} 项"),
+            UiLang::En => format!("{total} shortcuts"),
+        }
+    } else {
+        match lang {
+            UiLang::Zh => format!("已修改 {dirty_count} 项，尚未保存"),
+            UiLang::En => {
+                if dirty_count == 1 {
+                    "1 unsaved change".to_owned()
+                } else {
+                    format!("{dirty_count} unsaved changes")
+                }
+            }
+        }
+    }
 }
 
 /// 设置页「快捷键」入口行的说明：显示自定义数量与全局唤起键位。

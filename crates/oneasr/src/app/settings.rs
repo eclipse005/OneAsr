@@ -166,6 +166,28 @@ impl SettingsState {
     /// 只存设置页自己，不越界替热词页落盘：设置页的成功/失败提示
     /// 不能把另一页没保存的改动一并吞掉或撞成半提交。两页都要存走
     /// `Ctrl+S`（`save_all_dirty`）。
+    /// 单独保存快捷键映射：即使设置页有其它未保存改动，也不会顺手把它们一并落盘。
+    pub(crate) fn save_keybindings(
+        &mut self,
+        keybindings: std::collections::BTreeMap<String, String>,
+    ) -> (bool, AppEffects) {
+        let mut to_save = self.snapshot.clone();
+        to_save.keybindings = keybindings.clone();
+        let mut effects = AppEffects::notify();
+        match to_save.save() {
+            Ok(_) => {
+                self.snapshot.keybindings = keybindings.clone();
+                self.current.keybindings = keybindings;
+                effects.beep = Some(crate::sfx::Sfx::Click);
+                (
+                    true,
+                    effects.with_notice(Notice::ok(crate::i18n::t(L::SETTINGS_SAVED_OK))),
+                )
+            }
+            Err(err) => (false, effects.with_notice(Notice::error(err))),
+        }
+    }
+
     pub(crate) fn save(&mut self) -> AppEffects {
         let mut effects = AppEffects::notify();
         let notice = match self.current.save() {
@@ -521,11 +543,39 @@ impl OneAsrApp {
         self.apply_effects(effects, cx);
     }
 
+    pub(crate) fn shortcut_sheet_bindings(&self) -> &std::collections::BTreeMap<String, String> {
+        self.shortcut_sheet_draft
+            .as_ref()
+            .unwrap_or(&self.settings().keybindings)
+    }
+
+    pub(crate) fn shortcut_sheet_dirty_count(&self) -> usize {
+        let Some(draft) = self.shortcut_sheet_draft.as_ref() else {
+            return 0;
+        };
+        let saved = &self.settings().keybindings;
+        draft
+            .iter()
+            .filter(|(k, v)| saved.get(*k) != Some(*v))
+            .count()
+            + saved.keys().filter(|k| !draft.contains_key(*k)).count()
+    }
+
+    pub(crate) fn shortcut_sheet_dirty(&self) -> bool {
+        self.shortcut_sheet_draft
+            .as_ref()
+            .is_some_and(|draft| draft != &self.settings().keybindings)
+    }
+
     pub(crate) fn open_shortcut_sheet(&mut self, cx: &mut Context<Self>) {
         if self.shortcut_sheet_open {
             return;
         }
         self.shortcut_sheet_open = true;
+        self.shortcut_sheet_draft = Some(self.settings().keybindings.clone());
+        self.shortcut_sheet_group = None;
+        self.keybinding_recording = None;
+        self.keybinding_feedback = None;
         cx.notify();
     }
 
@@ -533,8 +583,7 @@ impl OneAsrApp {
         if self.shortcut_sheet_open {
             self.close_shortcut_sheet(cx);
         } else {
-            self.shortcut_sheet_open = true;
-            cx.notify();
+            self.open_shortcut_sheet(cx);
         }
     }
 
@@ -543,10 +592,45 @@ impl OneAsrApp {
             return false;
         }
         self.shortcut_sheet_open = false;
+        self.shortcut_sheet_draft = None;
         self.keybinding_recording = None;
         self.keybinding_feedback = None;
         cx.notify();
         true
+    }
+
+    pub(crate) fn set_shortcut_sheet_group(
+        &mut self,
+        group: Option<keymap::ShortcutGroup>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shortcut_sheet_group == group {
+            return;
+        }
+        self.shortcut_sheet_group = group;
+        self.keybinding_recording = None;
+        self.keybinding_feedback = None;
+        cx.notify();
+    }
+
+    pub(crate) fn save_shortcut_sheet(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(draft) = self.shortcut_sheet_draft.clone() else {
+            return false;
+        };
+        if draft == self.settings().keybindings {
+            self.close_shortcut_sheet(cx);
+            return true;
+        }
+        let (ok, effects) = self.settings.save_keybindings(draft);
+        self.apply_effects(effects, cx);
+        if ok {
+            self.shortcut_sheet_open = false;
+            self.shortcut_sheet_draft = None;
+            self.keybinding_recording = None;
+            self.keybinding_feedback = None;
+            cx.notify();
+        }
+        ok
     }
 
     pub(crate) fn begin_keybinding_record(
@@ -606,7 +690,7 @@ impl OneAsrApp {
         let default = keymap::default_chord(spec, platform);
         let is_default = chord.normalized_for(platform) == default.normalized_for(platform);
         let storage = chord.to_storage_string();
-        let mut candidate = self.settings().keybindings.clone();
+        let mut candidate = self.shortcut_sheet_bindings().clone();
         if is_default {
             candidate.remove(spec.id);
         } else {
@@ -630,37 +714,38 @@ impl OneAsrApp {
         }
         self.keybinding_recording = None;
         self.keybinding_feedback = None;
-        self.update_settings(cx, |s| {
-            if is_default {
-                s.keybindings.remove(spec.id);
-            } else {
-                s.keybindings.insert(spec.id.to_owned(), storage);
-            }
-        });
+        let saved = self.settings().keybindings.clone();
+        let draft = self.shortcut_sheet_draft.get_or_insert(saved);
+        if is_default {
+            draft.remove(spec.id);
+        } else {
+            draft.insert(spec.id.to_owned(), storage);
+        }
+        cx.notify();
         true
     }
 
     pub(crate) fn reset_keybinding(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.settings().keybindings.contains_key(id) {
+        if !self.shortcut_sheet_bindings().contains_key(id) {
             return;
         }
-        self.update_settings(cx, |s| {
-            s.keybindings.remove(id);
-        });
+        let saved = self.settings().keybindings.clone();
+        let draft = self.shortcut_sheet_draft.get_or_insert(saved);
+        draft.remove(id);
         if self.keybinding_recording.is_some_and(|active| active == id) {
             self.keybinding_recording = None;
             self.keybinding_feedback = None;
-            cx.notify();
         }
+        cx.notify();
     }
 
     pub(crate) fn reset_all_keybindings(&mut self, cx: &mut Context<Self>) {
-        if self.settings().keybindings.is_empty() {
+        if self.shortcut_sheet_bindings().is_empty() {
             return;
         }
-        self.update_settings(cx, |s| {
-            s.keybindings.clear();
-        });
+        let saved = self.settings().keybindings.clone();
+        let draft = self.shortcut_sheet_draft.get_or_insert(saved);
+        draft.clear();
         self.keybinding_recording = None;
         self.keybinding_feedback = None;
         cx.notify();

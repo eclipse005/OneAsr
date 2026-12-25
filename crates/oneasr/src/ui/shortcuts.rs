@@ -1,6 +1,5 @@
-//! 快捷键查看与改键浮层：直接由 `keymap::COMMANDS` 生成，键位实时读
-//! `settings.keybindings`，改键后无需重启即可生效。同时服务于设置页
-//! 「管理快捷键」入口与全局 `F1` / `Ctrl/Cmd+/`（及工具栏键盘按钮）。
+//! 快捷键查看与改键浮层：直接由 `keymap::COMMANDS` 生成，编辑先写入弹窗草稿，
+//! 点击底栏「保存」才单独落盘并热重载（不牵动设置页的其它未保存项）。
 
 use std::collections::BTreeMap;
 
@@ -48,9 +47,13 @@ pub(crate) fn layer(
     let exiting = !open;
     let ink = ink(cx);
     let lang = app.ui_lang();
-    let overrides = &app.settings().keybindings;
+    let bindings = app.shortcut_sheet_bindings();
+    let active_group = app.shortcut_sheet_group;
+    let dirty_count = app.shortcut_sheet_dirty_count();
+    let dirty = app.shortcut_sheet_dirty();
     let platform = ShortcutPlatform::current();
     let recording = app.keybinding_recording;
+
     let feedback_text = app
         .keybinding_feedback
         .as_ref()
@@ -68,71 +71,15 @@ pub(crate) fn layer(
     let feedback_label = feedback_text.clone().unwrap_or_default();
 
     let viewport = window.viewport_size();
-    let card_w = (f32::from(viewport.width) - 96.0).clamp(360.0, 860.0);
-    let scroll_h = (f32::from(viewport.height) - 180.0).clamp(180.0, 620.0);
-    let two_col = card_w >= 680.0;
-
-    let content = if two_col {
-        let left_groups = [ShortcutGroup::Playback, ShortcutGroup::Global];
-        let right_groups = [
-            ShortcutGroup::Proofreading,
-            ShortcutGroup::TimingAndSplit,
-            ShortcutGroup::SelectionAndNav,
-        ];
-        div()
-            .w_full()
-            .flex()
-            .items_start()
-            .gap(px(space::S7))
-            .child(
-                group_column(
-                    &left_groups,
-                    &ink,
-                    overrides,
-                    platform,
-                    lang,
-                    recording,
-                    exiting,
-                    cx,
-                )
-                .flex_1()
-                .min_w_0(),
-            )
-            .child(
-                group_column(
-                    &right_groups,
-                    &ink,
-                    overrides,
-                    platform,
-                    lang,
-                    recording,
-                    exiting,
-                    cx,
-                )
-                .flex_1()
-                .min_w_0(),
-            )
-    } else {
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(space::S3))
-            .child(group_column(
-                &ShortcutGroup::ALL,
-                &ink,
-                overrides,
-                platform,
-                lang,
-                recording,
-                exiting,
-                cx,
-            ))
-    };
+    let card_w = (f32::from(viewport.width) - 96.0).clamp(420.0, 720.0);
+    let scroll_h = (f32::from(viewport.height) - 290.0).clamp(200.0, 460.0);
 
     let header = div()
+        .px(px(space::S6))
+        .pt(px(space::S5))
+        .pb(px(space::S3))
         .flex()
-        .items_center()
+        .items_start()
         .gap(px(space::S3))
         .child(
             div()
@@ -140,7 +87,7 @@ pub(crate) fn layer(
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(px(4.0))
                 .child(
                     div()
                         .id("shortcut-sheet-title")
@@ -158,19 +105,6 @@ pub(crate) fn layer(
                 ),
         )
         .child(
-            div().flex_shrink_0().child(
-                btn::secondary("sc-reset-all")
-                    .small()
-                    .label(t(L::S_SHORTCUTS_RESET_ALL))
-                    .disabled(overrides.is_empty())
-                    .when(!exiting && !overrides.is_empty(), |el| {
-                        el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.reset_all_keybindings(cx);
-                        }))
-                    }),
-            ),
-        )
-        .child(
             btn::icon(
                 "shortcut-sheet-close",
                 IconName::Close,
@@ -184,10 +118,24 @@ pub(crate) fn layer(
             }),
         );
 
+    let tabs = group_tabs(active_group, &ink, lang, exiting, cx);
+
+    let visible_groups: Vec<ShortcutGroup> = match active_group {
+        Some(group) => vec![group],
+        None => ShortcutGroup::ALL.to_vec(),
+    };
+    let mut body = div().flex().flex_col().gap(px(space::S5)).min_w_0();
+    for group in visible_groups {
+        body = body.child(group_card(
+            group, &ink, bindings, platform, lang, recording, exiting, cx,
+        ));
+    }
+
     let feedback = div()
         .id("sc-feedback")
         .test_support()
-        .h(px(18.0))
+        .px(px(space::S6))
+        .h(px(22.0))
         .min_w_0()
         .flex()
         .items_center()
@@ -206,6 +154,75 @@ pub(crate) fn layer(
                 .child(feedback_label),
         );
 
+    let status_text = crate::i18n::sc_sheet_status(dirty_count, keymap::COMMANDS.len(), lang);
+    let footer = div()
+        .px(px(space::S6))
+        .py(px(space::S3))
+        .border_t_1()
+        .border_color(ink.border)
+        .bg(ink.bg.alpha(0.35))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(space::S3))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S3))
+                .min_w_0()
+                .child(
+                    btn::secondary("sc-reset-all")
+                        .small()
+                        .label(t(L::S_SHORTCUTS_RESET_ALL))
+                        .disabled(bindings.is_empty())
+                        .when(!exiting && !bindings.is_empty(), |el| {
+                            el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.reset_all_keybindings(cx);
+                            }))
+                        }),
+                )
+                .child(
+                    div()
+                        .id("shortcut-sheet-status")
+                        .test_support()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(fs::META))
+                        .text_color(if dirty { ink.warn } else { ink.faint })
+                        .child(status_text),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .gap(px(space::S2))
+                .child(
+                    btn::secondary("shortcut-sheet-cancel")
+                        .label(t(L::SC_SHEET_CANCEL))
+                        .when(!exiting, |el| {
+                            el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.close_shortcut_sheet(cx);
+                            }))
+                        }),
+                )
+                .child(
+                    btn::primary("shortcut-sheet-save")
+                        .icon(IconName::Save)
+                        .label(t(L::SC_SHEET_SAVE))
+                        .disabled(!dirty)
+                        .when(!exiting && dirty, |el| {
+                            el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.save_shortcut_sheet(cx);
+                            }))
+                        }),
+                ),
+        );
+
     let card = div()
         .id("shortcut-sheet")
         .test_support()
@@ -215,27 +232,30 @@ pub(crate) fn layer(
         .bg(ink.surface)
         .border_1()
         .border_color(ink.border)
-        .rounded(px(radius::CARD))
-        .shadow_md()
-        .p(px(space::S5))
+        .rounded(px(radius::PANEL))
+        .shadow_lg()
+        .overflow_hidden()
         .flex()
         .flex_col()
-        .gap(px(space::S2))
         .opacity(sample.progress.clamp(0.0, 1.0))
         .relative()
         .top(offset)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(header)
-        .child(feedback)
+        .child(tabs)
         .child(
             div()
                 .id("shortcut-sheet-scroll")
                 .test_support()
+                .px(px(space::S6))
+                .pb(px(space::S2))
                 .max_h(px(scroll_h))
                 .overflow_y_scroll()
-                .child(content),
+                .child(body),
         )
+        .child(feedback)
+        .child(footer)
         .when(!exiting, |el| el.occlude());
 
     div()
@@ -269,9 +289,113 @@ pub(crate) fn layer(
         .into_any_element()
 }
 
+fn group_tabs(
+    active: Option<ShortcutGroup>,
+    ink: &Ink,
+    lang: UiLang,
+    exiting: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
+    let mut row = div()
+        .px(px(space::S6))
+        .pb(px(space::S4))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(space::S2));
+    row = row.child(group_tab(
+        "shortcut-tab-all",
+        t(L::SC_SHEET_ALL),
+        keymap::COMMANDS.len(),
+        None,
+        active.is_none(),
+        ink,
+        exiting,
+        cx,
+    ));
+    for group in ShortcutGroup::ALL {
+        let count = keymap::COMMANDS
+            .iter()
+            .filter(|spec| spec.group == group)
+            .count();
+        row = row.child(group_tab(
+            ElementId::Name(format!("shortcut-tab-{group:?}").into()),
+            group.label().get(lang),
+            count,
+            Some(group),
+            active == Some(group),
+            ink,
+            exiting,
+            cx,
+        ));
+    }
+    row
+}
+
 #[allow(clippy::too_many_arguments)]
-fn group_column(
-    groups: &[ShortcutGroup],
+fn group_tab(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    count: usize,
+    target: Option<ShortcutGroup>,
+    selected: bool,
+    ink: &Ink,
+    exiting: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(label)
+        .cursor_pointer()
+        .h(px(28.0))
+        .px(px(space::S3))
+        .rounded_full()
+        .border_1()
+        .border_color(if selected {
+            ink.accent.alpha(0.35)
+        } else {
+            ink.border
+        })
+        .bg(if selected {
+            ink.accent_soft
+        } else {
+            ink.raised.alpha(0.6)
+        })
+        .hover(|s| s.bg(if selected { ink.accent_soft } else { ink.hover }))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(px(fs::META))
+        .font_weight(if selected {
+            FontWeight(600.0)
+        } else {
+            FontWeight(500.0)
+        })
+        .text_color(if selected { ink.accent_fg } else { ink.muted })
+        .child(label)
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_features(crate::design::tabular())
+                .text_color(if selected {
+                    ink.accent_fg.alpha(0.8)
+                } else {
+                    ink.faint
+                })
+                .child(count.to_string()),
+        )
+        .when(!exiting, |el| {
+            el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_shortcut_sheet_group(target, cx);
+            }))
+        })
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn group_card(
+    group: ShortcutGroup,
     ink: &Ink,
     overrides: &BTreeMap<String, String>,
     platform: ShortcutPlatform,
@@ -280,36 +404,54 @@ fn group_column(
     exiting: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    let mut col = div().flex().flex_col().gap(px(space::S3)).min_w_0();
-    for group in groups {
-        let mut rows = div().flex().flex_col().gap(px(2.0)).min_w_0();
-        for spec in keymap::COMMANDS.iter().filter(|spec| spec.group == *group) {
-            rows = rows.child(command_row(
-                spec, ink, overrides, platform, lang, recording, exiting, cx,
-            ));
-        }
-        col = col.child(
+    let specs: Vec<&'static CommandSpec> = keymap::COMMANDS
+        .iter()
+        .filter(|spec| spec.group == group)
+        .collect();
+    let mut list = div()
+        .w_full()
+        .rounded(px(radius::CARD))
+        .border_1()
+        .border_color(ink.border)
+        .bg(ink.bg.alpha(0.45))
+        .overflow_hidden()
+        .flex()
+        .flex_col();
+    for (ix, spec) in specs.iter().enumerate() {
+        let is_last = ix + 1 == specs.len();
+        list = list.child(command_row(
+            spec, ink, overrides, platform, lang, recording, exiting, is_last, cx,
+        ));
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(space::S2))
+        .min_w_0()
+        .child(
             div()
+                .id(ElementId::Name(format!("shortcut-group-{group:?}").into()))
+                .test_support()
+                .px(px(2.0))
                 .flex()
-                .flex_col()
-                .gap(px(space::S1))
-                .min_w_0()
+                .items_center()
+                .justify_between()
                 .child(
                     div()
-                        .id(ElementId::Name(format!("shortcut-group-{group:?}").into()))
-                        .test_support()
-                        .pb(px(space::S1))
-                        .border_b_1()
-                        .border_color(ink.border)
                         .text_size(px(fs::META))
                         .font_weight(FontWeight(600.0))
-                        .text_color(ink.fg)
+                        .text_color(ink.muted)
                         .child(group.label().get(lang)),
                 )
-                .child(rows),
-        );
-    }
-    col
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .font_features(crate::design::tabular())
+                        .text_color(ink.faint)
+                        .child(specs.len().to_string()),
+                ),
+        )
+        .child(list)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -321,6 +463,7 @@ fn command_row(
     lang: UiLang,
     recording: Option<&'static str>,
     exiting: bool,
+    is_last: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let chord = keymap::effective_chord(spec, overrides, platform);
@@ -342,26 +485,29 @@ fn command_row(
     div()
         .id(ElementId::Name(format!("shortcut-row-{}", spec.id).into()))
         .test_support()
-        .h(px(22.0))
+        .h(px(42.0))
+        .px(px(space::S4))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(space::S2))
+        .gap(px(space::S3))
         .min_w_0()
+        .when(!is_last, |el| el.border_b_1().border_color(ink.border))
+        .hover(|s| s.bg(ink.hover.alpha(0.45)))
         .child(
             div()
                 .min_w_0()
                 .flex_1()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(space::S2))
                 .child(
                     div()
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(px(fs::META))
+                        .text_size(px(fs::BODY))
                         .text_color(ink.fg)
                         .child(spec.label.get(lang)),
                 )
@@ -373,8 +519,8 @@ fn command_row(
                         .test_support()
                         .aria_label(t(L::SC_SHEET_CUSTOMIZED))
                         .flex_shrink_0()
-                        .size(px(5.0))
-                        .rounded(px(radius::PILL))
+                        .size(px(6.0))
+                        .rounded_full()
                         .bg(ink.accent)
                         .opacity(if customized { 1.0 } else { 0.0 }),
                 ),
@@ -384,7 +530,7 @@ fn command_row(
                 .flex()
                 .items_center()
                 .flex_shrink_0()
-                .gap(px(space::S1))
+                .gap(px(space::S2))
                 .when(!alias_text.is_empty(), |el| {
                     el.child(
                         div()
@@ -392,6 +538,10 @@ fn command_row(
                                 format!("shortcut-alias-{}", spec.id).into(),
                             ))
                             .test_support()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(radius::PILL))
+                            .bg(ink.raised)
                             .text_size(px(fs::META))
                             .text_color(ink.faint)
                             .whitespace_nowrap()
@@ -400,18 +550,26 @@ fn command_row(
                 })
                 .child(
                     btn::secondary(ElementId::Name(format!("sc-record-{}", spec.id).into()))
-                        .xsmall()
-                        .h(px(22.0))
-                        .min_w(px(56.0))
-                        .px(px(space::S2))
+                        .small()
+                        .h(px(28.0))
+                        .min_w(px(64.0))
+                        .px(px(space::S3))
                         .font_features(crate::design::tabular())
                         .label(button_label)
                         .disabled(!spec.editable)
-                        .when(is_recording || customized, |b| {
-                            b.border_color(ink.accent)
-                                .text_color(ink.accent_fg)
-                                .bg(ink.accent_soft)
+                        .bg(if is_recording || customized {
+                            ink.accent_soft
+                        } else {
+                            ink.surface
                         })
+                        .border_color(if is_recording {
+                            ink.accent
+                        } else if customized {
+                            ink.accent.alpha(0.45)
+                        } else {
+                            ink.control
+                        })
+                        .when(is_recording || customized, |b| b.text_color(ink.accent_fg))
                         .tooltip(button_tip)
                         .when(!exiting && spec.editable, |b| {
                             b.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -426,8 +584,8 @@ fn command_row(
                         reset_label,
                     )
                     .small()
-                    .w(px(22.0))
-                    .h(px(22.0))
+                    .w(px(26.0))
+                    .h(px(26.0))
                     .disabled(!customized)
                     .opacity(if customized { 1.0 } else { 0.0 })
                     .when(!exiting && customized, |b| {

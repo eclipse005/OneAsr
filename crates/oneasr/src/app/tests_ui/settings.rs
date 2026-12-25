@@ -748,10 +748,15 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
             "点击设置页「管理快捷键」应弹出统一快捷键浮层"
         );
         window.find("shortcut-sheet");
+        window.find("shortcut-tab-all");
+        window.find("shortcut-tab-Playback");
         window.find("sc-record-play-toggle");
         window.find("sc-reset-all");
+        window.find("shortcut-sheet-cancel");
+        window.find("shortcut-sheet-save");
+        assert!(!app.read(cx).shortcut_sheet_dirty());
 
-        // 点击进入录制，再按单个字母：记录成功并立刻标脏。
+        // 点击进入录制，再按单个字母：只写入弹窗草稿，不污染设置页脏状态。
         window.click("sc-record-play-toggle", cx);
         window.render_frame(cx);
         assert_eq!(app.read(cx).keybinding_recording, Some("play-toggle"));
@@ -760,29 +765,38 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
         assert_eq!(app.read(cx).keybinding_recording, None);
         assert_eq!(
             app.read(cx)
-                .settings()
-                .keybindings
+                .shortcut_sheet_bindings()
                 .get("play-toggle")
                 .map(String::as_str),
             Some("p")
         );
-        assert!(app.read(cx).settings_dirty(), "录制成功应标记设置未保存");
+        assert_eq!(
+            app.read(cx).settings().keybindings.get("play-toggle"),
+            None,
+            "点「保存」前不能写入正式设置"
+        );
+        assert!(!app.read(cx).settings_dirty(), "快捷键草稿不应把设置页标脏");
+        assert!(app.read(cx).shortcut_sheet_dirty());
+        assert_eq!(app.read(cx).shortcut_sheet_dirty_count(), 1);
         assert_eq!(
             window.find("sc-record-play-toggle").label(),
             Some("P"),
-            "录制后按键按钮应显示新键位"
+            "录制后按键按钮应显示草稿新键位"
         );
 
-        // Esc 取消录制，不写入。
+        // Esc 取消录制，不写入草稿。
         window.click("sc-record-seek-back", cx);
         window.render_frame(cx);
         assert_eq!(app.read(cx).keybinding_recording, Some("seek-back"));
         window.press("escape", cx);
         window.render_frame(cx);
         assert_eq!(app.read(cx).keybinding_recording, None);
-        assert_eq!(app.read(cx).settings().keybindings.get("seek-back"), None);
+        assert_eq!(
+            app.read(cx).shortcut_sheet_bindings().get("seek-back"),
+            None
+        );
 
-        // 冲突：seek-back 录成 p（与 play-toggle 的覆盖冲突），拒绝写入并保留录制。
+        // 冲突：seek-back 录成 p（与草稿里 play-toggle 的覆盖冲突），拒绝写入并保留录制。
         window.click("sc-record-seek-back", cx);
         window.render_frame(cx);
         window.press("p", cx);
@@ -793,9 +807,9 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
             "冲突后仍停在录制态，等用户重按或 Esc"
         );
         assert_eq!(
-            app.read(cx).settings().keybindings.get("seek-back"),
+            app.read(cx).shortcut_sheet_bindings().get("seek-back"),
             None,
-            "冲突键位不能写入设置"
+            "冲突键位不能写入草稿"
         );
         assert!(matches!(
             app.read(cx).keybinding_feedback,
@@ -814,7 +828,9 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
         window.press("escape", cx);
         window.render_frame(cx);
 
-        // 允许在输入框内生效的命令（CueEditing）不能录成裸字母，避免抢走输入。
+        // 切到「校对」标签：允许在输入框内生效的命令（CueEditing）不能录成裸字母。
+        window.click("shortcut-tab-Proofreading", cx);
+        window.render_frame(cx);
         window.click("sc-record-cue-continue-next", cx);
         window.render_frame(cx);
         window.press("k", cx);
@@ -827,7 +843,9 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
             ))
         ));
         assert_eq!(
-            app.read(cx).settings().keybindings.get("cue-continue-next"),
+            app.read(cx)
+                .shortcut_sheet_bindings()
+                .get("cue-continue-next"),
             None
         );
 
@@ -849,8 +867,9 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
         window.press("escape", cx);
         window.render_frame(cx);
 
-        // Ctrl/Cmd+T 在录制态被记录而不是触发别处快捷键；
-        // offset-panel 的默认键位就是 Ctrl/Cmd+T，录回默认即从稀疏覆盖表移除。
+        // 切到「时间与拆分」：offset-panel 默认键位就是 Ctrl/Cmd+T，录回默认即从草稿移除。
+        window.click("shortcut-tab-TimingAndSplit", cx);
+        window.render_frame(cx);
         let ctrl_t = format!("{mod_key}-t");
         window.click("sc-record-offset-panel", cx);
         window.render_frame(cx);
@@ -858,11 +877,13 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
         window.render_frame(cx);
         assert_eq!(app.read(cx).keybinding_recording, None);
         assert_eq!(
-            app.read(cx).settings().keybindings.get("offset-panel"),
+            app.read(cx).shortcut_sheet_bindings().get("offset-panel"),
             None
         );
 
-        // 再录一个非默认键位，供「恢复全部默认」用例验证。
+        // 切回「播放」，再录一个非默认键位，验证单项重置与全部重置。
+        window.click("shortcut-tab-Playback", cx);
+        window.render_frame(cx);
         window.click("sc-record-seek-forward", cx);
         window.render_frame(cx);
         window.press("shift-y", cx);
@@ -870,8 +891,7 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
         assert_eq!(app.read(cx).keybinding_recording, None);
         assert_eq!(
             app.read(cx)
-                .settings()
-                .keybindings
+                .shortcut_sheet_bindings()
                 .get("seek-forward")
                 .map(String::as_str),
             Some("shift-y")
@@ -880,28 +900,93 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
         // 单条恢复默认。
         window.click("sc-reset-play-toggle", cx);
         window.render_frame(cx);
-        assert_eq!(app.read(cx).settings().keybindings.get("play-toggle"), None);
+        assert_eq!(
+            app.read(cx).shortcut_sheet_bindings().get("play-toggle"),
+            None
+        );
         assert!(
             app.read(cx)
-                .settings()
-                .keybindings
+                .shortcut_sheet_bindings()
                 .contains_key("seek-forward")
         );
 
         // 恢复全部默认。
         window.click("sc-reset-all", cx);
         window.render_frame(cx);
-        assert!(app.read(cx).settings().keybindings.is_empty());
+        assert!(app.read(cx).shortcut_sheet_bindings().is_empty());
         assert_eq!(window.find("sc-record-play-toggle").label(), Some("Space"));
 
-        // 非录制态按 Esc 关闭弹窗；录制态关闭时也会一并清理录制态。
+        // 录制态关闭时一并清理录制态与草稿；点「取消」丢弃草稿。
         window.click("sc-record-play-toggle", cx);
         window.render_frame(cx);
-        assert_eq!(app.read(cx).keybinding_recording, Some("play-toggle"));
-        window.click("shortcut-sheet-close", cx);
+        window.press("p", cx);
+        window.render_frame(cx);
+        window.click("sc-record-seek-back", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).keybinding_recording, Some("seek-back"));
+        window.click("shortcut-sheet-cancel", cx);
         window.render_frame(cx);
         assert!(!app.read(cx).shortcut_sheet_open);
         assert_eq!(app.read(cx).keybinding_recording, None);
+        assert!(app.read(cx).shortcut_sheet_draft.is_none());
+        assert!(
+            app.read(cx).settings().keybindings.is_empty(),
+            "取消弹窗必须丢弃草稿"
+        );
+    })
+    .unwrap();
+
+    // 等退场动画收尾，再测弹窗内「保存」单独落盘且不把设置页其它未保存改动一并保存。
+    cx.executor()
+        .advance_clock(crate::design::motion::DUR_EXIT * 2);
+    cx.run_until_parked();
+    let sound_before = cx.update(|cx| app.read(cx).settings_snapshot().sound);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| s.sound = !sound_before);
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(app.read(cx).settings_dirty());
+        window.click("settings-shortcuts-open", cx);
+        window.render_frame(cx);
+        window.click("sc-record-play-toggle", cx);
+        window.render_frame(cx);
+        window.press("p", cx);
+        window.render_frame(cx);
+        window.click("shortcut-sheet-save", cx);
+        window.render_frame(cx);
+        assert!(
+            !app.read(cx).shortcut_sheet_open,
+            "点「保存」成功后应关闭弹窗"
+        );
+        assert_eq!(
+            app.read(cx)
+                .settings()
+                .keybindings
+                .get("play-toggle")
+                .map(String::as_str),
+            Some("p")
+        );
+        assert_eq!(
+            app.read(cx)
+                .settings_snapshot()
+                .keybindings
+                .get("play-toggle")
+                .map(String::as_str),
+            Some("p"),
+            "弹窗保存必须直接更新快照并落盘"
+        );
+        assert_eq!(
+            app.read(cx).settings_snapshot().sound,
+            sound_before,
+            "弹窗保存快捷键不能顺手把设置页的其它未保存改动落盘"
+        );
+        assert!(
+            app.read(cx).settings_dirty(),
+            "设置页原先未保存的 sound 改动仍应保持脏状态"
+        );
     })
     .unwrap();
 }
