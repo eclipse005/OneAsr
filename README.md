@@ -102,7 +102,7 @@ Four main views at default window size:
 - **Four ASR families**: `Cohere Transcribe 2.0` (recommended — `2B` Standard/Quantized plus a smaller `Nano`, the default choice, 14 languages, built-in word timestamps), `Qwen3-ASR` (`0.6B` / `1.7B`, 30 languages), `Fluid Speech Pro` (25 European languages, built-in word timestamps & optional Clean mode), and `SenseVoiceSmall` (lightweight 5-language CJK/EN).
 - **Two local aligners**: `Qwen3-ForcedAligner-Ultra` (default, 11 languages) and `omniASR-CTC-300M-v2` (frame-synchronous, 1,600+ languages).
 - **Model-aware language menus**: dynamically lists only languages supported by your active model stack, plus Auto-detect.
-- **Chinese script conversion & hotwords**: output original, Simplified, or Traditional Chinese without affecting timing; optional hotword lists for Qwen3-ASR Chinese tasks (separate ~940 MB helper model).
+- **Chinese script conversion & hotwords**: output original, Simplified, or Traditional Chinese without affecting timing; optional hotword lists for Qwen3-ASR Chinese tasks (separate ~937 MB helper model).
 
 **Subtitles & Workflow**
 - **Word-level timing & smart segmentation**: accurate word timestamps instead of coarse segment estimates.
@@ -125,7 +125,7 @@ No weights are bundled with the installer. Download them on demand from the **Mo
 | [Fluid Speech Pro](https://modelscope.cn/models/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 European (EN, FR, DE, ES, IT, PT, RU, NL…) | EN / EU `4.5` | `4.5` | European languages; fastest end-to-end subtitles |
 | [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 (ZH, YUE, EN, JA, KO, FR, DE, ES, PT, RU…) | EN `4.0` · ZH `4.5` | `3.5` | Cantonese (Cohere has none) and lighter batches; 4 GB+ VRAM |
 | [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 30 (same as above) | EN `4.5` · ZH `5.0` | `3.0` | Long Chinese audio, dialects, noisy rooms; 6 GB+ VRAM |
-| [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | 5 (ZH, YUE, EN, JA, KO) | EN `3.0` · ZH `4.0` | `5.0` | Lightweight CPU / low-VRAM runs; Qwen hotword pass |
+| [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 937 MB | 5 (ZH, YUE, EN, JA, KO) | EN `3.0` · ZH `4.0` | `5.0` | Lightweight CPU / low-VRAM runs; Qwen hotword pass |
 
 **Aligners**
 

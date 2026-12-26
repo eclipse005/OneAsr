@@ -611,7 +611,13 @@ fn sensevoice_banner(
             btn::secondary("hotword-model-download")
                 .small()
                 .icon(IconName::Download)
-                .label(t(L::HW_MODEL_DOWNLOAD))
+                .label(format!(
+                    "{} {}",
+                    t(L::MODELS_ACT_DOWNLOAD),
+                    crate::i18n::format_size(oneasr_core::model::model_total_bytes(
+                        ModelId::SenseVoiceSmall
+                    ))
+                ))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.download_model_id(ModelId::SenseVoiceSmall, cx);
                 })),

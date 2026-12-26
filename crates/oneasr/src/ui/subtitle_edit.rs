@@ -3040,6 +3040,16 @@ fn empty_body(
                     this.pick_subtitle_open(cx);
                 })),
         );
+    if recent.is_empty() {
+        column = column.child(
+            div()
+                .id("se-format-hint")
+                .test_support()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(t(L::SE_FORMAT_HINT)),
+        );
+    }
     for (ix, (request, name, created_at)) in recent.into_iter().enumerate() {
         column = column.child(recent_row(ix, request, name, created_at, ink, cx));
     }

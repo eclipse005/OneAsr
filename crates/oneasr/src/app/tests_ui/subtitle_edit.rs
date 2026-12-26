@@ -35,6 +35,10 @@ fn subtitle_editor_empty_state_without_document(cx: &mut TestAppContext) {
             "空态应只留一个导入字幕主按钮"
         );
         assert!(
+            window.try_find("se-format-hint").is_some(),
+            "导入前要能看见支持的格式"
+        );
+        assert!(
             window.try_find("se-empty-title").is_none(),
             "空态大白卡标题应已去掉"
         );
@@ -333,6 +337,14 @@ fn subtitle_editor_opens_external_srt_edits_and_undoes(cx: &mut TestAppContext) 
         cx.update(|cx| { app.read(cx).subtitle_state().map(|state| state.doc.len()) }),
         Some(2),
         "撤销删除应恢复条目数"
+    );
+    assert!(
+        cx.update(|cx| app
+            .read(cx)
+            .notice
+            .as_ref()
+            .is_none_or(|n| n.text != crate::i18n::t(crate::i18n::L::SE_CUE_DELETED))),
+        "撤销后不能继续显示删除成功"
     );
     assert_eq!(
         cx.update(|cx| {

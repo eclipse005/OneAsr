@@ -321,6 +321,10 @@ pub mod L {
         "Style isn't saved yet; Save opens Save as (ASS)",
     );
     pub const SE_IMPORT_SUBTITLES: Str = Str::new("导入字幕…", "Import subtitles…");
+    pub const SE_FORMAT_HINT: Str = Str::new(
+        "可拖入 SRT、VTT 或 ASS 字幕",
+        "Drop an SRT, VTT or ASS file here",
+    );
     pub const SE_IMPORT_HINT: Str = Str::new(
         "支持 SRT、VTT 与 ASS 卡拉OK（保留逐字时间）；ASS 其它复杂特效不保留",
         "Supports SRT, VTT, and ASS karaoke (word timing kept); other ASS effects are not kept",
@@ -771,7 +775,6 @@ pub mod L {
     pub const HW_WORD_COPIED: Str = Str::new("已复制这个词", "Word copied");
     pub const HW_REMOVE_WORD: Str = Str::new("删除这个词", "Remove word");
     pub const HW_DEFAULT_BADGE: Str = Str::new("默认组", "Default group");
-    pub const HW_MODEL_DOWNLOAD: Str = Str::new("下载 940 MB", "Download 940 MB");
     pub const HW_UNNAMED: Str = Str::new("未命名", "Untitled");
     pub const HW_DELETE_GROUP: Str = Str::new("删除这个词组", "Delete this group");
     pub const HW_DELETE_GROUP_TIP: Str = Str::new(
@@ -882,7 +885,7 @@ pub mod L {
     pub const S_HAN: Str = Str::new("中文字形", "Chinese script");
     pub const S_HAN_SIMPLIFIED: Str = Str::new("简体", "Simplified");
     pub const S_HAN_TRADITIONAL: Str = Str::new("繁体", "Traditional");
-    pub const S_SEGMENT: Str = Str::new("字幕长度", "Segment length");
+    pub const S_SEGMENT: Str = Str::new("字幕长度", "Subtitle length");
     pub const S_SEG_SHORT: Str = Str::new("短", "Short");
     pub const S_SEG_NORMAL: Str = Str::new("标准", "Normal");
     pub const S_SEG_LOOSE: Str = Str::new("宽松", "Loose");
@@ -1054,10 +1057,13 @@ pub mod L {
     );
 
     pub const ADD_MEDIA_FILTER: Str = Str::new("音视频", "Media");
-    pub const QUEUE_MEDIA_ONLY_NOTICE: Str = Str::new(
-        "语音转录仅支持音视频；文稿请到「文稿匹配」添加",
-        "Transcription accepts media only; add scripts in Script matching",
+    pub const MATCH_CTC_OPEN: Str = Str::new("查看 CTC 时间轴模型", "View CTC timing model");
+    pub const MATCH_CTC_MISSING: Str = Str::new(
+        "文稿匹配需要 CTC，前往下载",
+        "Script matching needs CTC · View download",
     );
+    pub const QUEUE_MEDIA_ONLY_NOTICE: Str =
+        Str::new("请在「文稿匹配」添加文稿", "Add scripts in Script matching");
     pub const DROP_NOTHING_ADDED: Str = Str::new(
         "没有可添加的文件：支持音视频与 TXT / SRT / VTT / ASS 文稿，已在队列里的会跳过",
         "Nothing to add: media and TXT / SRT / VTT / ASS scripts are accepted; items already in the queue are skipped",
@@ -1571,13 +1577,13 @@ pub(crate) fn sc_sheet_status(dirty_count: usize, total: usize, lang: UiLang) ->
 pub(crate) fn sc_settings_summary(count: usize, chord: &str, lang: UiLang) -> String {
     if count == 0 {
         match lang {
-            UiLang::Zh => format!("查看并自定义键盘快捷键（{chord} / F1 随时打开）"),
-            UiLang::En => format!("View and customize shortcuts ({chord} / F1 anytime)"),
+            UiLang::Zh => format!("查看并自定义键盘快捷键（按 {chord} 或 F1 打开）"),
+            UiLang::En => format!("View and customize shortcuts ({chord} or F1)"),
         }
     } else {
         match lang {
-            UiLang::Zh => format!("已自定义 {count} 项（{chord} / F1 随时打开）"),
-            UiLang::En => format!("{count} customized ({chord} / F1 anytime)"),
+            UiLang::Zh => format!("已自定义 {count} 项（按 {chord} 或 F1 打开）"),
+            UiLang::En => format!("{count} customized ({chord} or F1)"),
         }
     }
 }
@@ -1762,8 +1768,10 @@ pub fn engine_reason(reason: &str) -> &'static str {
 pub(crate) fn hw_model_missing_in(lang: UiLang) -> String {
     let name = ModelId::SenseVoiceSmall.label(lang);
     match lang {
-        UiLang::Zh => format!("热词模型未就绪：{name}"),
-        UiLang::En => format!("Hotword model missing: {name}"),
+        UiLang::Zh => format!("可先编辑词组。Qwen 中文转写启用热词需下载：{name}"),
+        UiLang::En => {
+            format!("Edit groups now. Qwen needs {name} for Chinese hotwords.")
+        }
     }
 }
 
@@ -2372,10 +2380,10 @@ pub fn setup_variant_hint(lang: UiLang) -> &'static str {
 }
 
 pub fn format_size(bytes: u64) -> String {
-    if bytes >= 1 << 30 {
-        format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
+    if bytes >= 1_000_000_000 {
+        format!("{:.1} GB", bytes as f64 / 1_000_000_000.0)
     } else {
-        format!("{} MB", bytes / (1 << 20))
+        format!("{} MB", bytes / 1_000_000)
     }
 }
 
@@ -2846,6 +2854,12 @@ mod tests {
     use super::*;
     use oneasr_core::ModelId;
     use oneasr_core::update::UpdateError;
+
+    #[test]
+    fn model_download_size_uses_decimal_units() {
+        assert_eq!(format_size(915_000_000), "915 MB");
+        assert_eq!(format_size(4_300_000_000), "4.3 GB");
+    }
 
     #[test]
     fn hotword_model_banner_uses_canonical_model_label() {

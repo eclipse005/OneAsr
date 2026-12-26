@@ -1157,3 +1157,106 @@ fn model_card_keeps_sibling_download_visible_and_disables_folder_menu(cx: &mut T
     })
     .expect("inspect disabled folder menu items");
 }
+
+#[gpui_kit::test]
+fn native_timing_counts_one_download(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.update_settings(cx, |s| {
+                let id = oneasr_core::ModelId::CohereTranscribeNano;
+                s.select_asr_model(id);
+                s.set_model_dir(id, dir.join("missing-nano"));
+            });
+        })
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let summary = crate::i18n::models_ready_summary(0, 1);
+        assert_eq!(
+            w.find("queue-readiness").label(),
+            Some(summary.as_str()),
+            "内置时间轴只需下载一份模型"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn script_status_targets_ctc_and_dismisses_media_hint(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    clear_rows(cx, &app);
+    let script = dir.join("only.txt");
+    std::fs::write(&script, "hello").unwrap();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.update_settings(cx, |s| {
+                s.set_model_dir(
+                    oneasr_core::plan::TRANSCRIPT_ALIGNER,
+                    dir.join("missing-ctc"),
+                )
+            });
+            app.add_paths(vec![script], cx);
+        })
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nav-transcript", cx);
+        w.render_frame(cx);
+        assert!(
+            w.try_find("script-ctc-status").is_some(),
+            "文稿页应显示 CTC 状态"
+        );
+        assert!(
+            app.read(cx)
+                .notice
+                .as_ref()
+                .is_none_or(|n| n.text != crate::i18n::t(crate::i18n::L::QUEUE_MEDIA_ONLY_NOTICE))
+        );
+        w.click("script-ctc-status", cx);
+        w.render_frame(cx);
+        assert_eq!(app.read(cx).screen, crate::ui::Screen::Models);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn hotword_download_matches_model_catalog(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestQueryExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let id = oneasr_core::ModelId::SenseVoiceSmall;
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Hotwords;
+            app.update_settings(cx, |s| s.set_model_dir(id, dir.join("missing-sensevoice")));
+        })
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let size = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
+        let label = format!(
+            "{} {size}",
+            crate::i18n::t(crate::i18n::L::MODELS_ACT_DOWNLOAD)
+        );
+        assert!(
+            w.try_find_by_label(&label).is_some(),
+            "热词下载应显示 {label}"
+        );
+    })
+    .unwrap();
+}

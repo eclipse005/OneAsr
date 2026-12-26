@@ -1672,11 +1672,13 @@ impl OneAsrApp {
             }
             self.clamp_subtitle_selection(cx);
             self.clamp_playhead_to_duration();
-            self.notice = Some(Notice::info(if count == 1 {
+            let mut notice = Notice::info(if count == 1 {
                 crate::i18n::t(L::SE_CUE_DELETED).to_owned()
             } else {
                 crate::i18n::se_cues_deleted(count)
-            }));
+            });
+            notice.channel = Some("subtitle-delete");
+            self.notice = Some(notice);
         }
         cx.notify();
     }
@@ -1988,6 +1990,13 @@ impl OneAsrApp {
             && state.doc.undo()
         {
             state.refresh_measurement();
+            if self
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.channel == Some("subtitle-delete"))
+            {
+                self.notice = None;
+            }
         }
         // 撤销可能回退样式：同步镜像，预览/检查器立刻跟上文档。
         self.clamp_subtitle_selection(cx);

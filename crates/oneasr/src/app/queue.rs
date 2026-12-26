@@ -1008,16 +1008,19 @@ impl QueueState {
         }
         if scripts_ignored && !saw_error {
             let mut warn = Notice::warn(crate::i18n::t(L::QUEUE_MEDIA_ONLY_NOTICE));
+            warn.channel = Some("queue-media-only");
             if added > 0 {
                 warn = warn.with_detail(crate::i18n::tasks_added(added));
             }
             effects.notice = Some(warn);
         } else if added > 0 && !saw_error {
-            effects.notice = Some(Notice::info(if paired > 0 {
+            let mut notice = Notice::info(if paired > 0 {
                 crate::i18n::script_paired(paired)
             } else {
                 crate::i18n::tasks_added(added)
-            }));
+            });
+            notice.channel = Some("queue-import");
+            effects.notice = Some(notice);
         } else if added == 0
             && paired == 0
             && !saw_error

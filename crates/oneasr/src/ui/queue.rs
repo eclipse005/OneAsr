@@ -357,11 +357,10 @@ fn matched_only_empty(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -
 
 fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Option<AnyElement> {
     let (asr, align) = app.engine_status();
-    let total = if align.skipped.is_some() { 1 } else { 2 };
-    let ready = [asr.ready, align.ready]
-        .iter()
-        .filter(|ready| **ready)
-        .count();
+    // 内置时间轴与转写共用一份权重，按实际需要的模型数计数。
+    let external = align.skipped.is_none() && !app.settings().uses_native_timestamps();
+    let total = 1 + usize::from(external);
+    let ready = usize::from(asr.ready) + usize::from(external && align.ready);
     if ready == total {
         return None;
     }
@@ -369,6 +368,7 @@ fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> O
     Some(
         div()
             .id("queue-readiness")
+            .aria_label(crate::i18n::models_ready_summary(ready, total))
             .test_support()
             .w_full()
             .max_w(px(560.0))

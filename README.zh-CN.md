@@ -102,7 +102,7 @@
 - **四大转写模型家族**：`Cohere Transcribe 2.0`（**推荐**——`2B` 标准版/量化版与更小的 `Nano`，默认选用 `Nano`，14 语，自带词级时间轴）、`Qwen3-ASR`（`0.6B` / `1.7B`，30 语）、`Fluid Speech Pro`（25 种欧洲语言，自带词级时间轴与精简口语 Clean 模式）、`SenseVoiceSmall`（中粤英日韩轻量模型）。
 - **双本地时间轴模型**：`Qwen3-ForcedAligner-Ultra`（默认，11 语）与 `omniASR-CTC-300M-v2`（帧同步，1600+ 语），随时在模型页切换。
 - **动态语言筛选**：菜单只展示当前模型组合实际支持的语种，并支持自动检测。
-- **简繁转换与热词**：支持原文 / 简体 / 繁体输出（仅中粤语，不影响时间轴）；支持为 Qwen3-ASR 中文任务配置热词词表（需另下约 940 MB 辅助模型）。
+- **简繁转换与热词**：支持原文 / 简体 / 繁体输出（仅中粤语，不影响时间轴）；支持为 Qwen3-ASR 中文任务配置热词词表（需另下约 937 MB 辅助模型）。
 
 **专业字幕 · 高效工作流**
 - **词级时间轴 + 智能断句**：精准到字/词的时间对齐，而非整段估算。
@@ -125,7 +125,7 @@
 | [Fluid Speech Pro](https://modelscope.cn/models/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 种欧洲语言（英、法、德、西、意、葡、俄、荷等） | 英 / 欧语 `4.5` | `4.5` | 欧洲语言；最快出字幕 |
 | [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 种（中、粤、英、日、韩、法、德、西、葡、俄等） | 英文 `4.0` · 中文 `4.5` | `3.5` | 粤语（Cohere 不支持）与轻量批量；4 GB+ 显存 |
 | [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 30 种（同上） | 英文 `4.5` · 中文 `5.0` | `3.0` | 中文长音频、方言、嘈杂环境；6 GB+ 显存 |
-| [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | 5 种（中、粤、英、日、韩） | 英文 `3.0` · 中文 `4.0` | `5.0` | 轻量 CPU / 小显存运行；Qwen 中文热词粗转 |
+| [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 937 MB | 5 种（中、粤、英、日、韩） | 英文 `3.0` · 中文 `4.0` | `5.0` | 轻量 CPU / 小显存运行；Qwen 中文热词粗转 |
 
 **时间轴模型**
 

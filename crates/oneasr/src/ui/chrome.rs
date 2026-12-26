@@ -1171,6 +1171,32 @@ pub(crate) fn engines(
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
+    // 文稿匹配固定用 CTC，与转录页的模型组合无关。
+    if app.screen == Screen::Transcript {
+        let state = engine_row_state(app, oneasr_core::plan::TRANSCRIPT_ALIGNER);
+        let (status, color) = engine_state_display(state, ink);
+        let label = if matches!(state, EngineRowState::Absent) {
+            t(L::MATCH_CTC_MISSING).to_owned()
+        } else {
+            format!("CTC · {status}")
+        };
+        return div().min_w_0().overflow_hidden().child(
+            btn::ghost("script-ctc-status")
+                .xsmall()
+                .compact()
+                .label(label)
+                .text_color(if matches!(state, EngineRowState::Absent) {
+                    ink.warn
+                } else {
+                    color
+                })
+                .tooltip(t(L::MATCH_CTC_OPEN))
+                .on_click(cx.listener(|app, _, window, cx| {
+                    app.go_screen(Screen::Models, window, cx);
+                    app.models_scroll.scroll_to_bottom();
+                })),
+        );
+    }
     // 状态栏左槽自己 overflow hidden，内容宽的芯片会被裁成半个字。
     // min_w_0 让芯片跟着槽变窄，文字在槽内用省略号收尾。
     div()

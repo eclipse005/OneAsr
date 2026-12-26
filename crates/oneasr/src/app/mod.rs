@@ -1389,6 +1389,13 @@ impl OneAsrApp {
             self.exit_preview_fullscreen(window, cx);
             self.stop_preview();
         }
+        // 仅丢弃上一页的即时操作提示，下载进度、未保存警告和错误独立保留。
+        if matches!(
+            self.notice.as_ref().and_then(|n| n.channel),
+            Some("queue-media-only" | "queue-import" | "subtitle-delete")
+        ) {
+            self.notice = None;
+        }
         self.screen = screen;
         self.keybinding_recording = None;
         self.keybinding_feedback = None;
