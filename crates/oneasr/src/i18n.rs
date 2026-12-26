@@ -910,13 +910,13 @@ pub mod L {
     );
     pub const S_HINT_TRAY: Str = Str::new(
         "关掉窗口后，任务仍在后台继续",
-        "Tasks keep running after the window closes",
+        "Tasks keep running on window close",
     );
     pub const S_HINT_ALONGSIDE: Str =
         Str::new("关闭后可指定输出目录", "Off lets you pick an output folder");
     pub const S_HINT_FORMATS: Str = Str::new(
         "SRT / VTT / ASS / JSON 需要时间轴，纯 TXT 不用",
-        "SRT, VTT, ASS, and JSON need timing; TXT does not",
+        "Only TXT works without timing",
     );
     pub const S_HINT_SEGMENT: Str = Str::new(
         "中文按字数、英文按词数切行",

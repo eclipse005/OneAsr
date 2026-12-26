@@ -549,8 +549,8 @@ fn switching_the_ui_language_leaves_no_chinese_in_the_status_bar(cx: &mut TestAp
         app.update(cx, |app, cx| {
             app.setup = None;
             app.screen = crate::ui::Screen::Queue;
+            app.set_ui_language("zh", cx);
             app.update_settings(cx, |s| {
-                s.ui_language = "zh".to_owned();
                 s.language = "zh".to_owned();
                 s.asr_model_dir = dir.join("__no_such_asr__");
             });
@@ -593,9 +593,7 @@ fn switching_the_ui_language_leaves_no_chinese_in_the_status_bar(cx: &mut TestAp
     );
 
     cx.update(|cx| {
-        app.update(cx, |app, cx| {
-            app.update_settings(cx, |s| s.ui_language = "en".to_owned())
-        });
+        app.update(cx, |app, cx| app.set_ui_language("en", cx));
     });
     assert_eq!(
         cx.update(|cx| app.read(cx).ui_lang()),
@@ -1785,7 +1783,7 @@ fn sidebar_missing_model_dot_never_overlaps_models_label(cx: &mut TestAppContext
     for ui_lang in ["zh", "en"] {
         cx.update(|cx| {
             app.update(cx, |app, cx| {
-                app.update_settings(cx, |s| s.ui_language = ui_lang.to_owned());
+                app.set_ui_language(ui_lang, cx);
             });
         });
         cx.simulate_window_resize(handle, gpui_kit::size(px(1360.0), px(760.0)));
@@ -2449,8 +2447,8 @@ fn settings_enabled_formats_counts_json_and_theme_cards_switch_theme(cx: &mut Te
     cx.update(|cx| {
         app.update(cx, |app, cx| {
             app.setup = None;
+            app.set_ui_language("zh", cx);
             app.update_settings(cx, |s| {
-                s.ui_language = "zh".to_owned();
                 s.output_srt = false;
                 s.output_txt = false;
                 s.output_vtt = false;
@@ -2512,7 +2510,7 @@ fn settings_theme_chips_keep_full_labels_at_every_window_width(cx: &mut TestAppC
     for ui_lang in ["zh", "en"] {
         cx.update(|cx| {
             app.update(cx, |app, cx| {
-                app.update_settings(cx, |s| s.ui_language = ui_lang.to_owned());
+                app.set_ui_language(ui_lang, cx);
             });
         });
 

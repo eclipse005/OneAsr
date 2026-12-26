@@ -241,6 +241,15 @@ fn settings_cards_keep_every_row_inside_the_border(cx: &mut TestAppContext) {
 /// 设置页：官网与 GitHub 并排、系统区可以重跑引导，不再有问号入口。
 #[gpui_kit::test]
 fn the_settings_page_links_home_and_explains_nonobvious_rows(cx: &mut TestAppContext) {
+    check_settings_hints(cx, "zh");
+}
+
+#[gpui_kit::test]
+fn english_settings_hints_fit_one_line(cx: &mut TestAppContext) {
+    check_settings_hints(cx, "en");
+}
+
+fn check_settings_hints(cx: &mut TestAppContext, lang: &str) {
     use gpui_kit::test::TestWindowExt as _;
 
     let app = fresh_app(cx);
@@ -249,7 +258,7 @@ fn the_settings_page_links_home_and_explains_nonobvious_rows(cx: &mut TestAppCon
         app.update(cx, |app, cx| {
             app.setup = None;
             app.screen = crate::ui::Screen::Settings;
-            app.update_settings(cx, |s| s.ui_language = "zh".to_owned());
+            app.set_ui_language(lang, cx);
             cx.notify();
         });
     });
@@ -598,10 +607,8 @@ fn settings_browse_button_id_is_stable_across_ui_languages(cx: &mut TestAppConte
         app.update(cx, |app, cx| {
             app.setup = None;
             app.screen = crate::ui::Screen::Settings;
-            app.update_settings(cx, |s| {
-                s.save_next_to_source = false;
-                s.ui_language = "zh".to_owned();
-            });
+            app.set_ui_language("zh", cx);
+            app.update_settings(cx, |s| s.save_next_to_source = false);
         });
     });
     cx.update_window(handle, |_, window, cx| {
@@ -615,7 +622,7 @@ fn settings_browse_button_id_is_stable_across_ui_languages(cx: &mut TestAppConte
     .expect("zh browse id");
     cx.update(|cx| {
         app.update(cx, |app, cx| {
-            app.update_settings(cx, |s| s.ui_language = "en".to_owned());
+            app.set_ui_language("en", cx);
         });
     });
     cx.update_window(handle, |_, window, cx| {
@@ -691,7 +698,6 @@ fn settings_output_formats_stay_on_one_row_at_1360(cx: &mut TestAppContext) {
             app.update(cx, |app, cx| {
                 app.setup = None;
                 app.screen = crate::ui::Screen::Settings;
-                app.update_settings(cx, |s| s.ui_language = lang.to_owned());
                 app.set_ui_language(lang, cx);
             });
         });
@@ -885,8 +891,12 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
         // 切到「校对」标签：允许在输入框内生效的命令（CueEditing）不能录成裸字母。
         window.click("shortcut-tab-Proofreading", cx);
         window.render_frame(cx);
+        // 校对列表第六行在部分字体下会被底栏遮住，先像用户一样滚到列表底部。
+        app.read(cx).shortcut_sheet_scroll.scroll_to_bottom();
+        window.render_frame(cx);
         window.click("sc-record-cue-continue-next", cx);
         window.render_frame(cx);
+        assert_eq!(app.read(cx).keybinding_recording, Some("cue-continue-next"));
         window.press("k", cx);
         window.render_frame(cx);
         assert_eq!(app.read(cx).keybinding_recording, Some("cue-continue-next"));
@@ -927,6 +937,7 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
         let ctrl_t = format!("{mod_key}-t");
         window.click("sc-record-offset-panel", cx);
         window.render_frame(cx);
+        assert_eq!(app.read(cx).keybinding_recording, Some("offset-panel"));
         window.press(&ctrl_t, cx);
         window.render_frame(cx);
         assert_eq!(app.read(cx).keybinding_recording, None);

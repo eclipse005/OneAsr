@@ -1692,7 +1692,7 @@ fn queue_batch_bar_fits_at_minimum_window_width(cx: &mut TestAppContext) {
         app.update(cx, |app, cx| {
             app.setup = None;
             app.screen = crate::ui::Screen::Queue;
-            app.settings.mutate(|s| s.ui_language = "en".into());
+            app.set_ui_language("en", cx);
             app.add_paths(files, cx);
             let first = app.tasks()[0].id.clone();
             let second = app.tasks()[1].id.clone();

@@ -637,11 +637,7 @@ fn match_panel_accepts_media_and_subtitles(cx: &mut TestAppContext) {
             "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,words",
         ),
     ] {
-        cx.update(|cx| {
-            app.update(cx, |app, cx| {
-                app.update_settings(cx, |s| s.ui_language = lang.to_owned())
-            })
-        });
+        cx.update(|cx| app.update(cx, |app, cx| app.set_ui_language(lang, cx)));
         // 添加会先打开文件框，按钮文案跟双语表走（带省略号）。
         let label = crate::i18n::L::MATCH_ADD_TASK.get(if lang == "zh" {
             oneasr_core::i18n::UiLang::Zh
@@ -1980,8 +1976,8 @@ fn match_batch_bar_fits_inside_narrow_transcript_panel(cx: &mut TestAppContext) 
 
     let (app, handle, first_id) = fixture(cx, "fit-bar", "原稿", "zh", 1080.0, 680.0);
     cx.update(|cx| {
-        app.update(cx, |app, _| {
-            app.settings.mutate(|s| s.ui_language = "en".into());
+        app.update(cx, |app, cx| {
+            app.set_ui_language("en", cx);
         });
     });
     let dir = pin_data_root();
@@ -2034,8 +2030,8 @@ fn transcript_diag_bar_keeps_format_and_srt_mismatch_visible_at_1080(cx: &mut Te
     clear_rows(cx, &app);
     pin_row_controls_settings(cx, &app);
     cx.update(|cx| {
-        app.update(cx, |app, _| {
-            app.settings.mutate(|s| s.ui_language = "en".into());
+        app.update(cx, |app, cx| {
+            app.set_ui_language("en", cx);
         });
     });
     let srt = "1\n00:00:00,000 --> 00:00:01,000\none two\n\n2\n00:00:01,000 --> 00:00:02,000\nthree four\n";
@@ -2084,8 +2080,8 @@ fn transcript_diag_bar_keeps_format_and_srt_mismatch_visible_at_1080(cx: &mut Te
 fn transcript_context_meta_stays_clear_of_document_actions_at_1080(cx: &mut TestAppContext) {
     let (app, handle, id) = fixture(cx, "meta-1080", EN_SAMPLE, "en", 1080.0, 680.0);
     cx.update(|cx| {
-        app.update(cx, |app, _| {
-            app.settings.mutate(|s| s.ui_language = "en".into());
+        app.update(cx, |app, cx| {
+            app.set_ui_language("en", cx);
             app.queue.find_task_mut(&id).unwrap().duration =
                 crate::app::task::DurationState::Known(3.0);
         });
