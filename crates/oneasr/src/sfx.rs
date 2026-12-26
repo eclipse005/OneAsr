@@ -159,8 +159,8 @@ fn should_suppress_click(kind: Sfx, reminder_until: Option<Instant>, now: Instan
     kind == Sfx::Click && reminder_is_active(reminder_until, now)
 }
 
-fn should_rebuild_output(error: &rodio::cpal::StreamError) -> bool {
-    !matches!(error, rodio::cpal::StreamError::BufferUnderrun)
+pub(crate) fn should_rebuild_output(error: &rodio::cpal::Error) -> bool {
+    error.kind() != rodio::cpal::ErrorKind::Xrun
 }
 
 fn asset_for(kind: Sfx) -> Option<&'static [u8]> {
@@ -509,14 +509,12 @@ mod tests {
 
     #[test]
     fn buffer_underrun_is_recoverable_but_device_loss_is_not() {
-        assert!(!should_rebuild_output(
-            &rodio::cpal::StreamError::BufferUnderrun
+        assert!(!should_rebuild_output(&rodio::cpal::ErrorKind::Xrun.into()));
+        assert!(should_rebuild_output(
+            &rodio::cpal::ErrorKind::DeviceNotAvailable.into()
         ));
         assert!(should_rebuild_output(
-            &rodio::cpal::StreamError::DeviceNotAvailable
-        ));
-        assert!(should_rebuild_output(
-            &rodio::cpal::StreamError::StreamInvalidated
+            &rodio::cpal::ErrorKind::StreamInvalidated.into()
         ));
     }
 

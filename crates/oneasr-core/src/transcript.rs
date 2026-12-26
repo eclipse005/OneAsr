@@ -86,7 +86,7 @@ impl TextStats {
             return None;
         }
 
-        (self.units > 0).then(|| SpeechRate {
+        (self.units > 0).then_some(SpeechRate {
             per_second: self.units as f64 / audio_seconds,
             spaced: self.spaced,
         })
@@ -563,7 +563,7 @@ Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\p1}m 0 0 l 1 1{\p0}";
             assert_eq!(s.lines, old_line_count(text), "行数: {text:?}");
             assert_eq!((s.spaced, s.units), (spaced, units), "计量口径: {text:?}");
             for audio in [0.0, 0.5, 2.0, 6.0, 120.0] {
-                let expected = (audio > 0.0 && units > 0).then(|| SpeechRate {
+                let expected = (audio > 0.0 && units > 0).then_some(SpeechRate {
                     per_second: units as f64 / audio,
                     spaced,
                 });

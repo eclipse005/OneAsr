@@ -6,7 +6,7 @@
 # 注意：base-url 那一行必须独占一行、后面不能再跟任何文字（与
 # ffmpeg-checksums.txt 同一条规矩，踩过的坑见那边）。
 #
-# base-url https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.dxc/1.9.2609.5
+# base-url https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.dxc/1.10.2611.19
 #
 # 为什么要随产物带一份编译器
 # --------------------------
@@ -46,9 +46,9 @@
 #
 # <!-- hash-section -->
 
-73cfa082245918c2cc1ec6740250eb7377e83a757b3b3a3e16e0d71535bfbfc3  microsoft.direct3d.dxc.1.9.2609.5.nupkg
+df55c8830e00dbda9b43331bc9fded0c48f9429f5ca1a5349d8b5aac4bb22a9d  microsoft.direct3d.dxc.1.10.2611.19.nupkg
 
 # 解出来的这两枚 DLL 再各自钉一次哈希：包哈希证明「下到的是那个包」，这两行证明
 # 「从包里取出来的是这两枚」——打包脚本解压后逐枚比对，取错成员会当场失败。
-# extract build/native/bin/x64/dxcompiler.dll 0689e2fee0a1c9df8662a59680469f24e2a3ad7ce6bbbcc9284f7a83172bfc59
-# extract build/native/bin/x64/dxil.dll 64be2368211d257a038a7d4ea6bb3e24c878eb8d588c7b8414fccf759b69c2ac
+# extract build/native/bin/x64/dxcompiler.dll 518cca724267f5d89e1ab5610b70cdcb29311ed65bb9f20ce956f451e7245238
+# extract build/native/bin/x64/dxil.dll 5f85c590a2580c261c8969d1667b8ffeb9bd4bb4e983e067ec880ae4e7039b85

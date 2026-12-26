@@ -4,8 +4,6 @@ pub mod tokens;
 
 use gpui_kit::Global;
 
-use std::sync::Arc;
-
 use gpui_kit::App;
 use gpui_kit::FontFeatures;
 use gpui_kit::Hsla;
@@ -13,7 +11,7 @@ use gpui_kit::Hsla;
 use crate::design::tokens::fs;
 
 pub fn tabular() -> FontFeatures {
-    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+    FontFeatures::new([(gpui_kit::FontFeatureTag::expect_valid(*b"tnum"), 1)])
 }
 
 pub fn line_body() -> gpui_kit::DefiniteLength {

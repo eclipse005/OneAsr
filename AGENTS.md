@@ -228,7 +228,7 @@ CI 只在 `push: master` 与 PR 上跑，直接提交到 `master` 同样会拿�
 - 上面这套「来源声明 + 哈希」在 `scripts/ffmpeg-checksums.txt` 里是**单一出处**（`# base-url <URL>`
   一行机器可读），两个打包脚本与 CI 的 `verify-ffmpeg-manifest.py` 都从那里读
 - **DX12 的着色器编译器也随产物分发**：`dxcompiler.dll` + `dxil.dll`（微软官方 NuGet 包
-  `Microsoft.Direct3D.DXC`，现钉 1.9.2609.5），清单是 `scripts/dxc-checksums.txt`，校验脚本
+  `Microsoft.Direct3D.DXC`，现钉 1.10.2611.19），清单是 `scripts/dxc-checksums.txt`，校验脚本
   `scripts/verify-dxc-manifest.py`（CI 供应链门禁会跑），打包脚本解出后还会逐枚比对 `# extract`
   哈希。为什么必须带：D3D12 的着色器编译在应用侧，wgpu 找不到 `dxcompiler.dll` 就静默退 FXC，
   首次装载实测 1051 s vs 4.7–5.6 s。两枚 DLL 必须与 exe **同层**。换版本只改清单的 `base-url`

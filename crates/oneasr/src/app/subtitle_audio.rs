@@ -575,7 +575,7 @@ fn open_sink(stream_fault: Arc<AtomicBool>) -> Result<MixerDeviceSink, String> {
         .with_buffer_size(rodio::cpal::BufferSize::Fixed(2048))
         .with_error_callback(move |error| {
             // 缓冲不足可自愈（同 sfx 的判据）；其余错误才让工作线程拆设备重开。
-            if !matches!(error, rodio::cpal::StreamError::BufferUnderrun) {
+            if crate::sfx::should_rebuild_output(&error) {
                 stream_fault.store(true, Ordering::SeqCst);
             }
         })

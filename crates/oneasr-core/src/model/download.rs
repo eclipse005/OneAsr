@@ -486,7 +486,10 @@ mod tests {
 
         let content: Vec<u8> = (0..(1024 * 1024 + 1)).map(|i| (i % 251) as u8).collect();
         std::fs::write(&path, &content).unwrap();
-        let expected = format!("{:x}", Sha256::digest(&content));
+        let expected = Sha256::digest(&content)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
 
         assert!(sha256_matches(&path, &expected).unwrap());
         assert!(sha256_matches(&path, &expected.to_uppercase()).unwrap());

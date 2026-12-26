@@ -255,7 +255,10 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_str(include_str!("assets/phrases.manifest.json"))
                 .expect("manifest 必须是合法 JSON");
-        let digest = format!("{:x}", Sha256::digest(ASSET));
+        let digest = Sha256::digest(ASSET)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
         assert_eq!(
             manifest["sha256"].as_str(),
             Some(digest.as_str()),

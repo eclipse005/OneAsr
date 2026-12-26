@@ -71,7 +71,11 @@ impl StatsSummary {
 
     pub fn avg_speed(&self) -> Option<f64> {
         let secs = self.process_ms as f64 / 1000.0;
-        (self.media_sec > 0.0 && secs > 0.0).then(|| self.media_sec / secs)
+        if self.media_sec > 0.0 && secs > 0.0 {
+            Some(self.media_sec / secs)
+        } else {
+            None
+        }
     }
 
     pub fn is_empty(&self) -> bool {
