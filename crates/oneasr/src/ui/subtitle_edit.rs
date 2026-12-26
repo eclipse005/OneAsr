@@ -449,7 +449,7 @@ fn multi_select_actions(
         .items_center()
         .gap(px(space::S1))
         .child(
-            btn::secondary("se-merge-selected")
+            btn::ghost("se-merge-selected")
                 .small()
                 .w(px(26.0))
                 .h(px(26.0))
@@ -474,7 +474,7 @@ fn multi_select_actions(
                 })),
         )
         .child(
-            btn::secondary("se-copy-selected")
+            btn::ghost("se-copy-selected")
                 .small()
                 .w(px(26.0))
                 .h(px(26.0))
@@ -486,7 +486,7 @@ fn multi_select_actions(
                 })),
         )
         .child(
-            btn::secondary("se-offset-selected")
+            btn::ghost("se-offset-selected")
                 .small()
                 .w(px(26.0))
                 .h(px(26.0))
@@ -575,13 +575,33 @@ fn toolbar_actions(
     selection_count: usize,
     selected: Option<usize>,
     merge_available: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
-    if selection_count >= 2 {
+    let inner = if selection_count >= 2 {
         multi_select_actions(app, merge_available, cx)
     } else {
         single_select_actions(app, ink, selection_count, selected, merge_available, cx)
-    }
+    };
+    // 与详情检查器同一口径：单选/多选模式切换只从 72% 轻淡入，底色与几何不动。
+    let progress = motion::enter_progress(
+        (
+            "se-toolbar-actions-mode",
+            if selection_count >= 2 {
+                "multi"
+            } else {
+                "single"
+            },
+        ),
+        cx.theme().motion_tokens().duration_fast,
+        window,
+        cx,
+    );
+    div()
+        .flex_shrink_0()
+        .opacity(motion::inspector_mode_opacity(progress))
+        .child(inner)
+        .into_any_element()
 }
 
 fn build_tools_menu(
@@ -703,7 +723,15 @@ fn render_toolbar(
     } else {
         selected.is_some_and(|ix| ix + 1 < state.doc.len())
     };
-    let actions = toolbar_actions(app, ink, selection_count, selected, merge_available, cx);
+    let actions = toolbar_actions(
+        app,
+        ink,
+        selection_count,
+        selected,
+        merge_available,
+        window,
+        cx,
+    );
     let tools = tools_menu_button(cx.entity(), selection_count);
     let edit_hint = i18n::se_editing_hint(
         &keymap::shortcut_hint("cue-continue-prev", &app.settings().keybindings),

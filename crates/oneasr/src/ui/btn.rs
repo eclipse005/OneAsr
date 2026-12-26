@@ -23,7 +23,7 @@ enum BtnRole {
     DangerGhost,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Paint {
     bg: Hsla,
     border: Hsla,
@@ -124,13 +124,23 @@ impl BtnRole {
         self,
         style: &StyleRefinement,
         disabled: bool,
-        selected: bool,
+        selected_t: f32,
         outline: bool,
         hover: f32,
         press: f32,
         cx: &App,
     ) -> Paint {
         let [mut normal, mut over, mut active] = self.states(cx);
+        // 调用方自定义的纯色静止底色作为 normal.bg，继续与 hover / active 平滑插值；
+        // 渐变等非纯色背景保留原背景，不覆盖 normal.bg。
+        if let Some(custom_bg) = style
+            .background
+            .as_ref()
+            .and_then(|fill| fill.color())
+            .and_then(|bg| bg.as_solid())
+        {
+            normal.bg = custom_bg;
+        }
         if let Some(border) = style.border_color {
             normal.border = border;
             over.border = border;
@@ -148,10 +158,10 @@ impl BtnRole {
                 bg: transparent_black(),
                 border: transparent_black(),
             }
-        } else if selected {
-            active
         } else {
-            normal.blend(over, hover).blend(active, press)
+            normal
+                .blend(over, hover)
+                .blend(active, press.max(selected_t))
         };
         if outline && !disabled && style.border_color.is_none() {
             paint.border = ink(cx).border;
@@ -170,10 +180,11 @@ impl Interaction {
     fn sample(
         &self,
         id: ElementId,
+        selected: bool,
         blocked: bool,
         window: &mut Window,
         cx: &mut App,
-    ) -> (f32, f32) {
+    ) -> (f32, f32, f32) {
         if blocked {
             self.hovered.set(false);
             self.pressed.set(false);
@@ -188,13 +199,13 @@ impl Interaction {
         let hover = transition(
             (id.clone(), "btn-hover"),
             f32::from(self.hovered.get()),
-            policy,
+            policy.clone(),
             window,
             cx,
         );
         let control = motion::spring_control(cx);
         let press = spring(
-            (id, "btn-press"),
+            (id.clone(), "btn-press"),
             f32::from(self.pressed.get()),
             if blocked {
                 control.with_travel(false)
@@ -204,7 +215,14 @@ impl Interaction {
             window,
             cx,
         );
-        (hover, press)
+        let selected_t = transition(
+            (id, "btn-selected"),
+            f32::from(selected),
+            policy,
+            window,
+            cx,
+        );
+        (hover, press, selected_t)
     }
 }
 
@@ -215,6 +233,10 @@ type HoverHandler = Box<dyn Fn(&bool, &mut Window, &mut App)>;
 pub(crate) struct OneAsrButton {
     #[cfg(test)]
     probe: Option<Rc<Cell<(f32, f32)>>>,
+    #[cfg(test)]
+    paint_probe: Option<Rc<Cell<Paint>>>,
+    #[cfg(test)]
+    selected_probe: Option<Rc<Cell<f32>>>,
     pub(super) id: ElementId,
     pub(super) anchor_bounds: Option<Rc<Cell<Bounds<Pixels>>>>,
     inner: Button,
@@ -231,6 +253,10 @@ fn button(id: impl Into<ElementId>, role: BtnRole) -> OneAsrButton {
     OneAsrButton {
         #[cfg(test)]
         probe: None,
+        #[cfg(test)]
+        paint_probe: None,
+        #[cfg(test)]
+        selected_probe: None,
         anchor_bounds: None,
         id: id.clone(),
         inner: Button::new(id),
@@ -407,26 +433,39 @@ impl RenderOnce for OneAsrButton {
             .use_keyed_state(self.id.clone(), cx, |_, _| Rc::new(Interaction::default()))
             .read(cx)
             .clone();
-        let (hover, press) = state.sample(self.id.clone(), blocked, window, cx);
+        let selected = self.is_selected() || self.is_open();
+        let (hover, press, selected_t) =
+            state.sample(self.id.clone(), selected, blocked, window, cx);
         #[cfg(test)]
         if let Some(probe) = &self.probe {
             probe.set((hover, press));
         }
-        let selected = self.is_selected() || self.is_open();
+        #[cfg(test)]
+        if let Some(probe) = &self.selected_probe {
+            probe.set(selected_t);
+        }
         let mut b = self.inner;
         if self.custom {
             b = b.when(self.outline, |b| b.outline());
         } else {
-            let caller_bg = b.style().background.is_some();
+            let non_solid_caller_bg = b
+                .style()
+                .background
+                .as_ref()
+                .is_some_and(|fill| fill.color().and_then(|bg| bg.as_solid()).is_none());
             let Paint { bg, border, fg } = self.role.resolve_paint(
                 b.style(),
                 self.disabled,
-                selected,
+                selected_t,
                 self.outline,
                 hover,
                 press,
                 cx,
             );
+            #[cfg(test)]
+            if let Some(probe) = &self.paint_probe {
+                probe.set(Paint { bg, border, fg });
+            }
             let outlined = self.outline || self.role == BtnRole::Secondary;
             b = b
                 .custom(
@@ -439,7 +478,9 @@ impl RenderOnce for OneAsrButton {
                         .active(bg)
                         .shadow(false),
                 )
-                .when(!caller_bg, |b| b.bg(bg))
+                // 纯色背景统一用插值后的 bg 覆盖实例底色，否则 instance_style 会在
+                // selected / disabled 语义样式里盖掉我们算出的背景。
+                .when(!non_solid_caller_bg, |b| b.bg(bg))
                 .border_color(border)
                 .text_color(fg)
                 .when(outlined, |b| b.border_1());
@@ -626,7 +667,7 @@ mod tests {
                             let disabled = role.resolve_paint(
                                 &StyleRefinement::default(),
                                 true,
-                                false,
+                                0.,
                                 false,
                                 0.,
                                 0.,
@@ -649,7 +690,7 @@ mod tests {
             let p = ink(cx);
             for role in [BtnRole::Primary, BtnRole::Secondary, BtnRole::Ghost] {
                 let disabled =
-                    role.resolve_paint(&StyleRefinement::default(), true, false, false, 0., 0., cx);
+                    role.resolve_paint(&StyleRefinement::default(), true, 0., false, 0., 0., cx);
                 assert_eq!(disabled.fg, p.muted);
                 assert_eq!(disabled.bg.a, 0., "禁用按钮不应再保留色块底色");
                 assert_eq!(disabled.border.a, 0., "禁用次按钮不应再保留描边框");
@@ -658,7 +699,7 @@ mod tests {
             let normal = BtnRole::Secondary.resolve_paint(
                 &StyleRefinement::default(),
                 false,
-                false,
+                0.,
                 false,
                 0.,
                 0.,
@@ -868,12 +909,246 @@ mod tests {
         style.text.color = Some(custom_fg);
         style.border_color = Some(custom_border);
         cx.update(|cx| {
-            let rest = BtnRole::Ghost.resolve_paint(&style, false, false, false, 0., 0., cx);
+            let rest = BtnRole::Ghost.resolve_paint(&style, false, 0., false, 0., 0., cx);
             assert_eq!(rest.fg, custom_fg);
             assert_eq!(rest.border, custom_border);
-            let hovered = BtnRole::Ghost.resolve_paint(&style, false, false, false, 1., 0., cx);
+            let hovered = BtnRole::Ghost.resolve_paint(&style, false, 0., false, 1., 0., cx);
             assert_eq!(hovered.fg, ink(cx).fg);
             assert_eq!(hovered.border, custom_border);
         });
+    }
+
+    #[gpui_kit::test]
+    fn caller_solid_bg_blends_states_and_disabled_stays_transparent(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(theme::init);
+        let custom_bg: Hsla = rgb(0x203040).into();
+        let style = StyleRefinement {
+            background: Some(custom_bg.into()),
+            ..StyleRefinement::default()
+        };
+        cx.update(|cx| {
+            let role = BtnRole::Secondary;
+            let [normal, over, active] = role.states(cx);
+            let rest = role.resolve_paint(&style, false, 0., false, 0., 0., cx);
+            assert_eq!(rest.bg, custom_bg, "静止底色应取调用方纯色背景");
+            let mid = role.resolve_paint(&style, false, 0., false, 0.5, 0., cx);
+            assert_eq!(mid.bg, lerp_color(custom_bg, over.bg, 0.5));
+            assert_ne!(mid.bg, custom_bg);
+            assert_ne!(mid.bg, over.bg);
+            let hovered = role.resolve_paint(&style, false, 0., false, 1., 0., cx);
+            assert_eq!(hovered.bg, over.bg);
+            let pressed = role.resolve_paint(&style, false, 0., false, 1., 1., cx);
+            assert_eq!(pressed.bg, active.bg);
+            let selecting = role.resolve_paint(&style, false, 0.5, false, 0., 0., cx);
+            assert_eq!(selecting.bg, lerp_color(custom_bg, active.bg, 0.5));
+            let selected = role.resolve_paint(&style, false, 1., false, 0., 0., cx);
+            assert_eq!(selected, active);
+            let disabled = role.resolve_paint(&style, true, 1., false, 1., 1., cx);
+            assert_eq!(disabled.bg, transparent_black());
+            assert_eq!(disabled.border, transparent_black());
+            assert_eq!(disabled.fg, ink(cx).muted);
+
+            let gradient_style = StyleRefinement {
+                background: Some(
+                    gpui_kit::linear_gradient(
+                        45.,
+                        gpui_kit::linear_color_stop(custom_bg, 0.),
+                        gpui_kit::linear_color_stop(custom_bg.opacity(0.5), 1.),
+                    )
+                    .into(),
+                ),
+                ..StyleRefinement::default()
+            };
+            let gradient_rest = role.resolve_paint(&gradient_style, false, 0., false, 0., 0., cx);
+            assert_eq!(
+                gradient_rest.bg, normal.bg,
+                "非纯色背景不应被当成纯色覆盖 normal.bg"
+            );
+        });
+    }
+
+    struct CustomBgView {
+        bg: Hsla,
+        disabled: bool,
+        paint: Rc<Cell<Paint>>,
+        hover_sample: Rc<Cell<(f32, f32)>>,
+    }
+    impl Render for CustomBgView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut b = secondary("custom-bg-btn")
+                .label("Custom")
+                .accessibility_label("Custom bg")
+                .bg(self.bg)
+                .disabled(self.disabled);
+            b.probe = Some(self.hover_sample.clone());
+            b.paint_probe = Some(self.paint.clone());
+            div().size_full().p(px(20.)).child(b)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn caller_bg_button_keeps_hover_press_and_disabled_paint(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(theme::init);
+        let fast = cx.update(|cx| {
+            cx.set_reduce_motion(false);
+            cx.theme().motion_tokens().duration_fast
+        });
+        let custom_bg: Hsla = rgb(0x334455).into();
+        let paint = Rc::new(Cell::new(Paint::default()));
+        let hover_sample = Rc::new(Cell::new((0., 0.)));
+        let (view, cx) = cx.add_window_view(|_, _| CustomBgView {
+            bg: custom_bg,
+            disabled: false,
+            paint: paint.clone(),
+            hover_sample: hover_sample.clone(),
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|w, cx| {
+                w.simulate_next_frame(cx);
+                w.refresh();
+                w.draw(cx).clear(cx);
+                w.simulate_next_frame(cx)
+            })
+        };
+        let center = cx.update(|w, cx| {
+            w.draw(cx).clear(cx);
+            find(w, &[], &"custom-bg-btn".into())
+                .unwrap()
+                .bounds()
+                .center()
+        });
+        assert_eq!(draw(cx), 0);
+        assert_eq!(paint.get().bg, custom_bg);
+
+        cx.simulate_mouse_move(center, None, Default::default());
+        assert!(draw(cx) > 0);
+        cx.executor().advance_clock(fast / 2);
+        draw(cx);
+        let hover = hover_sample.get().0;
+        assert!(hover > 0. && hover < 1., "hover={hover}");
+        let over_bg = cx.update(|_, cx| BtnRole::Secondary.states(cx)[1].bg);
+        assert_eq!(paint.get().bg, lerp_color(custom_bg, over_bg, hover));
+        assert_ne!(paint.get().bg, custom_bg);
+
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert_eq!(draw(cx), 0);
+        assert_eq!(paint.get().bg, over_bg);
+
+        cx.simulate_mouse_down(center, MouseButton::Left, Default::default());
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        draw(cx);
+        assert!(hover_sample.get().1 > 0.5, "{:?}", hover_sample.get());
+        assert_ne!(paint.get().bg, over_bg);
+
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.disabled = true;
+                cx.notify()
+            });
+        });
+        assert_eq!(draw(cx), 0);
+        assert_eq!(paint.get().bg, transparent_black());
+        assert_eq!(paint.get().border, transparent_black());
+        cx.update(|_, cx| assert_eq!(paint.get().fg, ink(cx).muted));
+    }
+
+    struct SelectedView {
+        selected: bool,
+        selected_t: Rc<Cell<f32>>,
+        paint: Rc<Cell<Paint>>,
+    }
+    impl Render for SelectedView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut b = secondary("sel-btn").label("Sel").selected(self.selected);
+            b.paint_probe = Some(self.paint.clone());
+            b.selected_probe = Some(self.selected_t.clone());
+            div().size_full().p(px(20.)).child(b)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn selected_state_transitions_smoothly_and_respects_reduce_motion(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(theme::init);
+        let fast = cx.update(|cx| {
+            cx.set_reduce_motion(false);
+            cx.theme().motion_tokens().duration_fast
+        });
+        let selected_t = Rc::new(Cell::new(0.));
+        let paint = Rc::new(Cell::new(Paint::default()));
+        let (view, cx) = cx.add_window_view(|_, _| SelectedView {
+            selected: false,
+            selected_t: selected_t.clone(),
+            paint: paint.clone(),
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|w, cx| {
+                w.simulate_next_frame(cx);
+                w.refresh();
+                w.draw(cx).clear(cx);
+                w.simulate_next_frame(cx)
+            })
+        };
+        assert_eq!(draw(cx), 0);
+        let [normal, _, active] = cx.update(|_, cx| BtnRole::Secondary.states(cx));
+        assert_eq!(selected_t.get(), 0.);
+        assert_eq!(paint.get().bg, normal.bg);
+
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.selected = true;
+                cx.notify()
+            });
+        });
+        assert!(draw(cx) > 0);
+        cx.executor().advance_clock(fast / 2);
+        draw(cx);
+        let mid = selected_t.get();
+        assert!(mid > 0. && mid < 1., "selected_t={mid}");
+        assert_eq!(paint.get().bg, lerp_color(normal.bg, active.bg, mid));
+
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert_eq!(draw(cx), 0, "选中过渡落定后不应继续请求帧");
+        assert_eq!(selected_t.get(), 1.);
+        assert_eq!(paint.get(), active);
+
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.selected = false;
+                cx.notify()
+            });
+        });
+        assert!(draw(cx) > 0);
+        cx.executor().advance_clock(fast / 2);
+        draw(cx);
+        let mid = selected_t.get();
+        assert!(mid > 0. && mid < 1., "unselect selected_t={mid}");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert_eq!(draw(cx), 0);
+        assert_eq!(selected_t.get(), 0.);
+        assert_eq!(paint.get(), normal);
+
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.selected = true;
+                cx.notify()
+            });
+        });
+        assert_eq!(draw(cx), 0);
+        assert_eq!(selected_t.get(), 1.);
+        assert_eq!(paint.get(), active);
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.selected = false;
+                cx.notify()
+            });
+        });
+        assert_eq!(draw(cx), 0);
+        assert_eq!(selected_t.get(), 0.);
+        assert_eq!(paint.get(), normal);
     }
 }

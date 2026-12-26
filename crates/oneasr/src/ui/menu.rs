@@ -187,15 +187,21 @@ impl MenuPane {
         out
     }
 
-    /// 尚无量测时的初始宽度估算：按最长标签粗算，
-    /// 免得长标签的子菜单在首帧一律按 180 判方向、到下一帧才翻面。
+    /// 尚无量测时的初始宽度估算：按最长标签与快捷键列粗算，
+    /// 免得带长快捷键的子菜单在首帧按过窄宽度判方向、到下一帧才翻面。
     fn initial_width_estimate(&self) -> Pixels {
         let longest = self
             .menu
             .items
             .iter()
             .filter(|i| !i.separator)
-            .map(|i| i.label.chars().count() as f32 * 13.0 + 56.0)
+            .map(|i| {
+                let label_w = i.label.chars().count() as f32 * 13.0 + 56.0;
+                match &i.shortcut {
+                    Some(shortcut) => label_w + space::S3 + shortcut.chars().count() as f32 * 12.0,
+                    None => label_w,
+                }
+            })
             .fold(0.0_f32, |acc, w| acc.max(w));
         px(longest)
     }
@@ -1663,5 +1669,28 @@ mod tests {
             assert!(focus.is_focused(w), "焦点归还给打开菜单前的句柄");
         })
         .unwrap();
+    }
+
+    #[test]
+    fn initial_width_estimate_includes_shortcut_column() {
+        let plain = MenuPane::new(Rc::new(
+            OneAsrMenu::default().item(OneAsrMenuItem::new("Export")),
+        ));
+        let mut shortcut_item = OneAsrMenuItem::new("Export");
+        shortcut_item.shortcut = Some("Ctrl+Shift+Alt+E".into());
+        let with_shortcut = MenuPane::new(Rc::new(OneAsrMenu::default().item(shortcut_item)));
+        let plain_w = plain.initial_width_estimate();
+        let shortcut_w = with_shortcut.initial_width_estimate();
+        assert!(
+            shortcut_w > plain_w,
+            "带快捷键的子菜单首帧宽度估算应更宽：plain={plain_w:?}, shortcut={shortcut_w:?}"
+        );
+        let shortcut_chars = "Ctrl+Shift+Alt+E".chars().count() as f32;
+        let expected_delta = space::S3 + shortcut_chars * 12.0;
+        assert!(
+            (f32::from(shortcut_w - plain_w) - expected_delta).abs() < 0.01,
+            "差值应来自快捷键列与 space::S3 间距：{} vs {expected_delta}",
+            f32::from(shortcut_w - plain_w)
+        );
     }
 }
