@@ -86,7 +86,6 @@ def write_ico(path: Path, sizes: list[int]) -> None:
 def main() -> None:
     write_ico(OUT / "app-icon.ico", SIZES)
     draw_logo(512).save(OUT / "app-icon.png", "PNG")
-    draw_logo(256).save(OUT / "app-icon-256.png", "PNG")
     draw_logo(32).save(OUT / "app-icon-32.png", "PNG")
     print(f"wrote {OUT / 'app-icon.ico'} ({(OUT / 'app-icon.ico').stat().st_size} bytes)")
 

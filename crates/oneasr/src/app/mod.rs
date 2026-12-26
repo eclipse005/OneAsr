@@ -1852,6 +1852,8 @@ pub(crate) fn pin_test_data_root() -> PathBuf {
         dir,
         "测试必须固定在自己的临时数据目录，绝不能落到仓库根目录"
     );
+    // 语言隔离随数据根一起就位：任何用例随后改界面语言都只落在自己的线程里。
+    oneasr_core::i18n::enable_scoped_ui_lang();
     dir
 }
 

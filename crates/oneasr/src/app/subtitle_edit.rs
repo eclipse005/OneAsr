@@ -947,7 +947,10 @@ impl OneAsrApp {
                 let keep_media = matches!(request, SubtitleOpenRequest::External(_));
                 self.subtitle = Some(state);
                 self.subtitle_style.suppress_karaoke = false;
-                self.subtitle_style.local_style_scope = false;
+                #[cfg(test)]
+                {
+                    self.subtitle_style.local_style_scope = false;
+                }
                 // 成功载入（含换文档）后把文档样式同步回界面镜像。
                 self.sync_style_from_doc(cx);
                 let media = match &request {

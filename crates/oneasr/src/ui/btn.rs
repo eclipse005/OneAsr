@@ -119,13 +119,11 @@ impl BtnRole {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn resolve_paint(
         self,
         style: &StyleRefinement,
         disabled: bool,
         selected_t: f32,
-        outline: bool,
         hover: f32,
         press: f32,
         cx: &App,
@@ -149,7 +147,7 @@ impl BtnRole {
         if let Some(fg) = style.text.color {
             normal.fg = fg;
         }
-        let mut paint = if disabled {
+        if disabled {
             let p = ink(cx);
             // 禁用只留弱化前景色：透明底 + 透明描边（border_1 几何不变、颜色透明），
             // 不再画一块带框灰底压过旁边的可用按钮或空态主 CTA。
@@ -162,11 +160,7 @@ impl BtnRole {
             normal
                 .blend(over, hover)
                 .blend(active, press.max(selected_t))
-        };
-        if outline && !disabled && style.border_color.is_none() {
-            paint.border = ink(cx).border;
         }
-        paint
     }
 }
 
@@ -226,6 +220,7 @@ impl Interaction {
     }
 }
 
+#[cfg(test)]
 type HoverHandler = Box<dyn Fn(&bool, &mut Window, &mut App)>;
 
 /// 保留原生按钮的焦点、键盘、辅助功能和菜单触发行为，只接管配色和位移。
@@ -242,9 +237,10 @@ pub(crate) struct OneAsrButton {
     inner: Button,
     role: BtnRole,
     disabled: bool,
+    #[cfg(test)]
     loading: bool,
-    outline: bool,
     custom: bool,
+    #[cfg(test)]
     on_hover: Option<HoverHandler>,
 }
 
@@ -262,9 +258,10 @@ fn button(id: impl Into<ElementId>, role: BtnRole) -> OneAsrButton {
         inner: Button::new(id),
         role,
         disabled: false,
+        #[cfg(test)]
         loading: false,
-        outline: false,
         custom: false,
+        #[cfg(test)]
         on_hover: None,
     }
 }
@@ -399,11 +396,9 @@ impl OneAsrButton {
     }
 }
 
-// 与原生 Button 保持一致的可选构建方法，部分目前只由交互测试使用。
-#[allow(dead_code)]
+// 加载与悬停回调仅用于按钮交互测试。
+#[cfg(test)]
 impl OneAsrButton {
-    delegate!(dropdown_caret(value: bool));
-    delegate!(tab_stop(value: bool));
     pub(crate) fn loading(mut self, value: bool) -> Self {
         self.loading = value;
         self.inner = self.inner.loading(value);
@@ -416,19 +411,13 @@ impl OneAsrButton {
         self.on_hover = Some(Box::new(handler));
         self
     }
-    pub(crate) fn outline(mut self) -> Self {
-        self.outline = true;
-        self
-    }
-    pub(crate) fn primary(mut self) -> Self {
-        self.role = BtnRole::Primary;
-        self
-    }
 }
 
 impl RenderOnce for OneAsrButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let blocked = self.disabled || self.loading;
+        let blocked = self.disabled;
+        #[cfg(test)]
+        let blocked = blocked || self.loading;
         let state = window
             .use_keyed_state(self.id.clone(), cx, |_, _| Rc::new(Interaction::default()))
             .read(cx)
@@ -445,28 +434,20 @@ impl RenderOnce for OneAsrButton {
             probe.set(selected_t);
         }
         let mut b = self.inner;
-        if self.custom {
-            b = b.when(self.outline, |b| b.outline());
-        } else {
+        if !self.custom {
             let non_solid_caller_bg = b
                 .style()
                 .background
                 .as_ref()
                 .is_some_and(|fill| fill.color().and_then(|bg| bg.as_solid()).is_none());
-            let Paint { bg, border, fg } = self.role.resolve_paint(
-                b.style(),
-                self.disabled,
-                selected_t,
-                self.outline,
-                hover,
-                press,
-                cx,
-            );
+            let Paint { bg, border, fg } =
+                self.role
+                    .resolve_paint(b.style(), self.disabled, selected_t, hover, press, cx);
             #[cfg(test)]
             if let Some(probe) = &self.paint_probe {
                 probe.set(Paint { bg, border, fg });
             }
-            let outlined = self.outline || self.role == BtnRole::Secondary;
+            let outlined = self.role == BtnRole::Secondary;
             b = b
                 .custom(
                     ButtonCustomVariant::new(cx)
@@ -495,10 +476,11 @@ impl RenderOnce for OneAsrButton {
         let up = state.clone();
         let outside = state.clone();
         let mut listener = Interactivity::default();
-        listener.on_hover(move |value, w, cx| {
+        listener.on_hover(move |value, w, _cx| {
             state.hovered.set(*value);
+            #[cfg(test)]
             if let Some(handler) = &self.on_hover {
-                handler(value, w, cx)
+                handler(value, w, _cx)
             }
             w.refresh();
         });
@@ -668,7 +650,6 @@ mod tests {
                                 &StyleRefinement::default(),
                                 true,
                                 0.,
-                                false,
                                 0.,
                                 0.,
                                 cx,
@@ -690,7 +671,7 @@ mod tests {
             let p = ink(cx);
             for role in [BtnRole::Primary, BtnRole::Secondary, BtnRole::Ghost] {
                 let disabled =
-                    role.resolve_paint(&StyleRefinement::default(), true, 0., false, 0., 0., cx);
+                    role.resolve_paint(&StyleRefinement::default(), true, 0., 0., 0., cx);
                 assert_eq!(disabled.fg, p.muted);
                 assert_eq!(disabled.bg.a, 0., "禁用按钮不应再保留色块底色");
                 assert_eq!(disabled.border.a, 0., "禁用次按钮不应再保留描边框");
@@ -700,7 +681,6 @@ mod tests {
                 &StyleRefinement::default(),
                 false,
                 0.,
-                false,
                 0.,
                 0.,
                 cx,
@@ -909,10 +889,10 @@ mod tests {
         style.text.color = Some(custom_fg);
         style.border_color = Some(custom_border);
         cx.update(|cx| {
-            let rest = BtnRole::Ghost.resolve_paint(&style, false, 0., false, 0., 0., cx);
+            let rest = BtnRole::Ghost.resolve_paint(&style, false, 0., 0., 0., cx);
             assert_eq!(rest.fg, custom_fg);
             assert_eq!(rest.border, custom_border);
-            let hovered = BtnRole::Ghost.resolve_paint(&style, false, 0., false, 1., 0., cx);
+            let hovered = BtnRole::Ghost.resolve_paint(&style, false, 0., 1., 0., cx);
             assert_eq!(hovered.fg, ink(cx).fg);
             assert_eq!(hovered.border, custom_border);
         });
@@ -930,21 +910,21 @@ mod tests {
         cx.update(|cx| {
             let role = BtnRole::Secondary;
             let [normal, over, active] = role.states(cx);
-            let rest = role.resolve_paint(&style, false, 0., false, 0., 0., cx);
+            let rest = role.resolve_paint(&style, false, 0., 0., 0., cx);
             assert_eq!(rest.bg, custom_bg, "静止底色应取调用方纯色背景");
-            let mid = role.resolve_paint(&style, false, 0., false, 0.5, 0., cx);
+            let mid = role.resolve_paint(&style, false, 0., 0.5, 0., cx);
             assert_eq!(mid.bg, lerp_color(custom_bg, over.bg, 0.5));
             assert_ne!(mid.bg, custom_bg);
             assert_ne!(mid.bg, over.bg);
-            let hovered = role.resolve_paint(&style, false, 0., false, 1., 0., cx);
+            let hovered = role.resolve_paint(&style, false, 0., 1., 0., cx);
             assert_eq!(hovered.bg, over.bg);
-            let pressed = role.resolve_paint(&style, false, 0., false, 1., 1., cx);
+            let pressed = role.resolve_paint(&style, false, 0., 1., 1., cx);
             assert_eq!(pressed.bg, active.bg);
-            let selecting = role.resolve_paint(&style, false, 0.5, false, 0., 0., cx);
+            let selecting = role.resolve_paint(&style, false, 0.5, 0., 0., cx);
             assert_eq!(selecting.bg, lerp_color(custom_bg, active.bg, 0.5));
-            let selected = role.resolve_paint(&style, false, 1., false, 0., 0., cx);
+            let selected = role.resolve_paint(&style, false, 1., 0., 0., cx);
             assert_eq!(selected, active);
-            let disabled = role.resolve_paint(&style, true, 1., false, 1., 1., cx);
+            let disabled = role.resolve_paint(&style, true, 1., 1., 1., cx);
             assert_eq!(disabled.bg, transparent_black());
             assert_eq!(disabled.border, transparent_black());
             assert_eq!(disabled.fg, ink(cx).muted);
@@ -960,7 +940,7 @@ mod tests {
                 ),
                 ..StyleRefinement::default()
             };
-            let gradient_rest = role.resolve_paint(&gradient_style, false, 0., false, 0., 0., cx);
+            let gradient_rest = role.resolve_paint(&gradient_style, false, 0., 0., 0., cx);
             assert_eq!(
                 gradient_rest.bg, normal.bg,
                 "非纯色背景不应被当成纯色覆盖 normal.bg"

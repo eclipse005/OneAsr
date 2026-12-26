@@ -259,6 +259,16 @@ function Get-DxcBase {
   return $url
 }
 
+# 从清单 base-url 尾部 NuGet 版本号拼出包名（与 verify-dxc-manifest.py 同源）。
+# 换版本只改清单，打包脚本不再重复维护版本号。
+function Get-DxcAsset {
+  $base = Get-DxcBase
+  if ($base -notmatch '^https://api\.nuget\.org/v3-flatcontainer/microsoft\.direct3d\.dxc/([0-9]+(?:\.[0-9]+){2,3})$') {
+    throw "Unexpected DXC base-url shape (want NuGet flat container + version): $base"
+  }
+  return "microsoft.direct3d.dxc.$($Matches[1]).nupkg"
+}
+
 # 取一份**已校验**的 DXC NuGet 包（缓存优先）。与 ffmpeg 一样：缓存命中与否都要
 # 过哈希，内容哈希才是可信凭证。
 function Get-DxcPackage([string]$Asset) {
@@ -430,7 +440,7 @@ Copy-Item -LiteralPath $verifiedFfmpeg -Destination $ffmpeg -Force
 # DXC 同样从已校验的包现场取出（见 scripts/dxc-checksums.txt）。两枚 DLL 进产物
 # 根目录 —— wgpu 用 LoadLibrary("dxcompiler.dll") 按**可执行文件所在目录**找它，
 # 放 bin\ 找不到。dxil.dll 也得跟它同目录（编译器自己按同一条规则加载签名器）。
-$dxcAsset = "microsoft.direct3d.dxc.1.9.2609.5.nupkg"
+$dxcAsset = Get-DxcAsset
 $dxcPackage = Get-DxcPackage $dxcAsset
 # UI assets are embedded in the binary; only need source assets at compile time.
 $ico = Join-Path $Root "assets\icons\app-icon.ico"

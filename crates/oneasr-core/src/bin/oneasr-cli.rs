@@ -295,7 +295,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         "{} {}",
         i18n::cli_run_flags_decode(
             &settings.language,
-            // 打印实际生效的分段时长：模型自带值优先（Cohere 固定 300 秒），
+            // 打印实际生效的分段时长：模型自带值优先，
             // 直接打全局值会和实际跑的段长对不上。
             settings.chunk_target_seconds_of(settings.selected_asr_id()),
             &settings.backend,

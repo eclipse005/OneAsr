@@ -7,6 +7,10 @@ description = "Qwen ASR + align pipeline and subtitle segmentation for OneAsr"
 # 只通过 GitHub Release 分发，不进 crates.io；显式声明免得误发。
 publish = false
 
+[features]
+# GUI 单测把 core 当作依赖编译，此时 core 不带 cfg(test)。
+test-support = []
+
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }

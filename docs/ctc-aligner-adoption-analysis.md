@@ -1,21 +1,23 @@
-# 用 ctc-forced-aligner-wgpu 替换 Qwen3-ForcedAligner —— 采纳分析
+# CTC 与 Qwen3-ForcedAligner 打轴精度对比测量（2026-10-06 历史分析）
 
-> **2026-11-16 状态更新**：默认对齐器已改为 Qwen3-ForcedAligner-Ultra（安装目录与
-> 仓库同名 `Qwen3-ForcedAligner-Ultra`；旧名 `Qwen3-ForcedAligner-0.6B-hf` 只作为
-> `settings.json` / 目录迁移别名保留）；CTC 保留为可选引擎与文稿匹配专用。下面
-> 「默认 CTC」等表述是当时的决策记录，保留不改。
+> **现状**：CTC（`omniASR-CTC-300M-v2`）与 Qwen3-ForcedAligner-Ultra 是**并列可选**的
+> 时间轴模型，默认 Ultra；另 `omniASR-CTC-300M-v2` 固定用于文稿匹配。旧名
+> `Qwen3-ForcedAligner-0.6B-hf` 只作为 `settings.json` / 目录迁移别名保留。
+> 下文「建议替换」「默认 CTC」等是 2026-10-06 当时的决策记录，不是现行产品关系；
+> 实测数据、管线适配记录与风险分析按原文保留。
 
-> 分析日期 2026-10-06 · 对比基线：OneAsr 现役 Qwen3-ForcedAligner-0.6B（qwen3-aligner-wgpu）
+> 分析日期 2026-10-06 · 对比基线：OneAsr 当时现役 Qwen3-ForcedAligner-0.6B（qwen3-aligner-wgpu）
 > 素材：韩语真实综艺（266.6s，59 条人工 SRT 参考）+ FLEURS en/ja/zh 拼接音频（20 片段、片段时间已知）
 > 原始数据：`D:\OneAsr\tmp\segtest\`（`bakeoff.py` / `bakeoff_align.json` / `out/ctc_*.json`）
 
-## 一句话结论
+## 一句话结论（当时的评估）
 
-**建议替换**。CTC 对齐器在真实难素材上的打轴精度显著更好（词头中位数 45–60ms vs
+**当时建议引入 CTC 替换当时的默认对齐器**。实测 CTC 在真实难素材上的打轴精度显著更好（词头中位数 45–60ms vs
 Qwen 的 951ms 中位数 + 21/59 条字幕无法可靠对齐），输出 token 形态与现管线**逐位同构**
 （即插即用），架构上单调 DP 不会全局失步（Qwen 在歌声段整体丢同步），词表覆盖全部
 11 种界面语言，wgpu 版本一致（30.0.1）零依赖冲突，OOV/短文本/emoji 边界行为全部优雅。
 代价主要是两处管线逻辑要适配（标点恢复步骤、模型目录校验）和 3 个语言的精度待验证。
+如今两个对齐器并列可选，本节的取舍只作为历史决策依据。
 
 ## 1. 它是什么
 

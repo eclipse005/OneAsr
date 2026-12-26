@@ -39,8 +39,8 @@ Everything runs locally on your machine — no cloud uploads, no accounts.
 
 | Mode | Input | Pipeline | Output |
 | :--- | :--- | :--- | :--- |
-| **Transcribe** | Audio / Video | VAD → ASR (`Cohere Transcribe 2.0` / `Qwen3-ASR` / `Fluid Speech Pro` / `SenseVoice`) → Word-level alignment (built-in on Fluid and Cohere, or external aligner) → Smart segmentation | `SRT` / `ASS` / `VTT` / `TXT` |
-| **Transcript Matching** | Audio / Video + verified `.txt` / `.srt` | CTC forced alignment (recognition skipped) | `SRT` / `ASS` |
+| **Transcribe** | Audio / Video | VAD → ASR (`Cohere Transcribe 2.0` / `Qwen3-ASR` / `Fluid Speech Pro` / `SenseVoice`) → word-level alignment (built-in on Fluid and Cohere, or external aligner) → smart segmentation | `SRT` / `ASS` / `VTT` / `TXT` |
+| **Script matching** | Audio / Video + verified `.txt` / `.srt` / `.vtt` / `.ass` | CTC forced alignment (recognition skipped) | `SRT` / `ASS` / `VTT` |
 
 ## Download
 
@@ -58,10 +58,10 @@ Current release: **[v2.1.3](https://github.com/eclipse005/OneAsr/releases/tag/v2
 ## Quick Start
 
 1. **Launch** `oneasr.exe` (Windows) or `oneasr` (Linux / macOS).
-2. **Download models** from the **Models** screen (or first-run setup): pick an **ASR** model — **`Cohere Transcribe 2.0` is the recommended start** (Standard/Quantized on one card, plus a smaller Nano; built-in word timestamps), or `Qwen3-ASR 0.6B` for CJK/general, or `Fluid Speech Pro` for 25 European languages with built-in timing — and an **aligner** when needed (skipped for TXT-only runs or Fluid native timestamps).
+2. **Download models** from the **Models** screen (or first-run setup): pick an **ASR** model — **`Cohere Transcribe 2.0 Nano` is the default** (built-in word timestamps, no external aligner needed), or `Cohere Transcribe 2.0` (`2B` Standard/Quantized), `Qwen3-ASR 0.6B` for CJK/general, or `Fluid Speech Pro` for 25 European languages — and an **aligner** when needed (skipped for TXT-only runs or Fluid / Cohere native timestamps).
 3. **Transcribe**: choose the source language, drop in your audio/video files, and click **Start**.
 4. **Collect subtitles**: grab the generated `.srt` next to your media file (or in your configured output folder).
-5. **Match an existing script** *(optional)*: select your verified `.txt` / `.srt` alongside the media and click **Start** — recognition is skipped and lines are aligned directly to `video.aligned.srt` (enable SRT or ASS in Settings first).
+5. **Match an existing script** *(optional)*: on the **Script matching** page, add your media together with a verified `.txt` / `.srt` / `.vtt` / `.ass` and click **Start** — OneAsr skips recognition and times each line. Enable SRT, ASS or VTT in Settings first.
 
 ## Screenshots
 
@@ -94,19 +94,20 @@ Four main views at default window size:
 
 **Native & Offline**
 - **Single Rust binary**: no Electron, no bundled browser — tiny footprint and sub-second startup.
-- **Eight views, one window**: Queue, Subtitles, Hotwords, Stats, History, Models, Settings, and Manual on a clean sidebar, with live engine readiness in the status bar.
+- **Eight views, one window**: Transcription, Script matching, Subtitle editing, Hotwords, Statistics, History, Models, and Preferences on a clean sidebar (collapsible), with live engine readiness in the status bar.
 - **100% local execution**: transcription and alignment run on-device; works fully offline after downloading weights.
 - **Cross-platform GPU acceleration**: supports NVIDIA, AMD, Intel, and Apple Silicon via `wgpu`, with automatic CPU fallback.
 
 **Models & Languages**
-- **Four ASR families**: `Cohere Transcribe 2.0` (the recommended starting point — `2B` Standard/Quantized plus a smaller `Nano`, 14 languages, built-in word timestamps), `Qwen3-ASR` (`0.6B` / `1.7B`, 30 languages), `Fluid Speech Pro` (25 European languages, built-in word timestamps & optional Clean mode), and `SenseVoiceSmall` (lightweight 5-language CJK/EN).
-- **Two local aligners**: `Qwen3-ForcedAligner` (default, 11 languages) and `omniASR-CTC-300M-v2` (frame-synchronous, 1,600+ languages).
+- **Four ASR families**: `Cohere Transcribe 2.0` (recommended — `2B` Standard/Quantized plus a smaller `Nano`, the default choice, 14 languages, built-in word timestamps), `Qwen3-ASR` (`0.6B` / `1.7B`, 30 languages), `Fluid Speech Pro` (25 European languages, built-in word timestamps & optional Clean mode), and `SenseVoiceSmall` (lightweight 5-language CJK/EN).
+- **Two local aligners**: `Qwen3-ForcedAligner-Ultra` (default, 11 languages) and `omniASR-CTC-300M-v2` (frame-synchronous, 1,600+ languages).
 - **Model-aware language menus**: dynamically lists only languages supported by your active model stack, plus Auto-detect.
 - **Chinese script conversion & hotwords**: output original, Simplified, or Traditional Chinese without affecting timing; optional hotword lists for Qwen3-ASR Chinese tasks (separate ~940 MB helper model).
 
 **Subtitles & Workflow**
 - **Word-level timing & smart segmentation**: accurate word timestamps instead of coarse segment estimates.
-- **Transcript matching**: attach a verified script to skip ASR and stamp real timestamps directly onto your text.
+- **Subtitle editor**: view the video with synced word-level highlighting and an audio waveform timeline, drag/trim cues, edit text and global style (built-in OFL fonts, 10 templates, custom presets), preview and burn subtitles into video.
+- **Script matching**: attach a verified script to skip ASR and stamp real timestamps directly onto your text (CTC aligner is required).
 - **Flexible exports**: any combination of `SRT`, `ASS` (with character/word-level karaoke highlighting), `VTT`, `TXT`, and optional `JSON` timelines. `TXT` carries the same text as the subtitles, one sentence per line (transcription tasks); with transcript matching it is your manuscript, verbatim.
 - **Transcribe-only mode**: selecting `TXT` alone skips alignment completely — no aligner download required.
 - **Optional VAD refinement**: keeps long pauses out of the ASR/aligner window, drops words hallucinated in silence, and starts a new cue at long gaps. Off by default, toggle it in Settings or `--vad-refine`.
@@ -119,9 +120,9 @@ No weights are bundled with the installer. Download them on demand from the **Mo
 
 | Model | Size | Languages | Accuracy (out of 5) | Speed (out of 5) | Best For |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [Cohere Transcribe 2.0 Nano](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0-nano) | 915 MB | 14 (ZH, EN, JA, KO, AR, DE, EL, ES, FR, IT, NL, PL, PT, VI) | EN `4.5` · ZH `4.0` | `4.5` | The smaller Cohere build — lower VRAM and faster, slightly less accurate; built-in word timestamps |
-| **[Cohere Transcribe 2.0](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0)** ★ recommended | 4.3 GB (Standard) · 2.2 GB (Quantized) | 14 (ZH, EN, JA, KO, AR, DE, EL, ES, FR, IT, NL, PL, PT, VI) | EN `5.0` · ZH `5.0` | `4.0` | **Start here** — 180 s segments; built-in word timestamps; optional quantized build uses less VRAM |
-| [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 European (EN, FR, DE, ES, IT, PT, RU, NL…) | EN / EU `4.5` | `4.5` | European languages; fastest end-to-end subtitles |
+| [Cohere Transcribe 2.0 Nano](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0-nano) **★ default** | 915 MB | 14 (ZH, EN, JA, KO, AR, DE, EL, ES, FR, IT, NL, PL, PT, VI) | EN `4.5` · ZH `4.0` | `4.5` | The smaller Cohere build — lower VRAM and faster, slightly less accurate; built-in word timestamps |
+| **[Cohere Transcribe 2.0](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0)** ★ recommended | 4.3 GB (Standard) · 2.2 GB (Quantized) | 14 (ZH, EN, JA, KO, AR, DE, EL, ES, FR, IT, NL, PL, PT, VI) | EN `5.0` · ZH `5.0` | `4.0` | Highest accuracy — 180 s segments; built-in word timestamps; optional quantized build uses less VRAM |
+| [Fluid Speech Pro](https://modelscope.cn/models/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 European (EN, FR, DE, ES, IT, PT, RU, NL…) | EN / EU `4.5` | `4.5` | European languages; fastest end-to-end subtitles |
 | [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 (ZH, YUE, EN, JA, KO, FR, DE, ES, PT, RU…) | EN `4.0` · ZH `4.5` | `3.5` | Cantonese (Cohere has none) and lighter batches; 4 GB+ VRAM |
 | [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 30 (same as above) | EN `4.5` · ZH `5.0` | `3.0` | Long Chinese audio, dialects, noisy rooms; 6 GB+ VRAM |
 | [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | 5 (ZH, YUE, EN, JA, KO) | EN `3.0` · ZH `4.0` | `5.0` | Lightweight CPU / low-VRAM runs; Qwen hotword pass |
@@ -131,7 +132,7 @@ No weights are bundled with the installer. Download them on demand from the **Mo
 | Model | Size | Languages | Timing Precision (out of 5) | Speed (out of 5) | Best For |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [Qwen3-ForcedAligner-Ultra](https://github.com/QwenLM/Qwen3-ASR) *(0.6B)* | 1.8 GB | 11 (ZH, YUE, EN, JA, KO, FR, DE, ES, PT, RU, IT) | `5.0` | `4.5` | Standard SRT / ASS / VTT alignment (default) |
-| [omniASR-CTC-300M-v2](https://github.com/facebookresearch/omnilingual-asr) | 1.3 GB | 1,600+ (ZH, EN…) | `4.5` | `5.0` | Transcript matching (required); long scripts in one pass |
+| [omniASR-CTC-300M-v2](https://github.com/facebookresearch/omnilingual-asr) | 1.3 GB | 1,600+ (ZH, EN…) | `4.5` | `5.0` | Script matching (required); long scripts in one pass |
 
 > [!TIP]
 > Ratings are on a 5-point scale against public benchmarks ([Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard), WenetSpeech, and vendor alignment metrics) and single-stream desktop speed. `5.0` accuracy is the strongest rating inside OneAsr: Cohere Transcribe 2.0 (Standard) on both Chinese and English, and Qwen3-ASR 1.7B on Chinese. Typical setups use **2.7–6.1 GB** of disk space.
@@ -146,11 +147,11 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 
 | Command / Flag | Description |
 | :--- | :--- |
-| `transcribe` | Run ASR + alignment (`--asr 0.6b\|1.7b\|fluid\|cohere\|cohere-nano`, `--txt`, `--clean-mode`, `--no-native-timestamps`) |
-| `align --text script.txt` | Align an existing transcript directly without running ASR |
-| `render` | Re-render a saved `timeline.json` into another preset without loading models |
+| `transcribe` | Run ASR + alignment (`--asr 0.6b\|1.7b\|0.6b-int8\|1.7b-int8\|fluid\|cohere\|cohere-nano\|sensevoice`, `--txt`, `--vtt`, `--ass`, `--output-json`, `--timeline`, `--clean-mode`, `--no-native-timestamps`) |
+| `align --audio <media> --text <transcript>` | Align an existing `.txt` / `.srt` / `.vtt` / `.ass` directly without running ASR (uses the CTC aligner) |
+| `render --timeline <file.timeline.json>` | Re-render a saved timeline into another preset without loading models |
 | `transcript inspect\|split\|polish` | Inspect, re-segment, or clean up a transcript before alignment |
-| `status` / `probe` | Check model readiness / inspect media duration and stream info |
+| `status` / `probe` | Check model readiness / inspect media duration and kind |
 | `--script` / `--hotwords` / `--events=json` | Set Chinese script (`original\|simplified\|traditional`), pass `--hotword-group` or `--hotwords`, or stream JSON progress |
 
 Run `oneasr-cli --help` for the complete reference.
@@ -165,7 +166,7 @@ Run `oneasr-cli --help` for the complete reference.
 ## Tips
 
 > [!TIP]
-> - **macOS unsigned DMG**: Open the included `Install.command` / `安装说明.txt` inside the DMG — the Terminal command listed first works on all macOS versions.
+> - **macOS unsigned DMG**: Open the included `Install.command` / `安装说明.txt` inside the DMG — the Terminal command listed first works on all macOS versions (right-click Open is a fallback for macOS 14 and older).
 > - **Linux portable package**: Extract the `.tar.gz` into your home directory and run `bash install-desktop.sh` once to register the app icon and desktop launcher.
 
 ## Community
@@ -174,7 +175,7 @@ Discussion & feedback: [LINUX DO](https://linux.do/) · [52pojie](https://www.52
 
 ## License
 
-- **OneAsr source code**: [MIT](LICENSE)
+- **OneAsr source code**: [MIT](LICENSE); bundled `ffmpeg` is GPL-licensed (text and source note in `licenses/`).
 - **Model weights**: **Apache-2.0** for Qwen3-ASR / Qwen3-ForcedAligner / Omnilingual ASR / Cohere Transcribe 2.0; **CC BY 4.0** for Fluid Speech Pro; FunAudioLLM Model License for SenseVoice.
 - **Fluid Speech Pro attribution (CC BY 4.0)**: *Fluid Speech Pro by FluidVoice. Built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra.*
 - **Inference engines**: [qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [fluid-speech-pro-wgpu](https://github.com/eclipse005/fluid-speech-pro-wgpu) · [cohere-transcribe-wgpu](https://github.com/eclipse005/cohere-transcribe-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu)

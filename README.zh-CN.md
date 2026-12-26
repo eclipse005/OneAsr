@@ -40,7 +40,7 @@
 | 模式 | 输入 | 处理管线 | 输出 |
 | :--- | :--- | :--- | :--- |
 | **自动转写** | 音视频文件 | VAD 分段 → ASR 转写（`Cohere Transcribe 2.0` / `Qwen3-ASR` / `Fluid Speech Pro` / `SenseVoice`）→ 词级时间轴（Fluid 与 Cohere 自带，或外挂时间轴模型）→ 智能断句 | `SRT` / `ASS` / `VTT` / `TXT` |
-| **文稿匹配** | 音视频 + 校对好的 `.txt` / `.srt` | CTC 强制打轴（跳过语音识别） | `SRT` / `ASS` |
+| **文稿匹配** | 音视频 + 校对好的 `.txt` / `.srt` / `.vtt` / `.ass` | CTC 强制打轴（跳过语音识别） | `SRT` / `ASS` / `VTT` |
 
 ## 下载安装
 
@@ -58,10 +58,10 @@
 ## 快速上手
 
 1. **启动程序**：运行 `oneasr.exe`（Windows）或 `oneasr`（Linux / macOS）。
-2. **下载模型**：在**模型**页（或首启引导）下载 **ASR 模型**（**首选 `Cohere Transcribe 2.0`**：标准版/量化版可切换，另有更小的 Nano，自带词级时间轴；中文与综合场景选 `Qwen3-ASR 0.6B`，欧洲语选 `Fluid Speech Pro`），按需下载**时间轴模型**（纯 TXT 输出或 Fluid 开启自带时间轴时无需下载）。
+2. **下载模型**：在**模型**页（或首启引导）下载 **ASR 模型**（**默认 `Cohere Transcribe 2.0 Nano`**，自带词级时间轴，无需外挂时间轴模型；也可选 `Cohere Transcribe 2.0` 标准版/量化版、中文与综合场景的 `Qwen3-ASR 0.6B`，或欧洲语的 `Fluid Speech Pro`），按需下载**时间轴模型**（纯 TXT 输出或 Fluid / Cohere 开启自带时间轴时无需下载）。
 3. **开始转写**：选好源语言 → 拖入音视频文件 → 点击**开始**。
 4. **获取字幕**：在输出目录直接获取同名 `.srt` 字幕。
-5. **已有文稿直接打轴** *(可选)*：添加媒体时一并选中校对好的 `.txt` / `.srt` 再点开始——跳过识别直接对齐，输出 `视频名.aligned.srt`（需先在设置中勾选 SRT 或 ASS）。
+5. **已有文稿直接打轴** *(可选)*：在**文稿匹配**页添加媒体和校对好的 `.txt` / `.srt` / `.vtt` / `.ass` 再点开始——跳过识别，直接为文稿打轴。请先在设置中勾选 SRT、ASS 或 VTT。
 
 ## 界面预览
 
@@ -94,18 +94,19 @@
 
 **轻量原生 · 完全离线**
 - **单文件 Rust 原生应用**：无 Electron、无内嵌浏览器，体积极小，启动不到一秒。
-- **八个界面一个窗口**：队列、字幕、热词、统计、历史、模型、设置、说明从左侧窄栏直达，底部状态栏实时显示引擎就绪状态。
+- **八个界面一个窗口**：语音转录、文稿匹配、字幕编辑、热词管理、数据统计、历史记录、模型管理、偏好设置从可收起的左侧窄栏直达，底部状态栏实时显示引擎就绪状态。
 - **全程本地运行**：转写与打轴均在本机完成，下载模型后可完全断网使用。
 - **跨平台 GPU 加速**：基于 `wgpu` 支持 NVIDIA / AMD / Intel / Apple Silicon，无独显时自动回退至 CPU。
 
 **多模型 · 灵活语言**
-- **四大转写模型家族**：`Cohere Transcribe 2.0`（**首选**——`2B` 标准版/量化版与更小的 `Nano`，14 语，自带词级时间轴）、`Qwen3-ASR`（`0.6B` / `1.7B`，30 语）、`Fluid Speech Pro`（25 种欧洲语言，自带词级时间轴与精简口语 Clean 模式）、`SenseVoiceSmall`（中粤英日韩轻量模型）。
-- **双本地时间轴模型**：`Qwen3-ForcedAligner`（默认，11 语）与 `omniASR-CTC-300M-v2`（帧同步，1600+ 语），随时在模型页切换。
+- **四大转写模型家族**：`Cohere Transcribe 2.0`（**推荐**——`2B` 标准版/量化版与更小的 `Nano`，默认选用 `Nano`，14 语，自带词级时间轴）、`Qwen3-ASR`（`0.6B` / `1.7B`，30 语）、`Fluid Speech Pro`（25 种欧洲语言，自带词级时间轴与精简口语 Clean 模式）、`SenseVoiceSmall`（中粤英日韩轻量模型）。
+- **双本地时间轴模型**：`Qwen3-ForcedAligner-Ultra`（默认，11 语）与 `omniASR-CTC-300M-v2`（帧同步，1600+ 语），随时在模型页切换。
 - **动态语言筛选**：菜单只展示当前模型组合实际支持的语种，并支持自动检测。
 - **简繁转换与热词**：支持原文 / 简体 / 繁体输出（仅中粤语，不影响时间轴）；支持为 Qwen3-ASR 中文任务配置热词词表（需另下约 940 MB 辅助模型）。
 
 **专业字幕 · 高效工作流**
 - **词级时间轴 + 智能断句**：精准到字/词的时间对齐，而非整段估算。
+- **独立字幕编辑器**：视频同步逐字高亮与音频波形时间轴，支持拖动/修边字幕块、文字与全局样式编辑（内置 5 款 SIL OFL 可商用字体、10 套模板、自定义预设）、实时预览与硬字幕压制。
 - **文稿匹配**：挂入校对好的文稿跳过识别，保留原文措辞并生成真实时间轴。
 - **多格式与卡拉 OK 输出**：自由组合 `SRT` / `ASS`（支持中日韩逐字、西文逐词高亮）/ `VTT` / `TXT` 与可选 `JSON` 时间轴。`TXT` 与字幕是同一份文本，一句一行（转写任务）；文稿匹配时就是你给的原稿，一字不改。
 - **纯转录模式**：仅勾选 `TXT` 时任务只执行到转写为止，按句末标点断行，完全无需下载时间轴模型。
@@ -119,9 +120,9 @@
 
 | 模型 | 大小 | 支持语言 | 准确度（满分 5） | 速度（满分 5） | 推荐场景 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [Cohere Transcribe 2.0 Nano](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0-nano) | 915 MB | 14 种（中、英、日、韩、阿拉伯、德、希腊、意、西、法、荷、葡、越） | 英文 `4.5` · 中文 `4.0` | `4.5` | 更小的 Cohere 规格：显存占用更低、速度更快，精度略低；自带词级时间轴 |
-| **[Cohere Transcribe 2.0](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0)** ★ 推荐 | 4.3 GB（标准版）· 2.2 GB（量化版） | 14 种（中、英、日、韩、阿拉伯、德、希腊、意、西、法、荷、葡、越） | 英文 `5.0` · 中文 `5.0` | `4.0` | **首选**——180 秒分段；自带词级时间轴；可切量化版更省显存 |
-| [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 种欧洲语言（英、法、德、西、意、葡、俄、荷等） | 英 / 欧语 `4.5` | `4.5` | 欧洲语言；最快出字幕 |
+| [Cohere Transcribe 2.0 Nano](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0-nano) **★ 默认** | 915 MB | 14 种（中、英、日、韩、阿拉伯、德、希腊、意、西、法、荷、葡、波、越） | 英文 `4.5` · 中文 `4.0` | `4.5` | 更小的 Cohere 规格：显存占用更低、速度更快，精度略低；自带词级时间轴 |
+| **[Cohere Transcribe 2.0](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0)** ★ 推荐 | 4.3 GB（标准版）· 2.2 GB（量化版） | 14 种（中、英、日、韩、阿拉伯、德、希腊、意、西、法、荷、葡、波、越） | 英文 `5.0` · 中文 `5.0` | `4.0` | 精度最高——180 秒分段；自带词级时间轴；可切量化版更省显存 |
+| [Fluid Speech Pro](https://modelscope.cn/models/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 种欧洲语言（英、法、德、西、意、葡、俄、荷等） | 英 / 欧语 `4.5` | `4.5` | 欧洲语言；最快出字幕 |
 | [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 种（中、粤、英、日、韩、法、德、西、葡、俄等） | 英文 `4.0` · 中文 `4.5` | `3.5` | 粤语（Cohere 不支持）与轻量批量；4 GB+ 显存 |
 | [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 30 种（同上） | 英文 `4.5` · 中文 `5.0` | `3.0` | 中文长音频、方言、嘈杂环境；6 GB+ 显存 |
 | [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | 5 种（中、粤、英、日、韩） | 英文 `3.0` · 中文 `4.0` | `5.0` | 轻量 CPU / 小显存运行；Qwen 中文热词粗转 |
@@ -146,11 +147,11 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 
 | 子命令 / 常用参数 | 说明 |
 | :--- | :--- |
-| `transcribe` | 执行转写与打轴（支持 `--asr 0.6b\|1.7b\|fluid\|cohere\|cohere-nano`、`--txt`、`--clean-mode`、`--no-native-timestamps`） |
-| `align --text 文稿.txt` | 挂入已有文稿直接打轴，跳过语音识别 |
-| `render` | 基于已保存的 `timeline.json` 免加载模型重新渲染其他字幕预设 |
+| `transcribe` | 执行转写与打轴（支持 `--asr 0.6b\|1.7b\|0.6b-int8\|1.7b-int8\|fluid\|cohere\|cohere-nano\|sensevoice`、`--txt`、`--vtt`、`--ass`、`--output-json`、`--timeline`、`--clean-mode`、`--no-native-timestamps`） |
+| `align --audio <媒体> --text <文稿>` | 挂入已有 `.txt` / `.srt` / `.vtt` / `.ass` 直接打轴，跳过语音识别（固定使用 CTC 时间轴模型） |
+| `render --timeline <timeline.json>` | 基于已保存的时间轴免加载模型重新渲染其他字幕预设 |
 | `transcript inspect\|split\|polish` | 打轴前查看文稿统计、智能断句或文本美化 |
-| `status` / `probe` | 查看模型就绪状态 / 探测音视频时长与媒体格式 |
+| `status` / `probe` | 查看模型就绪状态 / 探测音视频时长与媒体类型 |
 | `--script` / `--hotwords` / `--events=json` | 切换简繁（`original\|simplified\|traditional`）、指定 `--hotword-group` 或 `--hotwords`、输出逐行 JSON 进度 |
 
 完整参数请执行 `oneasr-cli --help` 查看。
@@ -165,7 +166,7 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 ## 使用提示
 
 > [!TIP]
-> - **macOS 未签名说明**：DMG 内附 `Install.command` 与 `安装说明.txt`，按文档首条终端命令操作一次即可，兼容各版本 macOS。
+> - **macOS 未签名说明**：DMG 内附 `Install.command` 与 `安装说明.txt`，按文档首条终端命令操作一次即可，兼容各版本 macOS（macOS 14 及更早可右键打开作兜底）。
 > - **Linux 便携包**：建议解压至用户目录，首次使用运行 `bash install-desktop.sh` 注册应用图标与桌面启动器。
 
 ## 社区与交流
@@ -174,7 +175,7 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 
 ## 许可
 
-- **本项目代码**：[MIT](LICENSE)
+- **本项目代码**：[MIT](LICENSE)；随包 `ffmpeg` 为 GPL 许可（许可文本与来源说明见 `licenses/`）。
 - **模型权重许可**：Qwen3-ASR / Qwen3-ForcedAligner / Omnilingual ASR / Cohere Transcribe 2.0 为 **Apache-2.0**；Fluid Speech Pro 为 **CC BY 4.0**；SenseVoice 遵循 FunAudioLLM 模型许可。
 - **Fluid Speech Pro 署名（CC BY 4.0）**：*Fluid Speech Pro by FluidVoice. Built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra.*
 - **推理引擎**：[qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [fluid-speech-pro-wgpu](https://github.com/eclipse005/fluid-speech-pro-wgpu) · [cohere-transcribe-wgpu](https://github.com/eclipse005/cohere-transcribe-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu)

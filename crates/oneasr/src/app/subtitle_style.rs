@@ -146,6 +146,7 @@ pub(crate) struct SubtitleStyleState {
     pub(crate) audio: super::subtitle_audio::SubtitleAudio,
     /// 可独立播放头平移/缩放的视口：手动平移后播放不再抢回镜头。
     pub(crate) timeline: super::subtitle_timeline::TimelineViewport,
+    #[cfg(test)]
     /// 局部样式编辑模式：开时样式控件改的是选中条目的局部覆盖，不动全局样式。
     pub(crate) local_style_scope: bool,
     /// 选区播放（由「播放所选」启动）的边界；普通播放为 None，两者互不影响。
@@ -216,6 +217,7 @@ impl Default for SubtitleStyleState {
             caps: CapsState::Unknown,
             audio: Default::default(),
             timeline: Default::default(),
+            #[cfg(test)]
             local_style_scope: false,
             selection_playback: None,
             drag_group: Vec::new(),
@@ -667,6 +669,7 @@ impl OneAsrApp {
     /// 当前生效样式：有文档以文档为准（镜像可能还没被
     /// `sync_style_from_doc` 追上，预览/导出不能因此用旧样式）；无文档用镜像。
     pub(crate) fn effective_style(&self) -> AssStyle {
+        #[cfg(test)]
         if self.subtitle_style.local_style_scope
             && let Some(state) = self.subtitle.as_ref()
             && let Some(&ix) = state.selected_indices().first()
@@ -983,6 +986,7 @@ impl OneAsrApp {
     /// 且控件回声事件进来时下一份值与文档相同、`set_style` 返回 false 不入栈。
     fn apply_style_change(&mut self, next: AssStyle) -> bool {
         let next = next.clamped();
+        #[cfg(test)]
         if self.subtitle_style.local_style_scope
             && let Some(state) = self.subtitle.as_mut()
         {

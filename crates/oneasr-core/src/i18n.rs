@@ -33,11 +33,31 @@ impl UiLang {
 
 static UI_LANG: AtomicU8 = AtomicU8::new(0);
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static SCOPED_UI_LANG: std::cell::Cell<Option<UiLang>> = const { std::cell::Cell::new(None) };
+}
+
+/// 与测试数据目录一样，每个 GUI 用例有自己的语言。重复初始化保留当前选择。
+#[cfg(any(test, feature = "test-support"))]
+pub fn enable_scoped_ui_lang() {
+    SCOPED_UI_LANG.set(Some(ui_lang()));
+}
+
 pub fn set_ui_lang(lang: UiLang) {
+    #[cfg(any(test, feature = "test-support"))]
+    if SCOPED_UI_LANG.get().is_some() {
+        SCOPED_UI_LANG.set(Some(lang));
+        return;
+    }
     UI_LANG.store(lang as u8, Ordering::Relaxed);
 }
 
 pub fn ui_lang() -> UiLang {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(lang) = SCOPED_UI_LANG.get() {
+        return lang;
+    }
     if UI_LANG.load(Ordering::Relaxed) == UiLang::En as u8 {
         UiLang::En
     } else {
@@ -132,10 +152,6 @@ pub const LOCAL_REALIGN_BAD_TIME: Str = Str::new(
     "Realignment produced invalid timing; discarded",
 );
 pub const LOCAL_EMPTY_RANGE: Str = Str::new("选区时间段为空", "The selected time range is empty");
-pub const LOCAL_NO_WORDS: Str = Str::new(
-    "选区内没有时间轴词流",
-    "No timeline words in the selected range",
-);
 pub const LOCAL_NO_CUES: Str = Str::new(
     "选区内没有生成字幕条目",
     "No subtitle cues generated in the selected range",
@@ -148,7 +164,6 @@ pub const LOCAL_NO_AUDIO: Str = Str::new(
     "No audio in the selected time range",
 );
 pub const LOCAL_CONVERT_FAILED: Str = Str::new("媒体转换失败", "Could not convert the media");
-pub const LOCAL_SLICE_FAILED: Str = Str::new("音频切片失败", "Could not slice the audio");
 pub const ERR_IO: Str = Str::new("I/O 错误", "I/O error");
 pub const ERR_MEDIA: Str = Str::new("音频处理错误", "Audio processing error");
 pub const ERR_CANCELLED: Str = Str::new("已取消", "Cancelled");
@@ -1862,13 +1877,14 @@ fn system_lang_code() -> Option<String> {
 
 #[cfg(test)]
 pub fn with_ui_lang<R>(lang: UiLang, f: impl FnOnce() -> R) -> R {
-    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let prev = ui_lang();
-    set_ui_lang(lang);
-    let out = f();
-    set_ui_lang(prev);
-    out
+    struct Restore(Option<UiLang>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCOPED_UI_LANG.set(self.0);
+        }
+    }
+    let _restore = Restore(SCOPED_UI_LANG.replace(Some(lang)));
+    f()
 }
 
 #[cfg(test)]
@@ -1926,6 +1942,20 @@ mod tests {
     fn setting_value_round_trips() {
         assert_eq!(UiLang::Zh.setting_value(), "zh");
         assert_eq!(UiLang::En.setting_value(), "en");
+    }
+
+    #[test]
+    fn scoped_ui_lang_is_isolated_from_other_threads() {
+        enable_scoped_ui_lang();
+        set_ui_lang(UiLang::Zh);
+        std::thread::spawn(|| {
+            enable_scoped_ui_lang();
+            set_ui_lang(UiLang::En);
+            assert_eq!(ui_lang(), UiLang::En);
+        })
+        .join()
+        .unwrap();
+        assert_eq!(ui_lang(), UiLang::Zh, "另一用例切换英文不应影响本线程");
     }
 
     #[test]
