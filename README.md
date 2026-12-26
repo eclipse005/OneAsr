@@ -44,13 +44,13 @@ Everything runs locally on your machine — no cloud uploads, no accounts.
 
 ## Download
 
-Current release: **[v2.1.3](https://github.com/eclipse005/OneAsr/releases/tag/v2.1.3)**
+Current release: **[v2.2.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.2.0)**
 
 | Platform | Desktop App | Command Line |
 | :--- | :--- | :--- |
-| **Windows (x64)** | [Installer (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_windows_setup.exe) · [Portable (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_windows_portable.zip) | [CLI (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_windows_cli.zip) |
-| **Linux (x64)** | [Debian Package (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_linux_x64.deb) · [Portable (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_linux_x64.tar.gz) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_linux_x64_cli.tar.gz) |
-| **macOS (Apple Silicon)** | [Disk Image (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_macos.dmg) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_macos_cli.tar.gz) |
+| **Windows (x64)** | [Installer (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_windows_setup.exe) · [Portable (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_windows_portable.zip) | [CLI (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_windows_cli.zip) |
+| **Linux (x64)** | [Debian Package (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_linux_x64.deb) · [Portable (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_linux_x64.tar.gz) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_linux_x64_cli.tar.gz) |
+| **macOS (Apple Silicon)** | [Disk Image (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_macos.dmg) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_macos_cli.tar.gz) |
 
 > [!NOTE]
 > The desktop app and CLI are **separate downloads**. Installers and portable packages contain only the GUI; download the CLI archive separately if you need command-line automation.
@@ -107,6 +107,7 @@ Four main views at default window size:
 **Subtitles & Workflow**
 - **Word-level timing & smart segmentation**: accurate word timestamps instead of coarse segment estimates.
 - **Subtitle editor**: view the video with synced word-level highlighting and an audio waveform timeline, drag/trim cues, edit text and global style (built-in OFL fonts, 10 templates, custom presets), preview and burn subtitles into video.
+- **Review and shortcuts**: select multiple cues across the list and timeline, play the selection, and drag the divider to resize the waveform. Press F1 to explore gestures or customize shortcuts.
 - **Script matching**: attach a verified script to skip ASR and stamp real timestamps directly onto your text (CTC aligner is required).
 - **Flexible exports**: any combination of `SRT`, `ASS` (with character/word-level karaoke highlighting), `VTT`, `TXT`, and optional `JSON` timelines. `TXT` carries the same text as the subtitles, one sentence per line (transcription tasks); with transcript matching it is your manuscript, verbatim.
 - **Transcribe-only mode**: selecting `TXT` alone skips alignment completely — no aligner download required.

@@ -44,13 +44,13 @@
 
 ## 下载安装
 
-当前版本：**[v2.1.3](https://github.com/eclipse005/OneAsr/releases/tag/v2.1.3)**
+当前版本：**[v2.2.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.2.0)**
 
 | 平台 | 桌面端 | 命令行（CLI） |
 | :--- | :--- | :--- |
-| **Windows (x64)** | [安装包 (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_windows_setup.exe) · [便携包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_windows_portable.zip) | [CLI 压缩包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_windows_cli.zip) |
-| **Linux (x64)** | [安装包 (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_linux_x64.deb) · [便携包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_linux_x64.tar.gz) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_linux_x64_cli.tar.gz) |
-| **macOS (Apple Silicon)** | [磁盘映像 (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_macos.dmg) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_macos_cli.tar.gz) |
+| **Windows (x64)** | [安装包 (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_windows_setup.exe) · [便携包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_windows_portable.zip) | [CLI 压缩包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_windows_cli.zip) |
+| **Linux (x64)** | [安装包 (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_linux_x64.deb) · [便携包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_linux_x64.tar.gz) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_linux_x64_cli.tar.gz) |
+| **macOS (Apple Silicon)** | [磁盘映像 (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_macos.dmg) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.2.0/OneAsr_2.2.0_macos_cli.tar.gz) |
 
 > [!NOTE]
 > 桌面程序与命令行已**分开打包**：安装包和便携包仅包含 GUI；需要脚本批处理时请单独下载对应平台的 CLI 压缩包。
@@ -107,6 +107,7 @@
 **专业字幕 · 高效工作流**
 - **词级时间轴 + 智能断句**：精准到字/词的时间对齐，而非整段估算。
 - **独立字幕编辑器**：视频同步逐字高亮与音频波形时间轴，支持拖动/修边字幕块、文字与全局样式编辑（内置 5 款 SIL OFL 可商用字体、10 套模板、自定义预设）、实时预览与硬字幕压制。
+- **字幕校对与快捷键**：在列表和时间轴同步多选、连续试听选段，拖动分隔线调整波形高度。按 F1 查看手势或自定义快捷键。
 - **文稿匹配**：挂入校对好的文稿跳过识别，保留原文措辞并生成真实时间轴。
 - **多格式与卡拉 OK 输出**：自由组合 `SRT` / `ASS`（支持中日韩逐字、西文逐词高亮）/ `VTT` / `TXT` 与可选 `JSON` 时间轴。`TXT` 与字幕是同一份文本，一句一行（转写任务）；文稿匹配时就是你给的原稿，一字不改。
 - **纯转录模式**：仅勾选 `TXT` 时任务只执行到转写为止，按句末标点断行，完全无需下载时间轴模型。
