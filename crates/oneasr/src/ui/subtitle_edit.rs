@@ -916,7 +916,7 @@ fn render_body_row(
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let inspector_open = app.style_state().inspector_open;
-    let (inspector_visible, inspector_opacity) =
+    let (inspector_visible, inspector_opacity, inspector_slide_x) =
         subtitle_style::inspector_presence(app, window, cx);
     div()
         .relative()
@@ -955,6 +955,8 @@ fn render_body_row(
                     true
                 },
                 inspector_opacity,
+                inspector_slide_x,
+                inspector_open,
             );
             if inspector_open {
                 row.child(panel)

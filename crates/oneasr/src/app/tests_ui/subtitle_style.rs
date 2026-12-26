@@ -1555,3 +1555,723 @@ fn fullscreen_escape_closes_speed_popover_before_leaving_fullscreen(cx: &mut Tes
     })
     .unwrap();
 }
+
+fn advance_motion(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle, ms: u64) {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(ms));
+    cx.update_window(handle, |_, w, cx| {
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+    })
+    .expect("advance animation frame");
+}
+
+#[gpui_kit::test]
+fn style_inspector_slide_resets_and_exits_non_interactively(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let (app, handle) = super::subtitle_edit::keyboard_editor(cx, "检查器滑动与退场.srt");
+    for _ in 0..3 {
+        advance_motion(cx, handle, 400);
+    }
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("se-inspector").is_none());
+        assert!(w.try_find("se-inspector-exiting").is_none());
+        w.click("se-style-toggle", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+
+    // 首帧从关闭偏移滑入：外框宽度固定 300 且不位移，内层相对外框有正向滑移。
+    let (initial_slide, outer_w) = cx
+        .update_window(handle, |_, w, _| {
+            let outer = w.find("se-inspector").bounds();
+            let inner = w.find("se-inspector-panel").bounds();
+            (
+                f32::from(inner.origin.x - outer.origin.x),
+                f32::from(outer.size.width),
+            )
+        })
+        .unwrap();
+    assert!(
+        (outer_w - crate::ui::subtitle_style::PANEL_W).abs() < 0.5,
+        "外框宽度应固定为面板宽：{outer_w}"
+    );
+    assert!(initial_slide > 3.0, "首帧应从右侧偏移滑入：{initial_slide}");
+
+    advance_motion(cx, handle, 40);
+    let mid_slide = cx
+        .update_window(handle, |_, w, _| {
+            f32::from(
+                w.find("se-inspector-panel").bounds().origin.x
+                    - w.find("se-inspector").bounds().origin.x,
+            )
+        })
+        .unwrap();
+    assert!(
+        mid_slide < initial_slide && mid_slide > -2.0,
+        "40ms 后应向 0 滑近而非硬跳：initial={initial_slide} mid={mid_slide}"
+    );
+
+    for _ in 0..4 {
+        advance_motion(cx, handle, 400);
+    }
+    cx.update_window(handle, |_, w, cx| {
+        let outer = w.find("se-inspector").bounds();
+        let inner = w.find("se-inspector-panel").bounds();
+        let settled = f32::from(inner.origin.x - outer.origin.x);
+        assert!(settled.abs() < 0.5, "落位后滑移应归零：{settled}");
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(w.simulate_next_frame(cx), 0, "检查器打开静止后必须零帧请求");
+    })
+    .unwrap();
+
+    // 逻辑关闭：立即从 se-inspector 卸下，只剩无焦点、无交互控件 ID 的退场层。
+    cx.update_window(handle, |_, w, cx| {
+        w.click("se-style-toggle", cx);
+        w.render_frame(cx);
+        assert!(!app.read(cx).style_state().inspector_open);
+        assert!(w.try_find("se-inspector").is_none());
+        assert!(w.try_find("se-inspector-exiting").is_some());
+        assert!(w.try_find("se-inspector-close").is_none());
+        assert!(w.try_find("se-toggle-bold").is_none());
+        let exiting = w.find("se-inspector-exiting");
+        assert_ne!(exiting.focused(), Some(true));
+        assert_eq!(exiting.role(), None);
+
+        let b = exiting.bounds();
+        let pos = gpui_kit::point(b.left() + gpui_kit::px(40.), b.top() + gpui_kit::px(90.));
+        w.pointer_down(pos, gpui_kit::MouseButton::Left, cx);
+        w.pointer_up(pos, gpui_kit::MouseButton::Left, cx);
+        w.render_frame(cx);
+        assert!(
+            !app.read(cx).style_state().inspector_open,
+            "点击退场层不应触发内部关闭/开关按钮"
+        );
+        assert!(!app.read(cx).effective_style().bold, "退场层不应改样式");
+    })
+    .unwrap();
+
+    // 退场播完彻底卸载且零帧；卸载后重开，滑入弹簧已归位到关闭偏移再滑入。
+    for _ in 0..4 {
+        advance_motion(cx, handle, 400);
+    }
+    cx.update_window(handle, |_, w, cx| {
+        assert!(w.try_find("se-inspector-exiting").is_none());
+        assert!(w.try_find("se-inspector").is_none());
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(w.simulate_next_frame(cx), 0, "检查器退场静止后必须零帧请求");
+    })
+    .unwrap();
+    advance_motion(cx, handle, 400);
+    cx.update_window(handle, |_, w, cx| {
+        assert_eq!(w.simulate_next_frame(cx), 0);
+        w.click("se-style-toggle", cx);
+        w.render_frame(cx);
+        let reopen_slide = f32::from(
+            w.find("se-inspector-panel").bounds().origin.x
+                - w.find("se-inspector").bounds().origin.x,
+        );
+        assert!(
+            reopen_slide > 3.0 && reopen_slide < 14.0,
+            "卸载后重开弹簧必须已归位到关闭偏移再滑入：{reopen_slide}"
+        );
+    })
+    .unwrap();
+
+    // 减少动态效果：开合立即完成，无退场层、无位移、零帧。
+    cx.update(|cx| cx.set_reduce_motion(true));
+    for _ in 0..2 {
+        advance_motion(cx, handle, 300);
+    }
+    cx.update_window(handle, |_, w, cx| {
+        w.click("se-style-toggle", cx);
+        w.render_frame(cx);
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert!(w.try_find("se-inspector").is_none());
+        assert!(w.try_find("se-inspector-exiting").is_none());
+        assert_eq!(w.simulate_next_frame(cx), 0);
+
+        w.click("se-style-toggle", cx);
+        w.render_frame(cx);
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert!(w.try_find("se-inspector").is_some());
+        let offset = f32::from(
+            w.find("se-inspector-panel").bounds().origin.x
+                - w.find("se-inspector").bounds().origin.x,
+        );
+        assert!(
+            offset.abs() < 0.01,
+            "reduce-motion 下不应有滑入位移：{offset}"
+        );
+        assert_eq!(w.simulate_next_frame(cx), 0);
+    })
+    .unwrap();
+    cx.update(|cx| cx.set_reduce_motion(false));
+}
+
+#[gpui_kit::test]
+fn style_inspector_disclosure_settles_and_snaps_under_reduce_motion(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::StyleToggleKind;
+    use gpui_kit::test::TestWindowExt as _;
+
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let path = dir.join("bg-karaoke-disclosure.ass");
+    std::fs::write(
+        &path,
+        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\k40}甲{\\k60}乙\n",
+    )
+    .unwrap();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(path), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("se-style-toggle", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    for kind in [StyleToggleKind::Background, StyleToggleKind::Karaoke] {
+        cx.update(|cx| {
+            app.update(cx, |app, cx| app.set_style_toggle(kind, false, cx));
+        });
+    }
+    for _ in 0..4 {
+        advance_motion(cx, handle, 300);
+    }
+
+    let cases = [
+        (
+            StyleToggleKind::Background,
+            "se-bg-disclosure",
+            "se-color-background",
+        ),
+        (
+            StyleToggleKind::Karaoke,
+            "se-karaoke-disclosure",
+            "se-color-karaoke",
+        ),
+    ];
+    let mut bg_full_h = 0.0_f32;
+    for (kind, container_id, inner_id) in cases {
+        cx.update_window(handle, |_, w, _| {
+            assert!(w.try_find(container_id).is_none());
+            assert!(w.try_find(inner_id).is_none());
+        })
+        .unwrap();
+
+        cx.update(|cx| {
+            app.update(cx, |app, cx| app.set_style_toggle(kind, true, cx));
+        });
+        // 先画一帧让量测写入内容自然高度，再推进时钟采样弹簧中途位置。
+        cx.update_window(handle, |_, w, cx| w.render_frame(cx))
+            .unwrap();
+        advance_motion(cx, handle, 15);
+        let mid_h = cx
+            .update_window(handle, |_, w, _| {
+                assert!(
+                    w.try_find(container_id).is_some(),
+                    "{container_id} 展开中应挂载"
+                );
+                assert!(w.try_find(inner_id).is_some(), "{inner_id} 展开中应在场");
+                f32::from(w.find(container_id).bounds().size.height)
+            })
+            .unwrap();
+
+        for _ in 0..4 {
+            advance_motion(cx, handle, 400);
+        }
+        let full_h = cx
+            .update_window(handle, |_, w, cx| {
+                let h = f32::from(w.find(container_id).bounds().size.height);
+                // 滚进检查器视口再断 .visible()（ElementSnapshot 的 visible 看裁切后面积）。
+                let scroll = &app.read(cx).subtitle_style.scroll;
+                let top = w.find("se-inspector-scroll").bounds().origin.y;
+                let target = w.find(container_id).bounds().origin.y;
+                let mut offset = scroll.offset();
+                offset.y += top + gpui_kit::px(30.) - target;
+                scroll.set_offset(offset);
+                w.render_frame(cx);
+
+                assert!(w.find(inner_id).visible(), "{inner_id} 开启后必须真实可见");
+                if kind == StyleToggleKind::Background {
+                    for id in [
+                        "se-slider-opacity",
+                        "se-slider-pad-x",
+                        "se-slider-pad-y",
+                        "se-slider-radius",
+                    ] {
+                        assert!(w.find(id).visible(), "{id} 开启后必须可见");
+                    }
+                }
+                w.simulate_next_frame(cx);
+                w.render_frame(cx);
+                assert_eq!(
+                    w.simulate_next_frame(cx),
+                    0,
+                    "{container_id} 展开静止后零帧"
+                );
+                h
+            })
+            .unwrap();
+        if kind == StyleToggleKind::Background {
+            bg_full_h = full_h;
+        }
+        assert!(full_h > 16.0, "完整高度异常：{full_h}");
+        assert!(
+            mid_h > 0.5 && mid_h < full_h - 3.0,
+            "展开应平滑长高而非首帧跳满：mid={mid_h} full={full_h}"
+        );
+
+        cx.update_window(handle, |_, w, cx| {
+            app.update(cx, |app, cx| app.set_style_toggle(kind, false, cx));
+            w.render_frame(cx);
+            assert!(
+                w.try_find(inner_id).is_none(),
+                "收起期 {inner_id} 必须立即不可查找（非交互退场）"
+            );
+            let h0 = f32::from(w.find(container_id).bounds().size.height);
+            assert!(h0 > full_h * 0.8, "关闭首帧高度不应硬跳：{h0} vs {full_h}");
+        })
+        .unwrap();
+        advance_motion(cx, handle, 55);
+        let collapse_mid = cx
+            .update_window(handle, |_, w, _| {
+                f32::from(w.find(container_id).bounds().size.height)
+            })
+            .unwrap();
+        assert!(
+            collapse_mid > 1.0 && collapse_mid < full_h - 2.0,
+            "收起期高度应平滑缩小：mid={collapse_mid} full={full_h}"
+        );
+        for _ in 0..4 {
+            advance_motion(cx, handle, 400);
+        }
+        cx.update_window(handle, |_, w, cx| {
+            assert!(
+                w.try_find(container_id).is_none(),
+                "{container_id} 收起后应卸载"
+            );
+            assert!(w.try_find(inner_id).is_none());
+            w.simulate_next_frame(cx);
+            w.render_frame(cx);
+            assert_eq!(
+                w.simulate_next_frame(cx),
+                0,
+                "{container_id} 收起静止后零帧"
+            );
+        })
+        .unwrap();
+    }
+
+    // 减少动态效果：两个子区同时开/关都在首帧落位或卸载，且零帧请求。
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(handle, |_, w, cx| {
+        for kind in [StyleToggleKind::Background, StyleToggleKind::Karaoke] {
+            app.update(cx, |app, cx| app.set_style_toggle(kind, true, cx));
+        }
+        w.render_frame(cx);
+        let snap_bg_h = f32::from(w.find("se-bg-disclosure").bounds().size.height);
+        assert!(
+            (snap_bg_h - bg_full_h).abs() < 1.0,
+            "reduce-motion 首帧即应到自然全高：{snap_bg_h} vs {bg_full_h}"
+        );
+        let scroll = app.read(cx).subtitle_style.scroll.clone();
+        let top = w.find("se-inspector-scroll").bounds().origin.y;
+        let target = w.find("se-bg-disclosure").bounds().origin.y;
+        let mut offset = scroll.offset();
+        offset.y += top + gpui_kit::px(30.) - target;
+        scroll.set_offset(offset);
+        w.render_frame(cx);
+        assert!(w.find("se-color-background").visible());
+
+        let target_k = w.find("se-color-karaoke").bounds().origin.y;
+        let mut offset_k = scroll.offset();
+        offset_k.y += top + gpui_kit::px(30.) - target_k;
+        scroll.set_offset(offset_k);
+        w.render_frame(cx);
+        assert!(w.find("se-color-karaoke").visible());
+
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(w.simulate_next_frame(cx), 0, "reduce-motion 展开零帧");
+
+        for kind in [StyleToggleKind::Background, StyleToggleKind::Karaoke] {
+            app.update(cx, |app, cx| app.set_style_toggle(kind, false, cx));
+        }
+        w.render_frame(cx);
+        assert!(w.try_find("se-bg-disclosure").is_none());
+        assert!(w.try_find("se-karaoke-disclosure").is_none());
+        assert!(w.try_find("se-color-background").is_none());
+        assert!(w.try_find("se-color-karaoke").is_none());
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(w.simulate_next_frame(cx), 0, "reduce-motion 收起零帧");
+    })
+    .unwrap();
+    cx.update(|cx| cx.set_reduce_motion(false));
+}
+
+#[gpui_kit::test]
+fn alignment_cells_arrow_navigation_moves_focus_and_updates_style(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::subtitle::styled::AssAlignment;
+
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let (app, handle) = super::subtitle_edit::keyboard_editor(cx, "对齐九宫格方向键.srt");
+    cx.update_window(handle, |_, w, cx| {
+        w.click("se-style-toggle", cx);
+        w.render_frame(cx);
+        let scroll = &app.read(cx).subtitle_style.scroll;
+        let top = w.find("se-inspector-scroll").bounds().origin.y;
+        let target = w.find("se-align-5").bounds().origin.y;
+        let mut offset = scroll.offset();
+        offset.y += top + gpui_kit::px(60.) - target;
+        scroll.set_offset(offset);
+        w.render_frame(cx);
+        w.click("se-align-5", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let position_before = cx.update(|cx| app.read(cx).style_state().position_ms);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("se-align-5").focused(), Some(true));
+
+        for (key, code, expected) in [
+            ("right", "6", AssAlignment::MiddleRight),
+            ("down", "3", AssAlignment::BottomRight),
+            ("left", "2", AssAlignment::BottomCenter),
+            ("up", "5", AssAlignment::Center),
+        ] {
+            w.press(key, cx);
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(format!("se-align-{code}")).focused(),
+                Some(true),
+                "{key} 后焦点应到 se-align-{code}"
+            );
+            assert_eq!(
+                app.read(cx).subtitle_style.style.alignment,
+                expected,
+                "{key} 后对齐值应同步"
+            );
+        }
+
+        // 网格边界钳制：到顶后不再上移，且方向键绝不穿透去快进/快退视频。
+        w.press("up", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("se-align-8").focused(), Some(true));
+        w.press("up", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("se-align-8").focused(), Some(true));
+        assert_eq!(
+            app.read(cx).subtitle_style.style.alignment,
+            AssAlignment::TopCenter
+        );
+
+        // 带修饰键的方向键不拦截：焦点与对齐保持不变。
+        w.press("shift-right", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("se-align-8").focused(), Some(true));
+        assert_eq!(
+            app.read(cx).subtitle_style.style.alignment,
+            AssAlignment::TopCenter
+        );
+
+        assert_eq!(
+            app.read(cx).style_state().position_ms,
+            position_before,
+            "方向键必须 stop_propagation，不能触发播放器快进/快退"
+        );
+
+        // 九宫格滑动高亮框在选中格落位（无弹簧抖动尾差）。
+        crate::app::activation_probe::reset();
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    for _ in 0..4 {
+        advance_motion(cx, handle, 300);
+    }
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            crate::app::activation_probe::get(),
+            1,
+            "加了方向键处理后 Enter 仍只能激活一次"
+        );
+        let hl = w.find("se-align-highlight").bounds();
+        let cell = w.find("se-align-8").bounds();
+        assert!(
+            (f32::from(hl.origin.x - cell.origin.x)).abs() < 1.0
+                && (f32::from(hl.origin.y - cell.origin.y)).abs() < 1.0,
+            "九宫格高亮框应落在当前选中格上：{hl:?} vs {cell:?}"
+        );
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(w.simulate_next_frame(cx), 0, "高亮框静止后零帧请求");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn style_inspector_burn_demotes_when_document_dirty(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::{CapsState, LinkedVideo, StyleToggleKind};
+    use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use oneasr_core::subtitle::burn::BurnCaps;
+
+    fn quad_bg(w: &gpui_kit::Window, id: &'static str) -> gpui_kit::Hsla {
+        use gpui_kit::test::TestWindowExt as _;
+        let bounds = w.find(id).bounds().scale(w.scale_factor());
+        w.painted_quads()
+            .into_iter()
+            .find(|q| q.bounds == bounds)
+            .unwrap_or_else(|| panic!("找不到 {id} 的绘制面块：{bounds:?}"))
+            .background
+            .as_solid()
+            .expect("按钮底色应为纯色")
+    }
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "压制主按钮层级.srt",
+        "1\n00:00:00,020 --> 00:00:01,040\n嗯。\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("clip.mp4"),
+                dimensions: Some((1920, 1080)),
+                duration_sec: Some(10.),
+                fps: Some(24.),
+            });
+            app.subtitle_style.caps = CapsState::Ready(BurnCaps {
+                has_ass_filter: true,
+                has_libx264: true,
+                ..BurnCaps::NONE
+            });
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("se-style-toggle", cx);
+        w.render_frame(cx);
+        let scroll = &app.read(cx).subtitle_style.scroll;
+        let top = w.find("se-inspector-scroll").bounds().origin.y;
+        let target = w.find("se-burn").bounds().origin.y;
+        let mut offset = scroll.offset();
+        offset.y += top + gpui_kit::px(80.) - target;
+        scroll.set_offset(offset);
+        w.render_frame(cx);
+        w.pointer_move(
+            gpui_kit::point(gpui_kit::px(5.), gpui_kit::px(200.)),
+            None,
+            cx,
+        );
+        w.render_frame(cx);
+        assert!(!app.read(cx).subtitle_dirty());
+        assert_eq!(app.read(cx).burn_block_reason(), None, "前置应允许压制");
+    })
+    .unwrap();
+    for _ in 0..3 {
+        advance_motion(cx, handle, 300);
+    }
+
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let primary: gpui_kit::Hsla = cx.theme().tokens.button_primary.into();
+        let raised = crate::design::ink(cx).raised;
+        assert_eq!(
+            quad_bg(w, "se-burn"),
+            primary,
+            "干净文档时 se-burn 应为主按钮"
+        );
+
+        app.update(cx, |app, cx| {
+            app.set_style_toggle(StyleToggleKind::Bold, true, cx)
+        });
+        w.render_frame(cx);
+        assert!(app.read(cx).subtitle_dirty(), "改样式后文档应为未保存脏态");
+        assert_eq!(
+            quad_bg(w, "se-burn"),
+            raised,
+            "有未保存改动时 se-burn 必须降为次按钮"
+        );
+        assert_eq!(
+            quad_bg(w, "se-save"),
+            primary,
+            "未保存时主按钮唯一归属 se-save"
+        );
+
+        app.update(cx, |app, cx| {
+            app.set_style_toggle(StyleToggleKind::Bold, false, cx)
+        });
+        w.render_frame(cx);
+        assert!(!app.read(cx).subtitle_dirty(), "还原样式后文档应恢复干净");
+        assert_eq!(
+            quad_bg(w, "se-burn"),
+            primary,
+            "恢复干净后 se-burn 升回主按钮"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn fullscreen_hud_exiting_passes_clicks_and_drops_focus(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::LinkedVideo;
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "fullscreen-exit-passthrough.srt",
+        "1\n00:00:00,000 --> 00:00:06,000\n字幕\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("fs.mp4"),
+                dimensions: Some((16, 9)),
+                duration_sec: Some(6.),
+                fps: Some(24.),
+            });
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1280., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("se-fullscreen-toggle", cx);
+        w.render_frame(cx);
+        w.render_frame(cx);
+        assert!(app.read(cx).fullscreen_hud_visible());
+        assert!(w.try_find("se-fs-controls").is_some());
+        assert!(w.try_find("se-fs-scrubber").is_some());
+
+        // 悬停进度条让拇指弹簧进入放大态并落位，随后移出热区立即触发隐藏。
+        let scrub_center = w.find("se-fs-scrubber").bounds().center();
+        w.pointer_move(scrub_center, None, cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    for _ in 0..3 {
+        advance_motion(cx, handle, 300);
+    }
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.pointer_move(
+            gpui_kit::point(gpui_kit::px(640.), gpui_kit::px(380.)),
+            None,
+            cx,
+        );
+        assert!(
+            !app.read(cx).fullscreen_hud_visible(),
+            "移出热区应立即逻辑隐藏"
+        );
+        w.render_frame(cx);
+
+        assert!(w.try_find("se-fs-controls").is_none());
+        assert!(
+            w.try_find("se-fs-controls-exiting").is_some(),
+            "100ms 退场期应绘制 se-fs-controls-exiting"
+        );
+        for id in [
+            "se-fs-scrubber",
+            "se-play-toggle",
+            "se-prev-cue",
+            "se-next-cue",
+            "se-fs-pin",
+            "se-fullscreen-toggle",
+        ] {
+            assert!(
+                w.try_find(id).is_none(),
+                "退场底栏内不应残留可交互控件 {id}"
+            );
+        }
+        let exiting = w.find("se-fs-controls-exiting");
+        assert_ne!(exiting.focused(), Some(true));
+        assert_eq!(exiting.role(), None);
+
+        // Tab 不会落进退场底栏。
+        w.focus_next(cx);
+        w.render_frame(cx);
+        assert_ne!(w.find("se-fs-controls-exiting").focused(), Some(true));
+
+        // 在退场底栏位置直接按下/抬起（不移动指针，避免热区重新唤出）：
+        // 点击必须穿透到视频舞台并重新唤出 HUD，且不能触发隐藏播放按钮。
+        let eb = w.find("se-fs-controls-exiting").bounds();
+        let pos = gpui_kit::point(eb.left() + gpui_kit::px(90.), eb.center().y);
+        assert!(w.find("se-preview-frame").bounds().contains(&pos));
+        let playing_before = app.read(cx).style_state().playing;
+        w.pointer_down(pos, gpui_kit::MouseButton::Left, cx);
+        w.pointer_up(pos, gpui_kit::MouseButton::Left, cx);
+        w.render_frame(cx);
+
+        assert_eq!(
+            app.read(cx).style_state().playing,
+            playing_before,
+            "退场底栏不得吞掉或转发成隐藏播放按钮点击"
+        );
+        assert!(
+            app.read(cx).fullscreen_hud_visible(),
+            "点击应穿透到视频舞台并唤出 HUD（证明没有被退场层拦截）"
+        );
+        assert!(
+            app.read(cx).subtitle_focus.is_focused(w),
+            "焦点应归字幕/舞台"
+        );
+    })
+    .unwrap();
+
+    // 播放结束后退场层彻底卸载，静止零帧。
+    cx.update_window(handle, |_, w, cx| {
+        app.update(cx, |app, cx| {
+            app.subtitle_style.fullscreen_chrome_visible = false;
+            cx.notify();
+        });
+        w.render_frame(cx);
+    })
+    .unwrap();
+    for _ in 0..3 {
+        advance_motion(cx, handle, 300);
+    }
+    cx.update_window(handle, |_, w, cx| {
+        assert!(w.try_find("se-fs-controls-exiting").is_none());
+        assert!(w.try_find("se-fs-controls").is_none());
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(w.simulate_next_frame(cx), 0, "HUD 退场静止后必须零帧");
+        app.update(cx, |app, cx| app.exit_preview_fullscreen(w, cx));
+        w.render_frame(cx);
+        assert!(!app.read(cx).preview_fullscreen());
+    })
+    .unwrap();
+}
