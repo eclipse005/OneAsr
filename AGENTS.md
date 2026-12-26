@@ -35,7 +35,7 @@ git 依赖，不要写成谁替代谁。
   （WYSIWYG），不替用户改写。
 - 分段时长同理，只住一处：模型自带值（注册表 `ModelSpec.chunk_target_sec`）优先，
   没有自带值才用用户设的全局值。调用点一律走 `settings::chunk_target_seconds_of`，
-  别再直接读全局 `chunk_target_seconds`——Cohere 固定 300 秒就是靠这一条生效的。
+  别再直接读全局 `chunk_target_seconds`——Cohere 固定 180 秒就是靠这一条生效的。
 - 文稿匹配：GUI 把同名 `.txt` / `.srt` 与媒体一起拖入，或把文稿拖到某一行；CLI 用
   `align --audio <媒体> --text <文稿>`，摘要 / 智能断句 / 美化用
   `transcript inspect|split|polish --input <文稿> --json`（都走 core，壳不复制规则）
