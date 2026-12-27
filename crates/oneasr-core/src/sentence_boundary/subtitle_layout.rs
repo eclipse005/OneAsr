@@ -190,10 +190,6 @@ fn boundary_base_cost(
         return FORBIDDEN_COST;
     }
 
-    if is_time_glued_content(&left.word, &right.word, gap_at(words, i)) {
-        return GLUED_WORD_COST;
-    }
-
     let core_end = super::boundary_rules::token_core_end_byte(&left.word);
     let core_offset = byte_offset.saturating_sub(left.word.len().saturating_sub(core_end));
     let boundary_ok = match advisor.is_word_boundary(byte_offset) {
@@ -206,6 +202,10 @@ fn boundary_base_cost(
     };
     if !boundary_ok {
         return FORBIDDEN_COST;
+    }
+
+    if is_time_glued_content(&left.word, &right.word, gap_at(words, i)) {
+        return GLUED_WORD_COST;
     }
     if let Some((l_end, r_start)) = boundary_at(words, i)
         && vad_index.crosses_silence(l_end, r_start)
@@ -726,13 +726,18 @@ fn dp_split_span(
                     acc += words[start + a + k].word.len();
                     sub_byte[k + 1] = acc;
                 }
+                let sub_text: String = words[start + a..start + b]
+                    .iter()
+                    .map(|w| w.word.as_str())
+                    .collect();
+                let sub_advisor = profile.word_boundary_advisor(&sub_text);
                 let sub_base = compute_base_costs(
                     words,
                     start + a,
                     start + b - 1,
                     vad_index,
                     profile,
-                    &advisor,
+                    &sub_advisor,
                     &sub_byte,
                 );
                 if let Some(extra) = dp_split_span_ungated_force(
@@ -746,7 +751,7 @@ fn dp_split_span(
                     &|i, j| char_of(a + i, a + j),
                     &hard,
                     &sub_base,
-                    &advisor,
+                    &sub_advisor,
                     &sub_byte,
                     sub_n,
                     char_based,
