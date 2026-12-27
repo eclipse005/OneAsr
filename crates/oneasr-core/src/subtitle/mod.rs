@@ -13,5 +13,6 @@ pub mod segmenter;
 pub mod srt;
 pub mod styled;
 pub mod text_rules;
+pub mod ui_prefs;
 pub mod video_stream;
 pub mod vtt;

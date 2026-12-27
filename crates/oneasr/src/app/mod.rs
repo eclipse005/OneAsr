@@ -540,6 +540,7 @@ impl OneAsrApp {
         }
         let mut subtitle_style = subtitle_style::SubtitleStyleState::default();
         subtitle_style.user_presets = user_presets;
+        subtitle_style.prefs = oneasr_core::subtitle::ui_prefs::PresetUiPrefs::load();
         let (fonts_dir, loaded_fonts) = subtitle_style::load_subtitle_fonts_into_text_system(
             subtitle_style::font_app_root().as_deref(),
             &oneasr_core::data_dir(),

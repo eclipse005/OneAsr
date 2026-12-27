@@ -1159,7 +1159,11 @@ fn ass_dialogues(text: &str) -> Vec<(u64, u64, String)> {
         if is_ass_drawing_entry(text_raw) {
             continue;
         }
-        dialogues.push((start_ms, end_ms, text_raw.to_string()));
+        dialogues.push((
+            start_ms,
+            end_ms,
+            text_raw.replace(super::styled::ASS_SOFT_BREAK, ""),
+        ));
     }
     dialogues
 }

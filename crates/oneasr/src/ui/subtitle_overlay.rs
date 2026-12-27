@@ -139,6 +139,7 @@ pub(crate) fn render_subtitle_overlay(
     cue: &Cue,
     range: Option<Range<usize>>,
     preview_family: &str,
+    dimensions: Option<(u32, u32)>,
 ) -> AnyElement {
     let m = overlay_metrics(style, rect);
     let layer = div()
@@ -165,14 +166,21 @@ pub(crate) fn render_subtitle_overlay(
         1 => layer.items_center().text_center(),
         _ => layer.items_end().text_right(),
     };
+    use oneasr_core::subtitle::styled::{insert_breaks, portrait_breaks};
+    let breaks = portrait_breaks(&cue.text, style, dimensions);
+    let text_content = insert_breaks(&cue.text, &breaks);
+    let range = range.map(|r| {
+        r.start + breaks.partition_point(|&p| p <= r.start)
+            ..r.end + breaks.partition_point(|&p| p < r.end)
+    });
     let highlights = karaoke_highlight_styles(style, range);
-    let text = styled_text_layers(style, &cue.text, m, preview_family);
+    let text = styled_text_layers(style, &text_content, m, preview_family);
     let foreground = div()
         .id("se-subtitle-overlay-text")
         .test_support()
         .aria_label(cue.text.clone())
         .relative()
-        .child(StyledText::new(cue.text.clone()).with_highlights(highlights));
+        .child(StyledText::new(text_content).with_highlights(highlights));
     let panel = div()
         .max_w_full()
         .flex_shrink_0()

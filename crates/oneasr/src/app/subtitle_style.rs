@@ -120,7 +120,20 @@ pub(crate) struct BurnRun {
     pub(crate) cancel: Arc<AtomicBool>,
 }
 
+impl SubtitleStyleState {
+    pub(crate) fn dimensions(&self) -> Option<(u32, u32)> {
+        self.video.as_ref()?.dimensions
+    }
+    pub(crate) fn close_scenes(&mut self) {
+        self.gallery = false;
+        self.renaming_preset_id = None;
+        self.hover_scene = None;
+    }
+}
 pub(crate) struct SubtitleStyleState {
+    pub(crate) prefs: oneasr_core::subtitle::ui_prefs::PresetUiPrefs,
+    pub(crate) gallery: bool,
+    pub(crate) hover_scene: Option<&'static str>,
     pub(crate) user_presets: UserStylePresetStore,
     pub(crate) renaming_preset_id: Option<String>,
     /// 全局样式的界面镜像：检查器控件与样例都读它；
@@ -204,6 +217,9 @@ impl Default for SubtitleStyleState {
         Self {
             style: AssStyle::default(),
             style_controls_stale: false,
+            prefs: Default::default(),
+            gallery: false,
+            hover_scene: None,
             user_presets: Default::default(),
             renaming_preset_id: None,
             inspector_open: false,
@@ -412,22 +428,16 @@ pub(crate) fn load_subtitle_fonts_into_text_system(
     text_system: &gpui_kit::TextSystem,
 ) -> (PathBuf, Vec<oneasr_core::subtitle::fonts::DiscoveredFont>) {
     let fonts_dir = oneasr_core::paths::resolve_fonts_dir(app_root, data_root);
-    let discovered = oneasr_core::subtitle::fonts::scan_fonts_dir(&fonts_dir);
-    let mut seen = loaded_font_paths()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    for font in &discovered {
-        let key = std::fs::canonicalize(&font.path).unwrap_or_else(|_| font.path.clone());
-        if seen.contains(&key) {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&font.path) else {
-            continue;
-        };
-        if text_system.add_fonts(vec![Cow::Owned(bytes)]).is_ok() {
-            seen.insert(key);
-        }
-    }
+    let discovered =
+        oneasr_core::subtitle::fonts::scan_fonts_with_faces(&fonts_dir, |path, bytes| {
+            let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            let mut seen = loaded_font_paths()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if !seen.contains(&key) && text_system.add_fonts(vec![Cow::Owned(bytes)]).is_ok() {
+                seen.insert(key);
+            }
+        });
     (fonts_dir, discovered)
 }
 
@@ -709,7 +719,7 @@ impl OneAsrApp {
             .as_ref()
             .map(|state| state.doc.cue_styles().to_vec())
             .unwrap_or_default();
-        oneasr_core::subtitle::styled::render_styled_ass_with_overrides(
+        oneasr_core::subtitle::styled::render_styled_ass_for_video(
             cues,
             &style,
             &cue_styles,
@@ -719,6 +729,7 @@ impl OneAsrApp {
                         .cloned()
                 })
             },
+            self.subtitle_style.dimensions(),
         )
     }
 
@@ -732,6 +743,7 @@ impl OneAsrApp {
     /// 检查器开关：开的时候顺手建控件实体、枚举系统字体（一次）。
     pub(crate) fn toggle_style_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = !self.subtitle_style.inspector_open;
+        self.subtitle_style.close_scenes();
         self.subtitle_style.inspector_open = open;
         if self.preview_fullscreen() {
             if !open {
@@ -1034,12 +1046,34 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    pub(crate) fn update_scene_prefs(
+        &mut self,
+        change: impl FnOnce(&mut oneasr_core::subtitle::ui_prefs::PresetUiPrefs),
+        cx: &mut Context<Self>,
+    ) {
+        let mut prefs = self.subtitle_style.prefs.clone();
+        change(&mut prefs);
+        self.subtitle_style.hover_scene = None;
+        if prefs.category() != self.subtitle_style.prefs.category() {
+            self.subtitle_style.renaming_preset_id = None;
+        }
+        match prefs.save() {
+            Ok(()) => self.subtitle_style.prefs = prefs,
+            Err(err) => {
+                self.notice = Some(Notice::error(t(L::SE_PRESET_SAVE_FAILED)).with_detail(err))
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn apply_style_preset(
         &mut self,
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.subtitle_style.hover_scene = None;
+        cx.notify();
         let Some(style) = oneasr_core::subtitle::styled::preset_by_id(id) else {
             return;
         };

@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// 随应用分发的 5 款 SIL OFL 1.1 静态字体。顺序就是字体选择器里的顺序。
+/// 随应用分发的 5 个 SIL OFL 1.1 字体家族。顺序就是字体选择器里的顺序。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinFontSpec {
     pub id: &'static str,
@@ -81,6 +81,13 @@ pub fn builtin_by_id(id: &str) -> Option<&'static BuiltinFontSpec> {
 }
 
 fn builtin_by_file_name(file_name: &str) -> Option<&'static BuiltinFontSpec> {
+    // 常规体和粗体共享 ASS 家族，菜单只列一次，字重由粗体开关决定。
+    if file_name.eq_ignore_ascii_case("NotoSansSC-Regular.otf") {
+        return builtin_by_id("noto-sans-sc");
+    }
+    if file_name.eq_ignore_ascii_case("NotoSerifSC-Regular.otf") {
+        return builtin_by_id("noto-serif-sc");
+    }
     BUILTIN_FONTS
         .iter()
         .find(|spec| spec.file_name.eq_ignore_ascii_case(file_name))
@@ -116,6 +123,14 @@ pub fn read_otf_font_names(bytes: &[u8]) -> Option<FontNames> {
 /// 扫描 `*.ttf` / `*.otf`（大小写不敏感）。内置字体按 [`BUILTIN_FONTS`] 的顺序
 /// 排在前面，用户丢进来的其余文件按显示名排序。
 pub fn scan_fonts_dir(dir: &Path) -> Vec<DiscoveredFont> {
+    scan_fonts_with_faces(dir, |_, _| {})
+}
+
+/// 菜单按家族合并，渲染端仍需注册同一家族的所有字重。复用解析名称时读取的字节。
+pub fn scan_fonts_with_faces(
+    dir: &Path,
+    mut register: impl FnMut(&Path, Vec<u8>),
+) -> Vec<DiscoveredFont> {
     let mut builtins: Vec<Option<DiscoveredFont>> = vec![None; BUILTIN_FONTS.len()];
     let mut customs = Vec::new();
     let entries = match std::fs::read_dir(dir) {
@@ -131,12 +146,14 @@ pub fn scan_fonts_dir(dir: &Path) -> Vec<DiscoveredFont> {
             continue;
         };
         let file_name = file_name.to_string();
-        let parsed = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| read_otf_font_names(&bytes));
+        let parsed = std::fs::read(&path).ok().and_then(|bytes| {
+            let names = read_otf_font_names(&bytes);
+            register(&path, bytes);
+            names
+        });
         if let Some(spec) = builtin_by_file_name(&file_name) {
             let slot = &mut builtins[builtin_index(spec)];
-            if slot.is_some() {
+            if slot.is_some() && !file_name.eq_ignore_ascii_case(spec.file_name) {
                 continue;
             }
             *slot = Some(DiscoveredFont {
@@ -615,6 +632,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn noto_weights_share_one_menu_entry_per_family() {
+        let dir = temp_dir("weights");
+        for family in ["Sans", "Serif"] {
+            for weight in ["Regular", "Bold"] {
+                std::fs::write(dir.join(format!("Noto{family}SC-{weight}.otf")), b"fixture")
+                    .unwrap();
+            }
+        }
+        let mut files = Vec::new();
+        let found = scan_fonts_with_faces(&dir, |path, _| files.push(path.to_path_buf()));
+        assert_eq!(files.len(), 4);
+        assert!(
+            found
+                .iter()
+                .all(|font| font.file_name.ends_with("-Bold.otf"))
+        );
+        let ids: Vec<_> = found.iter().map(|font| font.builtin_id).collect();
+        assert_eq!(ids, vec![Some("noto-sans-sc"), Some("noto-serif-sc")]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

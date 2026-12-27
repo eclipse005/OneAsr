@@ -14,6 +14,8 @@ pub const SETTINGS_FILE: &str = "settings.json";
 pub const INSTALL_SETTINGS_FILE: &str = "install-settings.json";
 
 pub const HOTWORDS_FILE: &str = "hotword.json";
+/// 场景预设的收藏与分类偏好（与自定义预设分开，不动用户样式与存档）。
+pub const SUBTITLE_PRESETS_UI_FILE: &str = "subtitle_presets_ui.json";
 
 const APP_DIR_NAME: &str = "OneAsr";
 
@@ -317,6 +319,10 @@ pub fn default_output_dir() -> PathBuf {
 
 pub fn subtitle_presets_path() -> PathBuf {
     data_dir().join("subtitle_presets.json")
+}
+
+pub fn subtitle_presets_ui_path() -> PathBuf {
+    data_dir().join(SUBTITLE_PRESETS_UI_FILE)
 }
 
 pub fn settings_path() -> PathBuf {

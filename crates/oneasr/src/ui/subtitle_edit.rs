@@ -1107,6 +1107,17 @@ fn handle_subtitle_shortcut(
             cx.stop_propagation();
             return;
         }
+        if this.subtitle_style.renaming_preset_id.is_some() {
+            this.cancel_rename_user_preset(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if this.subtitle_style.gallery {
+            this.subtitle_style.close_scenes();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if this.subtitle_find.as_ref().is_some_and(|find| find.open) {
             this.close_subtitle_find(window, cx);
             cx.stop_propagation();

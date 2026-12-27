@@ -106,7 +106,7 @@ Four main views at default window size:
 
 **Subtitles & Workflow**
 - **Word-level timing & smart segmentation**: accurate word timestamps instead of coarse segment estimates.
-- **Subtitle editor**: view the video with synced word-level highlighting and an audio waveform timeline, drag/trim cues, edit text and global style (built-in OFL fonts, 10 templates, custom presets), preview and burn subtitles into video.
+- **Subtitle editor**: view the video with synced word-level highlighting and an audio waveform timeline, drag/trim cues, edit text and global style (five bundled OFL font families, 12 presets for formats such as documentaries and vertical videos, and custom presets), preview and burn subtitles into video.
 - **Review and shortcuts**: select multiple cues across the list and timeline, play the selection, and drag the divider to resize the waveform. Press F1 to explore gestures or customize shortcuts.
 - **Script matching**: attach a verified script to skip ASR and stamp real timestamps directly onto your text (CTC aligner is required).
 - **Flexible exports**: any combination of `SRT`, `ASS` (with character/word-level karaoke highlighting), `VTT`, `TXT`, and optional `JSON` timelines. `TXT` carries the same text as the subtitles, one sentence per line (transcription tasks); with transcript matching it is your manuscript, verbatim.

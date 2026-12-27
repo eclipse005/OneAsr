@@ -1,6 +1,6 @@
 # 随产物分发的开源可商用字幕字体（SIL OFL 1.1）——来源声明 + 供应链哈希清单。
 #
-# 本文件是这 5 个字体来源的**唯一出处**：打包脚本与 CI 的校验脚本都从这里读
+# 本文件是这些字体来源的**唯一出处**：打包脚本与 CI 的校验脚本都从这里读
 # URL 与哈希。换字体只改下面的条目，不要在脚本里再抄一份地址。
 #
 # 每条字体一组，顺序就是安装顺序：
@@ -15,6 +15,11 @@
 # 信任锚点是内容哈希，不是 URL。GitHub release 资产仍可能被重传。
 #
 # <!-- hash-section -->
+
+# font noto-sans-sc-regular
+# url https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf
+# file NotoSansSC-Regular.otf
+faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9  NotoSansSC-Regular.otf
 
 # font noto-sans-sc
 # url https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/SubsetOTF/SC/NotoSansSC-Bold.otf
@@ -31,6 +36,11 @@ c6cb5a93abaa9edc8ee7463b7ebb7f42d618d40e6ed2f7a5371c97b0b64767c0  NotoSansSC-Bol
 # url https://github.com/lxgw/LxgwWenKai-Lite/releases/download/v1.530/LXGWWenKaiLite-Medium.ttf
 # file LXGWWenKaiLite-Medium.ttf
 9282063131640c9558a102560cf6d6f8ecc4bb441e74f2bcff032ce4786238d0  LXGWWenKaiLite-Medium.ttf
+
+# font noto-serif-sc-regular
+# url https://raw.githubusercontent.com/notofonts/noto-cjk/Serif2.003/Serif/SubsetOTF/SC/NotoSerifSC-Regular.otf
+# file NotoSerifSC-Regular.otf
+e8f396decc1f0963a016a989c3d8852e863d1350996f573860a80767c83a1cd3  NotoSerifSC-Regular.otf
 
 # font noto-serif-sc
 # url https://raw.githubusercontent.com/notofonts/noto-cjk/Serif2.003/Serif/SubsetOTF/SC/NotoSerifSC-Bold.otf

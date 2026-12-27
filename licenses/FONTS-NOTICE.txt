@@ -1,7 +1,8 @@
 OneAsr bundled subtitle fonts
 ==============================
 
-These five static fonts are free to use, including commercially, under the
+These seven static font files from five families are free to use,
+including commercially, under the
 SIL Open Font License 1.1. The license text is FONTS-OFL-1.1.txt in this
 folder. OneAsr does not sell the fonts and does not modify them; it ships
 the upstream files named below so subtitle preview and hard-subtitle burn-in
@@ -9,10 +10,11 @@ can use the same faces without a network connection.
 
 Copyright lines are the English name-table notices stored in each file.
 
-1. Noto Sans SC Bold
-   File:    NotoSansSC-Bold.otf
+1. Noto Sans SC Regular and Bold
+   Files:   NotoSansSC-Regular.otf, NotoSansSC-Bold.otf
    Copyright: (c) 2014-2021 Adobe (http://www.adobe.com/).
    Source:  https://github.com/notofonts/noto-cjk tag Sans2.004
+            Sans/SubsetOTF/SC/NotoSansSC-Regular.otf
             Sans/SubsetOTF/SC/NotoSansSC-Bold.otf
 
 2. Smiley Sans Oblique 2.0.1
@@ -30,10 +32,11 @@ Copyright lines are the English name-table notices stored in each file.
    Source:  https://github.com/lxgw/LxgwWenKai-Lite/releases/tag/v1.530
             LXGWWenKaiLite-Medium.ttf
 
-4. Noto Serif SC Bold
-   File:    NotoSerifSC-Bold.otf
+4. Noto Serif SC Regular and Bold
+   Files:   NotoSerifSC-Regular.otf, NotoSerifSC-Bold.otf
    Copyright: (c) 2017-2024 Adobe (http://www.adobe.com/).
    Source:  https://github.com/notofonts/noto-cjk tag Serif2.003
+            Serif/SubsetOTF/SC/NotoSerifSC-Regular.otf
             Serif/SubsetOTF/SC/NotoSerifSC-Bold.otf
 
 5. Montserrat Bold
@@ -46,4 +49,4 @@ Copyright lines are the English name-table notices stored in each file.
 
 Users may also drop extra .ttf / .otf files into the fonts folder next to
 the app. Those files are the user's own; this notice covers only the five
-fonts listed above.
+families listed above.

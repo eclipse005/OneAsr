@@ -323,13 +323,15 @@ fn render_document(
     state: &SubtitleDocState,
     format: FinishedFormat,
     style: &oneasr_core::subtitle::styled::AssStyle,
+    dimensions: Option<(u32, u32)>,
 ) -> String {
     if format == FinishedFormat::Ass {
-        oneasr_core::subtitle::styled::render_styled_ass_with_overrides(
+        oneasr_core::subtitle::styled::render_styled_ass_for_video(
             state.doc.cues(),
             style,
             state.doc.cue_styles(),
             &|cue| state.karaoke_for(cue),
+            dimensions,
         )
     } else {
         state.doc.export(format)
@@ -815,6 +817,7 @@ impl OneAsrApp {
             self.exit_preview_fullscreen(window, cx);
         }
         self.cancel_subtitle_edit(cx);
+        self.subtitle_style.close_scenes();
         self.subtitle = None;
         self.subtitle_style.suppress_karaoke = false;
         self.subtitle_edit_dirty = false;
@@ -945,6 +948,7 @@ impl OneAsrApp {
                 self.invalidate_subtitle_local_result(false, cx);
                 self.cancel_subtitle_edit(cx);
                 let keep_media = matches!(request, SubtitleOpenRequest::External(_));
+                self.subtitle_style.close_scenes();
                 self.subtitle = Some(state);
                 self.subtitle_style.suppress_karaoke = false;
                 #[cfg(test)]
@@ -2056,7 +2060,12 @@ impl OneAsrApp {
             return Err(crate::i18n::t(L::SE_STYLE_NOT_SAVED_SAVE_AS_ASS).to_owned());
         }
         let style = state.doc.style().clone();
-        let text = render_document(state, state.source_format, &style);
+        let text = render_document(
+            state,
+            state.source_format,
+            &style,
+            self.subtitle_style.dimensions(),
+        );
         write_subtitle_file(&path, &text)?;
         state.doc.mark_saved();
         Ok(())
@@ -2144,7 +2153,7 @@ impl OneAsrApp {
         let outcome = self.subtitle.as_mut().map(|state| {
             let style_pending = state.doc.style_dirty() && format != FinishedFormat::Ass;
             let style = state.doc.style().clone();
-            let text = render_document(state, format, &style);
+            let text = render_document(state, format, &style, self.subtitle_style.dimensions());
             write_subtitle_file(&target, &text)?;
             state.title = file_name_of(&target);
             state.source_path = Some(target.clone());
@@ -2215,18 +2224,22 @@ impl OneAsrApp {
                 .collect();
             let dropped = format != FinishedFormat::Ass && styles.iter().any(Option::is_some);
             let text = if format == FinishedFormat::Ass {
-                oneasr_core::subtitle::styled::render_styled_ass_with_overrides(
+                oneasr_core::subtitle::styled::render_styled_ass_for_video(
                     &cues,
                     &style,
                     &styles,
                     &|cue| state.karaoke_for(cue),
+                    self.subtitle_style.dimensions(),
                 )
             } else {
                 oneasr_core::subtitle::finished::render_finished(&cues, format)
             };
             (text, dropped)
         } else {
-            (render_document(state, format, &style), false)
+            (
+                render_document(state, format, &style, self.subtitle_style.dimensions()),
+                false,
+            )
         };
         let target = ensure_subtitle_extension(&path, format);
         match write_subtitle_file(&target, &text) {
@@ -3463,6 +3476,7 @@ mod safety_tests {
             &state,
             FinishedFormat::Ass,
             &oneasr_core::subtitle::styled::AssStyle::default(),
+            None,
         );
         assert!(
             out.contains("{\\1c&H0000FFFF&\\2c&H00FFFFFF&}"),

@@ -606,9 +606,13 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             let rect = super::subtitle_overlay::contained_video_rect(w, h, dims);
             // 字幕与全屏悬浮控制栏相互独立，严格按字幕样式与视频画幅渲染，不随浮层显隐跳动。
             let highlight = app.karaoke_highlight_range(cue, now);
-            let style = app
-                .subtitle_state()
-                .map(|doc| doc.doc.effective_style_for(active_ix).clone())
+            let style = state
+                .hover_scene
+                .and_then(oneasr_core::subtitle::styled::preset_by_id)
+                .or_else(|| {
+                    app.subtitle_state()
+                        .map(|doc| doc.doc.effective_style_for(active_ix).clone())
+                })
                 .unwrap_or_else(|| app.effective_style());
             let preview_family = app.preview_font_family(&style.font_name);
             el.child(super::subtitle_overlay::render_subtitle_overlay(
@@ -618,6 +622,7 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 cue,
                 highlight,
                 &preview_family,
+                dims,
             ))
         });
 
@@ -1851,6 +1856,274 @@ fn user_preset_rows(
     list.into_any_element()
 }
 
+fn english_subtitles(app: &OneAsrApp) -> bool {
+    let Some(state) = app.subtitle_state() else {
+        return false;
+    };
+    let mut letters = 0;
+    let mut latin = 0;
+    for ch in state
+        .doc
+        .cues()
+        .iter()
+        .take(12)
+        .flat_map(|cue| cue.text.chars())
+        .take(512)
+        .filter(|ch| ch.is_alphabetic())
+    {
+        letters += 1;
+        if ch.is_ascii_alphabetic() {
+            latin += 1;
+        }
+    }
+    letters > 0 && latin * 4 >= letters * 3
+}
+
+fn scene_example(app: &OneAsrApp, id: &str, cx: &App) -> AnyElement {
+    let s = oneasr_core::subtitle::styled::preset_by_id(id).unwrap();
+    let sample = t(L::SCENE_SAMPLE);
+    let m = super::subtitle_overlay::scaled_metrics(&s, (0.21_f32).max(13. / s.font_size));
+    let family = app.preview_font_family(&s.font_name);
+    let highlight = s.karaoke_enabled.then(|| {
+        0..sample
+            .char_indices()
+            .nth(2)
+            .map_or(sample.len(), |(idx, _)| idx)
+    });
+    let text = super::subtitle_overlay::styled_text_layers(&s, sample, m, &family).child(
+        div()
+            .relative()
+            .child(StyledText::new(sample).with_highlights(
+                super::subtitle_overlay::karaoke_highlight_styles(&s, highlight),
+            )),
+    );
+    let strip = div()
+        .when(s.background_visible(), |el| {
+            el.bg(crate::app::subtitle_style::hsla_of(s.background.color))
+                .px(px(m.padding_x))
+                .py(px(m.padding_y))
+                .rounded(px(m.radius))
+        })
+        .child(text);
+    div()
+        .w_full()
+        .h(px(29.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .rounded(px(4.))
+        .bg(ink(cx).muted)
+        .child(strip)
+        .into_any_element()
+}
+
+fn scene_grid(app: &OneAsrApp, interactive: bool, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
+    let state = app.style_state();
+    let style = &state.style;
+    use oneasr_core::subtitle::{
+        styled::{self, PresetOrientation},
+        ui_prefs::PresetCategory as Cat,
+    };
+    let current = styled::matched_preset_id(style);
+    let expanded = state.gallery;
+    let category = state.prefs.category();
+    let mut grid = div().w_full().flex().flex_col().gap(px(space::S1));
+    let mut header = div().flex().items_center().gap(px(space::S1)).w_full();
+    let default = style == &styled::AssStyle::default();
+    let summary = if default {
+        t(L::SCENE_DEFAULT)
+    } else if let Some(id) = state.user_presets.matched_id(style) {
+        state
+            .user_presets
+            .get(id)
+            .map(|p| p.name.as_str())
+            .unwrap_or_default()
+    } else {
+        current
+            .map(i18n::se_preset_label)
+            .unwrap_or_else(|| t(L::SCENE_CHANGED))
+    };
+    header = header.child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_size(px(fs::META))
+            .text_color(ink.muted)
+            .child(summary.to_string()),
+    );
+    let title = if expanded {
+        t(L::SCENE_LESS)
+    } else {
+        t(L::SCENE_MORE)
+    };
+    header = header.child(
+        btn::ghost("se-scenes")
+            .small()
+            .label(title)
+            .accessibility_label(title)
+            .icon(if expanded {
+                IconName::ChevronUp
+            } else {
+                IconName::ChevronDown
+            })
+            .disabled(!interactive)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                let state = &mut this.subtitle_style;
+                if state.gallery {
+                    state.close_scenes()
+                } else {
+                    state.gallery = true;
+                    state.hover_scene = None;
+                }
+                cx.notify();
+            })),
+    );
+    grid = grid.child(header);
+    if expanded {
+        let mut tabs = div().flex().items_center().gap(px(2.)).w_full();
+        for (cat, label) in [
+            (Cat::All, L::SCENE_ALL),
+            (Cat::Landscape, L::SCENE_WIDE),
+            (Cat::Vertical, L::SCENE_TALL),
+            (Cat::Mine, L::SCENE_MINE),
+        ] {
+            tabs = tabs.child(
+                btn::ghost(ElementId::Name(format!("se-scenes-{}", cat.id()).into()))
+                    .small()
+                    .min_w_0()
+                    .px(px(3.))
+                    .flex_auto()
+                    .label(t(label))
+                    .accessibility_label(t(label))
+                    .selected(category == cat)
+                    .toggled(category == cat)
+                    .disabled(!interactive)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.update_scene_prefs(|prefs| prefs.set_category(cat), cx)
+                    })),
+            );
+        }
+        grid = grid.child(tabs);
+    }
+    let mut ids = styled::recommended_preset_order(
+        state.dimensions(),
+        if english_subtitles(app) { "en" } else { "zh" },
+    );
+    if expanded {
+        ids.retain(|id| {
+            styled::PRESETS.iter().any(|p| {
+                p.id == *id
+                    && state.prefs.matches(
+                        category,
+                        id,
+                        true,
+                        p.orientation == PresetOrientation::Vertical,
+                    )
+            })
+        });
+    } else {
+        ids.sort_by_key(|id| !state.prefs.is_favorite(id));
+        ids.truncate(4);
+    }
+    for pair in ids.chunks(2) {
+        let mut row = div().w_full().flex().gap(px(space::S1));
+        for &id in pair {
+            let label = i18n::se_preset_label(id);
+            let selected = current == Some(id);
+            let example = scene_example(app, id, cx);
+            let card = btn::secondary(ElementId::Name(format!("se-preset-{id}").into()))
+                .small()
+                .w_full()
+                .min_w_0()
+                .h(px(56.))
+                .px(px(3.))
+                .accessibility_label(label)
+                .selected(selected)
+                .toggled(selected)
+                .disabled(!interactive)
+                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                    this.apply_style_preset(id, w, cx)
+                }))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(example)
+                        .child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .text_size(px(fs::META))
+                                .when(expanded, |el| el.pr(px(19.)))
+                                .text_center()
+                                .child(label),
+                        ),
+                );
+            let mut cell = div()
+                .relative()
+                .min_w_0()
+                .flex_1()
+                .id(ElementId::Name(format!("se-scene-cell-{id}").into()))
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    let state = &mut this.subtitle_style;
+                    if interactive && *over && state.inspector_open {
+                        state.hover_scene = Some(id);
+                    } else if state.hover_scene == Some(id) {
+                        state.hover_scene = None;
+                    } else {
+                        return;
+                    }
+                    cx.notify();
+                }))
+                .child(card);
+            if expanded {
+                let saved = state.prefs.is_favorite(id);
+                let tip = t(if saved { L::SCENE_REMOVE } else { L::SCENE_ADD });
+                cell = cell.child(
+                    div().absolute().bottom(px(1.)).right(px(1.)).child(
+                        btn::ghost(ElementId::Name(format!("se-favorite-{id}").into()))
+                            .small()
+                            .w(px(21.))
+                            .h(px(21.))
+                            .px(px(0.))
+                            .icon(if saved {
+                                IconName::StarFill
+                            } else {
+                                IconName::Star
+                            })
+                            .text_color(if saved { ink.accent } else { ink.muted })
+                            .tooltip(tip)
+                            .accessibility_label(tip)
+                            .toggled(saved)
+                            .disabled(!interactive)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.update_scene_prefs(
+                                    |prefs| {
+                                        prefs.toggle_favorite(id);
+                                    },
+                                    cx,
+                                )
+                            })),
+                    ),
+                );
+            }
+            row = row.child(cell);
+        }
+        if pair.len() == 1 {
+            row = row.child(div().flex_1());
+        }
+        grid = grid.child(row);
+    }
+    grid.into_any_element()
+}
+
 fn style_card(
     app: &OneAsrApp,
     window: &mut Window,
@@ -1864,78 +2137,11 @@ fn style_card(
         return div().into_any_element();
     };
 
-    // 1. 预设网格：两列等宽缩略卡，选中态用主题淡底与细描边，不改尺寸避免抖动。
-    let current = oneasr_core::subtitle::styled::matched_preset_id(style);
-    let presets = oneasr_core::subtitle::styled::PRESETS;
-    let mut preset_grid = div().w_full().flex().flex_col().gap(px(space::S1));
-    for pair in presets.chunks(2) {
-        let mut row = div().w_full().flex().gap(px(space::S1));
-        for preset in pair {
-            let is_current = current == Some(preset.id);
-            let id = preset.id;
-            let label = i18n::se_preset_label(id);
-            let preset_el: AnyElement = if interactive {
-                btn::secondary(ElementId::Name(format!("se-preset-{id}").into()))
-                    .small()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(26.))
-                    .px(px(space::S1))
-                    .justify_start()
-                    .gap(px(space::S1))
-                    .accessibility_label(label)
-                    .tooltip(label)
-                    .selected(is_current)
-                    .toggled(is_current)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.apply_style_preset(id, window, cx);
-                    }))
-                    .child(preset_swatch(&(preset.style)()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_left()
-                            .text_size(px(fs::META))
-                            .child(label),
-                    )
-                    .into_any_element()
-            } else {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(26.))
-                    .px(px(space::S1))
-                    .rounded(px(radius::CONTROL))
-                    .border_1()
-                    .border_color(if is_current { ink.accent } else { ink.border })
-                    .bg(if is_current {
-                        ink.accent_soft
-                    } else {
-                        ink.raised
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S1))
-                    .child(preset_swatch(&(preset.style)()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(fs::META))
-                            .text_color(ink.fg)
-                            .child(label),
-                    )
-                    .into_any_element()
-            };
-            row = row.child(preset_el);
-        }
-        if pair.len() == 1 {
-            row = row.child(div().flex_1());
-        }
-        preset_grid = preset_grid.child(row);
+    let mut content = vec![scene_grid(app, interactive, cx)];
+    if state.gallery
+        && state.prefs.category() == oneasr_core::subtitle::ui_prefs::PresetCategory::Mine
+    {
+        content.push(user_preset_rows(state, controls, cx, interactive));
     }
     let reset = t(L::SE_STYLE_RESET);
     let reset_disabled = style == &oneasr_core::subtitle::styled::AssStyle::default();
@@ -1956,10 +2162,7 @@ fn style_card(
         t(L::SE_STYLE_TITLE),
         if interactive { Some(reset_btn) } else { None },
         &ink,
-        vec![
-            preset_grid.into_any_element(),
-            user_preset_rows(state, controls, cx, interactive),
-        ],
+        content,
     );
 
     // 2. 字体与字号：双列字体卡片（自带真实字体预览）+ 字体选择器 + 字号滑块。

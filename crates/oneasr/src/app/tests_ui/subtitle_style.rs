@@ -24,7 +24,7 @@ fn subtitle_keyboard_inspector(cx: &mut TestAppContext) {
         assert!(app.read(cx).style_state().playing);
         window.press("space", cx);
         assert!(!app.read(cx).style_state().playing);
-        window.click("se-preset-box", cx);
+        window.click("se-preset-doc", cx);
         window.render_frame(cx);
         window.press("delete", cx);
         assert_eq!(app.read(cx).subtitle_state().unwrap().doc.len(), 2);
@@ -157,7 +157,7 @@ fn style_inspector_opens_and_preset_applies(cx: &mut TestAppContext) {
             window.try_find("se-sample-box").is_some(),
             "样例盒应在检查器里（GPUI 布局量宽）"
         );
-        assert!(window.try_find("se-preset-box").is_some(), "预设按钮应在场");
+        assert!(window.try_find("se-preset-doc").is_some(), "预设按钮应在场");
         assert!(
             window.try_find("se-align-grid").is_some(),
             "对齐九宫格应在场"
@@ -165,16 +165,16 @@ fn style_inspector_opens_and_preset_applies(cx: &mut TestAppContext) {
     })
     .expect("render with inspector");
 
-    // 点「黑底圆角」预设：背景盒真的打开（不是只画了个按钮）。
-    cx.update_window(handle, |_, window, cx| window.click("se-preset-box", cx))
+    // 点「纪录片」预设：背景盒真的打开（不是只画了个按钮）。
+    cx.update_window(handle, |_, window, cx| window.click("se-preset-doc", cx))
         .expect("click box preset");
     cx.run_until_parked();
     let enabled = cx.update(|cx| app.read(cx).subtitle_style.style.background.enabled);
-    assert!(enabled, "黑底圆角预设后背景盒应开启");
+    assert!(enabled, "纪录片预设后背景盒应开启");
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("se-preset-box").checked(), Some(true));
+        assert_eq!(window.find("se-preset-doc").checked(), Some(true));
     })
     .unwrap();
 
@@ -225,7 +225,7 @@ fn style_inspector_opens_and_preset_applies(cx: &mut TestAppContext) {
     );
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("se-preset-box").checked(), Some(false));
+        assert_eq!(window.find("se-preset-doc").checked(), Some(false));
         for id in [
             "se-toggle-underline",
             "se-color-shadow",
@@ -241,7 +241,7 @@ fn style_inspector_opens_and_preset_applies(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(app.read(cx).effective_style(), AssStyle::default());
-        assert_eq!(window.find("se-preset-classic").checked(), Some(true));
+        assert_eq!(window.find("se-preset-classic").checked(), Some(false));
         assert_eq!(window.find("se-style-reset").disabled(), Some(true));
         app.read(cx).subtitle_focus.clone().focus(window, cx);
         window.key_down("ctrl-z", false, cx);
@@ -464,7 +464,7 @@ fn style_changes_write_into_doc_and_sync_from_doc_restores_mirror(cx: &mut TestA
     cx.run_until_parked();
 
     // 点预设：界面镜像与文档样式必须同为预设值（写入 doc 而非只改镜像）。
-    cx.update_window(handle, |_, window, cx| window.click("se-preset-box", cx))
+    cx.update_window(handle, |_, window, cx| window.click("se-preset-doc", cx))
         .expect("click box preset");
     cx.run_until_parked();
     let (doc_enabled, mirror_matches_doc, style_dirty) = cx.update(|cx| {
@@ -481,7 +481,7 @@ fn style_changes_write_into_doc_and_sync_from_doc_restores_mirror(cx: &mut TestA
     assert!(style_dirty, "改样式后 style_dirty 应为真");
 
     // 再点同一预设（无真实变化）不许再入栈：一次撤销应直接退回默认样式。
-    cx.update_window(handle, |_, window, cx| window.click("se-preset-box", cx))
+    cx.update_window(handle, |_, window, cx| window.click("se-preset-doc", cx))
         .expect("click same preset again");
     cx.run_until_parked();
     cx.update(|cx| {
@@ -676,7 +676,7 @@ fn frame_step_and_shuttle_shortcuts_end_to_end(cx: &mut TestAppContext) {
         let generation = app.read(cx).style_state().preview_frame_gen();
 
         assert!(!app.read(cx).effective_style().background.enabled);
-        window.click("se-preset-box", cx);
+        window.click("se-preset-doc", cx);
         window.render_frame(cx);
         assert!(app.read(cx).effective_style().background.enabled);
         assert_eq!(app.read(cx).style_state().preview_frame_gen(), generation);
@@ -790,7 +790,7 @@ fn fullscreen_preview_lifecycle(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("se-inspector").is_some());
         assert!(!app.read(cx).effective_style().background.enabled);
-        window.click("se-preset-box", cx);
+        window.click("se-preset-doc", cx);
         window.render_frame(cx);
         assert!(app.read(cx).effective_style().background.enabled);
         assert!(window.try_find("se-subtitle-overlay").is_some());
@@ -935,6 +935,11 @@ fn builtin_templates_and_custom_presets_persist_end_to_end(cx: &mut TestAppConte
     let before = cx.update(|cx| app.read(cx).style_state().preview_frame_gen());
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        assert!(window.try_find("se-preset-vertical").is_none());
+        window.click("se-scenes", cx);
+        window.render_frame(cx);
+        window.click("se-scenes-all", cx);
+        window.render_frame(cx);
         for preset in styled::PRESETS {
             assert!(
                 window
@@ -964,7 +969,7 @@ fn builtin_templates_and_custom_presets_persist_end_to_end(cx: &mut TestAppConte
     };
     for (key, id) in [
         ("variety", "se-preset-variety"),
-        ("neon", "se-preset-neon"),
+        ("karaoke", "se-preset-karaoke"),
         ("vertical", "se-preset-vertical"),
     ] {
         click(cx, id);
@@ -995,6 +1000,7 @@ fn builtin_templates_and_custom_presets_persist_end_to_end(cx: &mut TestAppConte
     .unwrap();
     let custom = cx.update(|cx| app.read(cx).effective_style());
     assert!(custom.underline);
+    click(cx, "se-scenes-mine");
     click(cx, "se-user-preset-save");
     let user = "se-user-preset-user-1";
     assert!(dir.join("subtitle_presets.json").is_file());

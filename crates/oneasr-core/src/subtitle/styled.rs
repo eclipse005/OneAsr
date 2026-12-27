@@ -353,19 +353,306 @@ impl AssStyle {
     }
 }
 
-/// 预设：字幕页检查器里的一排快捷样式。id 稳定（界面文案按 id 查双语表，
+/// 场景预设：字幕页检查器里的一组快捷样式。id 稳定（界面文案按 id 查双语表，
 /// 不把中文名写进 core）。
+///
+/// 12 套场景预设并列可选，按画幅分横屏（landscape）与竖屏（vertical）；
+/// 旧 id（`box` / `gold` / `large` / `top` / `neon`）保留为只读兼容别名，
+/// 既有文档与用户样式仍能按原 id 读回，不改写任何存档。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresetOrientation {
+    Landscape,
+    Vertical,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct AssPreset {
     pub id: &'static str,
+    /// 画幅分类（用于「全部 / 横屏 / 竖屏」选择器）。
+    pub orientation: PresetOrientation,
     pub style: fn() -> AssStyle,
 }
 
-fn preset_classic() -> AssStyle {
-    AssStyle::default()
+impl AssPreset {
+    pub fn style(&self) -> AssStyle {
+        (self.style)().clamped()
+    }
 }
 
-fn preset_box() -> AssStyle {
+/// 字号与位置以 PlayRes 1920×1080 计量：竖屏场景偏大字号并抬高底部留白，
+/// 横屏场景按观看距离控制字号、描边、阴影与底色。
+fn preset_classic() -> AssStyle {
+    AssStyle {
+        font_name: "Noto Sans SC".into(),
+        font_size: 60.0,
+        bold: true,
+        karaoke_enabled: false,
+        ..AssStyle::default()
+    }
+}
+
+fn preset_streaming() -> AssStyle {
+    AssStyle {
+        font_name: "Noto Sans SC".into(),
+        font_size: 54.0,
+        bold: false,
+        primary: WHITE,
+        outline_color: OUTLINE_DARK,
+        outline_width: 3.0,
+        shadow: 1.5,
+        shadow_color: SHADOW_DARK,
+        margin_v: 64.0,
+        karaoke_enabled: false,
+        ..AssStyle::default()
+    }
+}
+
+fn preset_cinema() -> AssStyle {
+    AssStyle {
+        font_name: "Noto Serif SC".into(),
+        font_size: 52.0,
+        bold: false,
+        primary: [0xF5, 0xF2, 0xE9, 0xFF],
+        outline_color: [0x18, 0x16, 0x14, 0xFF],
+        outline_width: 2.0,
+        shadow: 2.5,
+        shadow_color: SHADOW_DARK,
+        margin_v: 56.0,
+        karaoke_enabled: false,
+        ..AssStyle::default()
+    }
+}
+
+fn preset_doc() -> AssStyle {
+    AssStyle {
+        font_name: "Noto Serif SC".into(),
+        font_size: 56.0,
+        bold: false,
+        primary: WHITE,
+        outline_width: 0.0,
+        shadow: 0.0,
+        background: AssBackground {
+            enabled: true,
+            color: [0x0E, 0x14, 0x18, 0xB8],
+            padding_x: 26.0,
+            padding_y: 12.0,
+            radius: 6.0,
+        },
+        margin_v: 48.0,
+        karaoke_enabled: false,
+        ..AssStyle::default()
+    }
+}
+
+fn preset_online() -> AssStyle {
+    AssStyle {
+        font_name: "Noto Sans SC".into(),
+        font_size: 62.0,
+        bold: true,
+        primary: WHITE,
+        outline_color: [0x14, 0x1A, 0x26, 0xFF],
+        outline_width: 4.0,
+        shadow: 2.0,
+        shadow_color: [0x00, 0x00, 0x00, 0xC0],
+        margin_v: 72.0,
+        karaoke_enabled: false,
+        ..AssStyle::default()
+    }
+}
+
+fn preset_vertical() -> AssStyle {
+    AssStyle {
+        font_name: "Noto Sans SC".into(),
+        font_size: 88.0,
+        bold: true,
+        primary: WHITE,
+        karaoke_enabled: true,
+        karaoke_color: [0xFF, 0xE0, 0x59, 0xFF],
+        outline_color: [0x12, 0x12, 0x16, 0xFF],
+        outline_width: 5.0,
+        shadow: 2.0,
+        shadow_color: SHADOW_DARK,
+        margin_h: 90.0,
+        // 竖屏底部操作区占位：避开平台按钮与评论区。
+        margin_v: 190.0,
+        ..AssStyle::default()
+    }
+}
+
+fn preset_talking() -> AssStyle {
+    AssStyle {
+        font_name: "Smiley Sans Oblique".into(),
+        font_size: 80.0,
+        bold: false,
+        primary: WHITE,
+        karaoke_enabled: true,
+        karaoke_color: [0x5B, 0xF3, 0xFF, 0xFF],
+        outline_color: [0x18, 0x16, 0x26, 0xFF],
+        outline_width: 4.5,
+        shadow: 2.5,
+        shadow_color: [0x00, 0x00, 0x00, 0xC8],
+        margin_h: 54.0,
+        margin_v: 160.0,
+        ..AssStyle::default()
+    }
+}
+
+fn preset_variety() -> AssStyle {
+    AssStyle {
+        font_name: "Smiley Sans Oblique".into(),
+        font_size: 82.0,
+        bold: false,
+        primary: [0xFF, 0xE1, 0x36, 0xFF],
+        karaoke_enabled: true,
+        karaoke_color: [0x4A, 0xF0, 0xFF, 0xFF],
+        outline_color: [0x1D, 0x14, 0x38, 0xFF],
+        outline_width: 6.0,
+        shadow: 3.0,
+        shadow_color: [0x00, 0x00, 0x00, 0xCC],
+        margin_v: 76.0,
+        ..AssStyle::default()
+    }
+}
+
+fn preset_course() -> AssStyle {
+    AssStyle {
+        font_name: "Noto Sans SC".into(),
+        font_size: 60.0,
+        bold: false,
+        primary: WHITE,
+        outline_color: [0x10, 0x18, 0x22, 0xFF],
+        outline_width: 3.0,
+        shadow: 1.0,
+        shadow_color: SHADOW_DARK,
+        margin_v: 60.0,
+        karaoke_enabled: false,
+        ..AssStyle::default()
+    }
+}
+
+fn preset_news() -> AssStyle {
+    AssStyle {
+        font_name: "Noto Serif SC".into(),
+        font_size: 58.0,
+        bold: true,
+        primary: WHITE,
+        outline_color: [0x0E, 0x14, 0x1A, 0xFF],
+        outline_width: 2.5,
+        shadow: 1.0,
+        shadow_color: SHADOW_DARK,
+        background: AssBackground {
+            enabled: true,
+            color: [0x0B, 0x1B, 0x2B, 0xB3],
+            padding_x: 24.0,
+            padding_y: 10.0,
+            radius: 4.0,
+        },
+        margin_v: 52.0,
+        karaoke_enabled: false,
+        ..AssStyle::default()
+    }
+}
+
+fn preset_vlog() -> AssStyle {
+    AssStyle {
+        font_name: "LXGW WenKai Lite Medium".into(),
+        font_size: 54.0,
+        bold: false,
+        primary: [0xFF, 0xFA, 0xEE, 0xFF],
+        outline_color: [0x2A, 0x22, 0x1A, 0xFF],
+        outline_width: 2.0,
+        shadow: 1.5,
+        shadow_color: SHADOW_DARK,
+        margin_v: 56.0,
+        karaoke_enabled: false,
+        ..AssStyle::default()
+    }
+}
+
+fn preset_karaoke() -> AssStyle {
+    AssStyle {
+        font_name: "Montserrat".into(),
+        font_size: 76.0,
+        bold: true,
+        primary: WHITE,
+        karaoke_enabled: true,
+        karaoke_color: [0xFF, 0x4E, 0xA6, 0xFF],
+        outline_color: [0x18, 0x10, 0x28, 0xFF],
+        outline_width: 5.0,
+        shadow: 3.0,
+        shadow_color: [0x00, 0x00, 0x00, 0xCC],
+        margin_v: 92.0,
+        ..AssStyle::default()
+    }
+}
+
+/// 没有关联视频或收藏时，前四张是检查器默认展示的场景。
+pub const PRESETS: &[AssPreset] = &[
+    AssPreset {
+        id: "classic",
+        orientation: PresetOrientation::Landscape,
+        style: preset_classic,
+    },
+    AssPreset {
+        id: "streaming",
+        orientation: PresetOrientation::Landscape,
+        style: preset_streaming,
+    },
+    AssPreset {
+        id: "cinema",
+        orientation: PresetOrientation::Landscape,
+        style: preset_cinema,
+    },
+    AssPreset {
+        id: "doc",
+        orientation: PresetOrientation::Landscape,
+        style: preset_doc,
+    },
+    AssPreset {
+        id: "online",
+        orientation: PresetOrientation::Landscape,
+        style: preset_online,
+    },
+    AssPreset {
+        id: "vertical",
+        orientation: PresetOrientation::Vertical,
+        style: preset_vertical,
+    },
+    AssPreset {
+        id: "talking",
+        orientation: PresetOrientation::Vertical,
+        style: preset_talking,
+    },
+    AssPreset {
+        id: "variety",
+        orientation: PresetOrientation::Landscape,
+        style: preset_variety,
+    },
+    AssPreset {
+        id: "course",
+        orientation: PresetOrientation::Landscape,
+        style: preset_course,
+    },
+    AssPreset {
+        id: "news",
+        orientation: PresetOrientation::Landscape,
+        style: preset_news,
+    },
+    AssPreset {
+        id: "vlog",
+        orientation: PresetOrientation::Landscape,
+        style: preset_vlog,
+    },
+    AssPreset {
+        id: "karaoke",
+        orientation: PresetOrientation::Vertical,
+        style: preset_karaoke,
+    },
+];
+
+/// 旧预设 id 的只读兼容别名：只用于读回既有 ASS / 样式参数，
+/// 不在新选择器里展示，也不改写已保存的样式。
+fn legacy_box_style() -> AssStyle {
     AssStyle {
         background: AssBackground {
             enabled: true,
@@ -380,8 +667,8 @@ fn preset_box() -> AssStyle {
     }
 }
 
-fn preset_gold() -> AssStyle {
-    let mut style = preset_box();
+fn legacy_gold_style() -> AssStyle {
+    let mut style = legacy_box_style();
     style.primary = [0xFF, 0xD9, 0x4D, 0xFF];
     // 金色正文与默认黄太接近，用浅青区分已唱部分，并沿用黑底的遮光度。
     style.karaoke_color = [0x68, 0xF5, 0xFF, 0xFF];
@@ -390,136 +677,224 @@ fn preset_gold() -> AssStyle {
     style
 }
 
-fn preset_large() -> AssStyle {
-    AssStyle {
-        font_size: 96.0,
-        outline_width: 5.0,
-        shadow: 2.0,
-        ..AssStyle::default()
-    }
-}
-
-fn preset_top() -> AssStyle {
-    let mut style = preset_box();
+fn legacy_top_style() -> AssStyle {
+    let mut style = legacy_box_style();
     style.alignment = AssAlignment::TopCenter;
     style.background.radius = 10.0;
     style
 }
 
-pub const PRESETS: &[AssPreset] = &[
-    AssPreset {
-        id: "classic",
-        style: preset_classic,
-    },
-    AssPreset {
-        id: "box",
-        style: preset_box,
-    },
-    AssPreset {
-        id: "gold",
-        style: preset_gold,
-    },
-    AssPreset {
-        id: "large",
-        style: preset_large,
-    },
-    AssPreset {
-        id: "top",
-        style: preset_top,
-    },
-    AssPreset {
-        id: "cinema",
-        style: || AssStyle {
-            font_size: 54.0,
-            bold: false,
-            primary: [0xF7, 0xF7, 0xF5, 0xFF],
-            outline_color: [0x14, 0x14, 0x14, 0xFF],
-            outline_width: 2.0,
-            shadow: 2.5,
-            shadow_color: SHADOW_DARK,
-            margin_v: 52.0,
-            ..AssStyle::default()
-        },
-    },
-    AssPreset {
-        id: "variety",
-        style: || AssStyle {
-            font_size: 82.0,
-            bold: true,
-            primary: [0xFF, 0xE6, 0x2B, 0xFF],
-            karaoke_color: [0x44, 0xF4, 0xFF, 0xFF],
-            outline_color: [0x14, 0x18, 0x24, 0xFF],
-            outline_width: 6.0,
-            shadow: 3.0,
-            shadow_color: [0, 0, 0, 0xCC],
-            margin_v: 76.0,
-            ..AssStyle::default()
-        },
-    },
-    AssPreset {
-        id: "neon",
-        style: || AssStyle {
-            font_size: 68.0,
-            bold: true,
-            primary: [0x7D, 0xF9, 0xFF, 0xFF],
-            outline_color: [0x12, 0x1E, 0x4A, 0xFF],
-            outline_width: 4.5,
-            shadow: 3.0,
-            shadow_color: [0, 0xC8, 0xFF, 0xB3],
-            margin_v: 64.0,
-            ..AssStyle::default()
-        },
-    },
-    AssPreset {
-        id: "doc",
-        style: || AssStyle {
-            font_size: 50.0,
-            bold: false,
-            primary: WHITE,
-            background: AssBackground {
-                enabled: true,
-                color: [0x10, 0x14, 0x18, 0xAD],
-                padding_x: 22.,
-                padding_y: 10.,
-                radius: 6.,
-            },
-            outline_width: 0.0,
-            shadow: 0.0,
-            shadow_color: SHADOW_DARK,
-            margin_v: 44.0,
-            ..AssStyle::default()
-        },
-    },
-    AssPreset {
-        id: "vertical",
-        style: || AssStyle {
-            font_size: 88.0,
-            bold: true,
-            primary: WHITE,
-            outline_color: [0x12, 0x12, 0x12, 0xFF],
-            outline_width: 5.5,
-            shadow: 2.5,
-            shadow_color: SHADOW_DARK,
-            margin_v: 180.0,
-            ..AssStyle::default()
-        },
-    },
+type LegacyPreset = (&'static str, fn() -> AssStyle);
+const LEGACY_PRESETS: &[LegacyPreset] = &[
+    ("box", legacy_box_style),
+    ("gold", legacy_gold_style),
+    ("large", || AssStyle {
+        font_size: 96.0,
+        outline_width: 5.0,
+        shadow: 2.0,
+        ..AssStyle::default()
+    }),
+    ("top", legacy_top_style),
+    ("neon", || AssStyle {
+        font_size: 68.0,
+        bold: true,
+        primary: [0x7D, 0xF9, 0xFF, 0xFF],
+        outline_color: [0x12, 0x1E, 0x4A, 0xFF],
+        outline_width: 4.5,
+        shadow: 3.0,
+        shadow_color: [0, 0xC8, 0xFF, 0xB3],
+        margin_v: 64.0,
+        ..AssStyle::default()
+    }),
 ];
 
 pub fn preset_by_id(id: &str) -> Option<AssStyle> {
     PRESETS
         .iter()
         .find(|p| p.id == id)
-        .map(|p| (p.style)().clamped())
+        .map(|p| p.style())
+        .or_else(|| {
+            LEGACY_PRESETS
+                .iter()
+                .find(|(legacy, _)| *legacy == id)
+                .map(|(_, style)| style().clamped())
+        })
 }
 
-/// 只高亮钳制后所有字段都相同的预设。
+/// 只高亮钳制后所有字段都相同的预设（含旧 id 别名，保证旧样式仍能被认出）。
 pub fn matched_preset_id(style: &AssStyle) -> Option<&'static str> {
     let style = style.clone().clamped();
     PRESETS
         .iter()
-        .find(|p| (p.style)().clamped() == style)
+        .find(|p| p.style() == style)
         .map(|p| p.id)
+        .or_else(|| {
+            LEGACY_PRESETS
+                .iter()
+                .find(|(_, style_fn)| style_fn().clamped() == style)
+                .map(|(id, _)| *id)
+        })
+}
+
+/// 按已关联视频宽高比与字幕语言给场景预设排序（只排推荐顺序，不改任何样式参数）。
+///
+/// - 竖屏（w/h < 0.85）：竖屏场景优先，其次口播与卡拉 OK；
+/// - 横屏 + 英文等拉丁字幕：思源/宋体与 Montserrat 场景优先；
+/// - 其余横屏：流媒体、电影、在线视频、课程等按通用度排；
+/// - 宽高未知：按 `PRESETS` 默认顺序。
+pub fn recommended_preset_order(
+    dimensions: Option<(u32, u32)>,
+    language: &str,
+) -> Vec<&'static str> {
+    let portrait =
+        dimensions.is_some_and(|(w, h)| w > 0 && h > 0 && w as u64 * 100 < h as u64 * 85);
+    let latin = language
+        .split(['-', '_'])
+        .next()
+        .is_some_and(|code| code.eq_ignore_ascii_case("en"));
+    // 无关联视频时保留默认顺序，用户先看到四张通用场景卡片；
+    // 有关联视频后按画幅与语言推荐排序。
+    if dimensions.is_none() {
+        return PRESETS.iter().map(|p| p.id).collect();
+    }
+    let mut ids: Vec<&'static str> = PRESETS.iter().map(|p| p.id).collect();
+    let priority: &[&str] = if portrait {
+        &[
+            "vertical",
+            "talking",
+            "karaoke",
+            "variety",
+            "online",
+            "classic",
+            "streaming",
+            "course",
+            "doc",
+            "news",
+            "cinema",
+            "vlog",
+        ]
+    } else if latin {
+        &[
+            "cinema",
+            "streaming",
+            "doc",
+            "course",
+            "news",
+            "classic",
+            "karaoke",
+            "online",
+            "variety",
+            "talking",
+            "vlog",
+            "vertical",
+        ]
+    } else {
+        &[
+            "streaming",
+            "cinema",
+            "online",
+            "doc",
+            "course",
+            "news",
+            "variety",
+            "vlog",
+            "classic",
+            "karaoke",
+            "talking",
+            "vertical",
+        ]
+    };
+    ids.sort_by_key(|id| {
+        let rank = priority
+            .iter()
+            .position(|candidate| *candidate == *id)
+            .unwrap_or(priority.len() + 1);
+        (rank, *id)
+    });
+    ids
+}
+
+/// 竖屏场景的 ASS 安全行宽（PlayRes 单位）：PlayResY=1080 恒定，
+/// 竖屏视频等比缩放后的画布横宽只有 1080×w/h，再留 8% 两侧安全边距。
+/// 预览与 ASS/压制共用这一宽度，保证换行一致；横屏或未关联视频返回 `None`。
+pub fn safe_line_width(dimensions: Option<(u32, u32)>) -> Option<f32> {
+    let (w, h) = dimensions?;
+    if w == 0 || h == 0 || u64::from(w) * 100 >= u64::from(h) * 85 {
+        return None;
+    }
+    let width = PLAY_RES_Y as f32 * w as f32 / h as f32 * 0.84;
+    Some(width.clamp(240.0, PLAY_RES_X as f32))
+}
+
+/// 竖屏排版只在显示时插入软换行。位置为原文 UTF-8 字节偏移，逐词着色和
+/// ASS 共用，避免改变文档、手动换行和逐词时间戳的关联键。
+pub fn portrait_breaks(text: &str, style: &AssStyle, dimensions: Option<(u32, u32)>) -> Vec<usize> {
+    let Some(safe) = safe_line_width(dimensions) else {
+        return Vec::new();
+    };
+    let padding = if style.background_visible() {
+        style.background.padding_x
+    } else {
+        style.outline_width
+    };
+    let width = (safe.min(safe / 0.84 - 2.0 * style.margin_h) - 2.0 * padding).max(style.font_size);
+    let mut breaks = Vec::new();
+    let mut start = 0;
+    let mut used = 0.;
+    let mut word = 0;
+    let mut word_width = 0.;
+    for (i, ch) in text.char_indices() {
+        if ch == '\n' {
+            start = i + 1;
+            used = 0.;
+            continue;
+        }
+        let w = char_width_em(ch) * style.font_size;
+        if used + w > width && i > start && !ch.is_whitespace() {
+            // 英文优先在词间断行；单词本身太长时才能拆开。
+            if "，。！？；：、…）》】”’.,!?:;".contains(ch)
+                && let Some((prev, last)) = text[..i].char_indices().next_back()
+                && prev > start
+                && !last.is_whitespace()
+            {
+                // 行末标点和前一个字一起移到下一行，避免句号独占一行。
+                breaks.push(prev);
+                used = char_width_em(last) * style.font_size;
+                start = prev;
+            } else if ch.is_ascii_alphanumeric() && word > start && word_width + w <= width {
+                breaks.push(word);
+                used = word_width;
+                start = word;
+            } else {
+                breaks.push(i);
+                used = 0.;
+                start = i;
+            }
+        }
+        used += w;
+        if ch.is_whitespace() || !ch.is_ascii() {
+            word = i + ch.len_utf8();
+            word_width = 0.;
+        } else {
+            word_width += w;
+        }
+    }
+    breaks
+}
+
+/// 标出自动折行，回读时只去掉渲染端补的换行，保留原文换行。
+pub(super) const ASS_SOFT_BREAK: &str = r"{OneAsrWrap}\N";
+
+pub fn insert_breaks(text: &str, breaks: &[usize]) -> String {
+    let mut out = String::with_capacity(text.len() + breaks.len());
+    let mut head = 0;
+    for &pos in breaks {
+        out.push_str(&text[head..pos]);
+        out.push('\n');
+        head = pos;
+    }
+    out.push_str(&text[head..]);
+    out
 }
 
 /// RGBA → ASS 颜色 `&HAABBGGRR`（alpha 在 ASS 里是「透明度」，0=不透明，须取反）。
@@ -615,11 +990,11 @@ fn measure_box(text: &str, style: &AssStyle) -> (f32, f32) {
 }
 
 /// 背景盒左上角（PlayRes）：按对齐把盒子贴到画布对应边（留白吃 margin_*）。
-fn box_origin(box_w: f32, box_h: f32, style: &AssStyle) -> (f32, f32) {
+fn box_origin(canvas_width: f32, box_w: f32, box_h: f32, style: &AssStyle) -> (f32, f32) {
     let x = match style.alignment.horizontal() {
         0 => style.margin_h,
-        2 => PLAY_RES_X as f32 - style.margin_h - box_w,
-        _ => (PLAY_RES_X as f32 - box_w) / 2.0,
+        2 => canvas_width - style.margin_h - box_w,
+        _ => (canvas_width - box_w) / 2.0,
     };
     let y = match style.alignment.vertical() {
         0 => style.margin_v,
@@ -627,7 +1002,7 @@ fn box_origin(box_w: f32, box_h: f32, style: &AssStyle) -> (f32, f32) {
         _ => (PLAY_RES_Y as f32 - box_h) / 2.0,
     };
     (
-        x.clamp(0.0, (PLAY_RES_X as f32 - box_w).max(0.0)),
+        x.clamp(0.0, (canvas_width - box_w).max(0.0)),
         y.clamp(0.0, (PLAY_RES_Y as f32 - box_h).max(0.0)),
     )
 }
@@ -705,14 +1080,13 @@ fn text_tags(
 
 /// 正文进 ASS 事件：换行 `\n` → `\N`，其余 `{`/`}` 转义掉（条目文字里出现
 /// 花括号会被 libass 当样式标签吃掉，得用全角或直接去掉——这里去掉，不改字义）。
-fn ass_body(text: &str) -> String {
-    ass_body_piece(text.trim())
-}
-
 /// 不做首尾裁剪的正文转义（卡拉OK逐段拼装时段间的空格不能被 trim 掉）。
-fn ass_body_piece(text: &str) -> String {
+fn ass_body_piece(text: &str, offset: usize, breaks: &[usize]) -> String {
     let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
+    for (i, ch) in text.char_indices() {
+        if breaks.binary_search(&(offset + i)).is_ok() {
+            out.push_str(ASS_SOFT_BREAK);
+        }
         match ch {
             '\n' => out.push_str("\\N"),
             '{' | '}' => {}
@@ -731,7 +1105,12 @@ fn ass_body_piece(text: &str) -> String {
 /// 每保存再导入一轮便漂移一段、总时长持续缩水；现在逐段写回自身时长，
 /// 反复保存/导入的时间原样稳定。拼接文本与条目正文不一致时返回 `None`
 /// 让调用方退回纯文本，错位标签比没有更糟。
-fn karaoke_body(cue: &Cue, segments: &[KaraokeSegment], style: &AssStyle) -> Option<String> {
+fn karaoke_body(
+    cue: &Cue,
+    segments: &[KaraokeSegment],
+    style: &AssStyle,
+    breaks: &[usize],
+) -> Option<String> {
     if !style.karaoke_enabled {
         return None;
     }
@@ -744,9 +1123,19 @@ fn karaoke_body(cue: &Cue, segments: &[KaraokeSegment], style: &AssStyle) -> Opt
         ass_colour(style.karaoke_color),
         ass_colour(style.primary)
     );
+    let leading = joined.len() - joined.trim_start().len();
+    let shifted;
+    let breaks = if leading == 0 {
+        breaks
+    } else {
+        shifted = breaks.iter().map(|pos| pos + leading).collect::<Vec<_>>();
+        &shifted
+    };
+    let mut offset: usize = 0;
     for seg in segments {
         out.push_str(&format!("{{\\k{}}}", seg.duration_ms / 10));
-        out.push_str(&ass_body_piece(&seg.text));
+        out.push_str(&ass_body_piece(&seg.text, offset, breaks));
+        offset += seg.text.len();
     }
     Some(out)
 }
@@ -900,6 +1289,19 @@ pub fn render_styled_ass_with_overrides(
     cue_styles: &[Option<AssStyle>],
     karaoke: &dyn Fn(&Cue) -> Option<Arc<[KaraokeSegment]>>,
 ) -> String {
+    render_styled_ass_for_video(cues, default_style, cue_styles, karaoke, None)
+}
+
+/// 已关联竖屏视频时，按真实画布宽度计算背景位置和软换行。
+pub fn render_styled_ass_for_video(
+    cues: &[Cue],
+    default_style: &AssStyle,
+    cue_styles: &[Option<AssStyle>],
+    karaoke: &dyn Fn(&Cue) -> Option<Arc<[KaraokeSegment]>>,
+    dimensions: Option<(u32, u32)>,
+) -> String {
+    let portrait_width = safe_line_width(dimensions).map(|safe| (safe / 0.84).round() as i64);
+    let canvas_width = portrait_width.unwrap_or(PLAY_RES_X);
     let style = default_style.clone().clamped();
     let mut out = String::new();
     out.push_str("[Script Info]\n");
@@ -909,11 +1311,15 @@ pub fn render_styled_ass_with_overrides(
     out.push_str(&oneasr_style_comment(&style));
     out.push_str(&oneasr_cue_styles_comment(cues, cue_styles));
     out.push_str("ScriptType: v4.00+\n");
-    out.push_str(&format!("PlayResX: {PLAY_RES_X}\n"));
+    out.push_str(&format!("PlayResX: {canvas_width}\n"));
     out.push_str(&format!("PlayResY: {PLAY_RES_Y}\n"));
     // 有背景盒时文字不许 libass 自动换行（盒子是按原样行量出来的，
     // 自动换行会让字跑出盒）；纯描边时放开由 libass 断行。
-    let wrap = if style.background_visible() { 2 } else { 0 };
+    let wrap = if portrait_width.is_some() || style.background_visible() {
+        2
+    } else {
+        0
+    };
     out.push_str(&format!("WrapStyle: {wrap}\n"));
     out.push_str("ScaledBorderAndShadow: yes\n");
     out.push_str("YCbCr Matrix: TV.709\n\n");
@@ -947,6 +1353,7 @@ pub fn render_styled_ass_with_overrides(
         let style = &styles[id];
         let name = &names[id];
         let q = match (wrap, style.background_visible()) {
+            _ if portrait_width.is_some() => "",
             (0, true) => r"\q2",
             (2, false) => r"\q0",
             _ => "",
@@ -958,13 +1365,15 @@ pub fn render_styled_ass_with_overrides(
             "{q}{}",
             animation_ass_tags(style.animation, style.animation_ms, cue_len_ms)
         );
+        let text = cue.text.trim();
+        let breaks = portrait_breaks(text, style, dimensions);
         let body = karaoke(cue)
             .filter(|segments| !segments.is_empty())
-            .and_then(|segments| karaoke_body(cue, &segments, style))
-            .unwrap_or_else(|| ass_body(&cue.text));
+            .and_then(|segments| karaoke_body(cue, &segments, style, &breaks))
+            .unwrap_or_else(|| ass_body_piece(text, 0, &breaks));
         if style.background_visible() {
-            let (box_w, box_h) = measure_box(cue.text.trim(), style);
-            let (box_x, box_y) = box_origin(box_w, box_h, style);
+            let (box_w, box_h) = measure_box(&insert_breaks(text, &breaks), style);
+            let (box_x, box_y) = box_origin(canvas_width as f32, box_w, box_h, style);
             let box_anim = format!(
                 "{q}{}",
                 animation_box_ass_tags(style.animation, style.animation_ms, cue_len_ms)
@@ -1194,7 +1603,7 @@ mod tests {
     #[test]
     fn cue_override_ass() {
         let base = AssStyle::default();
-        let mut boxed = preset_box();
+        let mut boxed = legacy_box_style();
         boxed.animation = AssAnimation::Fade;
         boxed.karaoke_color = [255, 0, 0, 255];
         let plain = AssStyle {
@@ -1697,7 +2106,7 @@ mod tests {
         );
         // 两行文字的盒子高 = 2 行高 + 内边距*2 + 安全量：路径最高点应到这个高度。
         let (box_w, box_h) = measure_box("第一行\n第二行更长", &style);
-        let (box_x, box_y) = box_origin(box_w, box_h, &style);
+        let (box_x, box_y) = box_origin(PLAY_RES_X as f32, box_w, box_h, &style);
         let path = rounded_rect_path(box_w, box_h, 14.0);
         assert!(
             path.contains(&format!("l 14 {}", box_h.round() as i64)),
@@ -1726,7 +2135,7 @@ mod tests {
             (AssAlignment::TopRight, "\\an6"),
             (AssAlignment::BottomRight, "\\an6"),
         ] {
-            let mut style = preset_box();
+            let mut style = legacy_box_style();
             style.alignment = align;
             let tags = text_tags(100.0, 200.0, 400.0, 120.0, &style, "");
             assert!(tags.contains(expect_an), "{align:?} -> {tags}");
@@ -1751,7 +2160,7 @@ mod tests {
 
     #[test]
     fn transparent_background_is_treated_as_no_background() {
-        let mut style = preset_box();
+        let mut style = legacy_box_style();
         style.background.color[3] = 0;
         assert!(!style.background_visible());
         let ass = render_styled_ass(&[cue(0, 1_000, "字")], &style);
@@ -1759,11 +2168,11 @@ mod tests {
     }
 
     #[test]
-    fn presets_are_clamped_unique_and_cover_the_documented_set() {
+    fn presets_cover_the_twelve_scenes_with_specified_sizes_and_unique_styles() {
         let mut ids = std::collections::HashSet::new();
         let mut styles = Vec::new();
         for preset in PRESETS {
-            let style = (preset.style)();
+            let style = preset.style();
             assert_eq!(
                 style,
                 style.clone().clamped(),
@@ -1773,25 +2182,82 @@ mod tests {
             assert!(!styles.contains(&style), "重复样式 {}", preset.id);
             assert_eq!(matched_preset_id(&style), Some(preset.id));
             assert!(ids.insert(preset.id), "重复预设 id: {}", preset.id);
-            assert!(style.font_size >= FONT_SIZE_MIN && style.font_size <= FONT_SIZE_MAX);
             styles.push(style);
         }
-        assert_eq!(PRESETS.len(), 10);
-        assert!(preset_by_id("box").is_some());
-        assert!(preset_by_id("nope").is_none());
-        let plain = preset_by_id("classic").unwrap();
-        assert!(!plain.background.enabled, "经典预设无背景盒");
+        assert_eq!(PRESETS.len(), 12);
+        let expected = [
+            ("classic", 60.0),
+            ("streaming", 54.0),
+            ("cinema", 52.0),
+            ("doc", 56.0),
+            ("online", 62.0),
+            ("vertical", 88.0),
+            ("talking", 80.0),
+            ("variety", 82.0),
+            ("course", 60.0),
+            ("news", 58.0),
+            ("vlog", 54.0),
+            ("karaoke", 76.0),
+        ];
+        assert_eq!(
+            PRESETS
+                .iter()
+                .map(|p| (p.id, p.style().font_size))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(PRESETS[0].id, "classic");
+        assert!(AssStyle::default().karaoke_enabled);
+        assert!(!preset_by_id("classic").unwrap().karaoke_enabled);
+        assert_eq!(preset_by_id("nope"), None);
+        assert!(!preset_by_id("classic").unwrap().background.enabled);
+        assert!(preset_by_id("doc").unwrap().background.enabled);
+        assert!(preset_by_id("news").unwrap().background.enabled);
+        assert_eq!(
+            preset_by_id("vertical").unwrap().alignment,
+            AssAlignment::BottomCenter
+        );
+        assert!(preset_by_id("vertical").unwrap().margin_v >= 180.0);
+        assert_eq!(preset_by_id("streaming").unwrap().font_name, "Noto Sans SC");
+        assert_eq!(preset_by_id("cinema").unwrap().font_name, "Noto Serif SC");
+        assert_eq!(
+            preset_by_id("vlog").unwrap().font_name,
+            "LXGW WenKai Lite Medium"
+        );
+        assert_eq!(preset_by_id("karaoke").unwrap().font_name, "Montserrat");
+    }
+
+    #[test]
+    fn legacy_preset_ids_read_back_without_changing_current_styles() {
+        for id in ["box", "gold", "large", "top", "neon"] {
+            let style = preset_by_id(id).expect("旧 id 仍可读回");
+            assert_eq!(style, style.clone().clamped());
+            assert_eq!(matched_preset_id(&style), Some(id));
+            assert!(
+                !PRESETS.iter().any(|p| p.id == id),
+                "旧 id 不在新场景列表里"
+            );
+        }
         assert!(preset_by_id("box").unwrap().background.enabled);
         assert_eq!(
             preset_by_id("top").unwrap().alignment,
             AssAlignment::TopCenter
+        );
+        assert_eq!(preset_by_id("large").unwrap().font_size, 96.0);
+        assert_eq!(
+            preset_by_id("gold").unwrap().karaoke_color,
+            [0x68, 0xF5, 0xFF, 0xFF]
+        );
+        assert_eq!(
+            preset_by_id("neon").unwrap().primary,
+            [0x7D, 0xF9, 0xFF, 0xFF]
         );
     }
 
     #[test]
     fn preset_highlights_stand_apart_and_boxes_protect_light_text() {
         for preset in PRESETS {
-            let style = (preset.style)();
+            let style = preset.style();
             let delta = (0..3)
                 .map(|i| style.primary[i].abs_diff(style.karaoke_color[i]))
                 .max()
@@ -1805,6 +2271,96 @@ mod tests {
                 );
             }
         }
+        for id in ["vertical", "talking", "variety", "karaoke"] {
+            assert!(
+                preset_by_id(id).unwrap().karaoke_enabled,
+                "{id} 默认逐字高亮"
+            );
+        }
+        for preset in PRESETS {
+            if !["vertical", "talking", "variety", "karaoke"].contains(&preset.id) {
+                assert!(
+                    !preset.style().karaoke_enabled,
+                    "{} 不应默认逐字高亮",
+                    preset.id
+                );
+            }
+        }
+        // 无词时间戳时静态显示：ASS 不带 \k，也不写双色标签。
+        for id in ["vertical", "talking", "variety", "karaoke"] {
+            let ass = render_styled_ass(&[cue(0, 1_000, "甲乙")], &preset_by_id(id).unwrap());
+            assert!(!ass.contains("\\k"), "{id} 无词时间戳不该有卡拉OK标签");
+            assert!(!ass.contains("\\1c"), "{id} 无词时间戳不该有双色标签");
+        }
+        // 有词时间戳时四个预设确实输出双色逐字高亮。
+        for id in ["vertical", "talking", "variety", "karaoke"] {
+            let ass = animated_line(&preset_by_id(id).unwrap());
+            assert!(
+                ass.contains("\\k37") && ass.contains("\\1c"),
+                "{id} 逐字高亮未生效"
+            );
+        }
+    }
+
+    #[test]
+    fn recommended_order_follows_orientation_and_language_without_mutating_styles() {
+        let all: Vec<&str> = PRESETS.iter().map(|p| p.id).collect();
+        let portrait = recommended_preset_order(Some((1080, 1920)), "zh");
+        assert_eq!(portrait.len(), 12);
+        assert_eq!(portrait[0], "vertical");
+        assert_eq!(portrait[1], "talking");
+        assert_eq!(portrait[2], "karaoke");
+        assert_eq!(
+            portrait
+                .iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            12
+        );
+        assert_eq!(
+            portrait
+                .iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>(),
+            all.iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>()
+        );
+        let landscape_en = recommended_preset_order(Some((1920, 1080)), "en-US");
+        assert_eq!(landscape_en[0], "cinema");
+        assert_eq!(landscape_en[1], "streaming");
+        assert!(
+            landscape_en.iter().position(|id| *id == "vlog").unwrap()
+                > landscape_en.iter().position(|id| *id == "news").unwrap()
+        );
+        let landscape_zh = recommended_preset_order(Some((1920, 1080)), "zh");
+        assert_eq!(landscape_zh[0], "streaming");
+        assert_eq!(landscape_zh[1], "cinema");
+        assert_eq!(recommended_preset_order(None, "zh"), all);
+        assert_eq!(
+            recommended_preset_order(None, "zh").first(),
+            Some(&"classic")
+        );
+        assert_eq!(
+            recommended_preset_order(Some((1920, 1080)), "en-US").first(),
+            Some(&"cinema")
+        );
+        // 排序只影响推荐顺序，预设样式本身不变。
+        assert_eq!(preset_by_id("cinema"), Some(preset_cinema()));
+    }
+
+    #[test]
+    fn safe_line_width_only_applies_to_portrait_video() {
+        assert_eq!(safe_line_width(None), None);
+        assert_eq!(safe_line_width(Some((1920, 1080))), None);
+        assert_eq!(safe_line_width(Some((16, 9))), None);
+        assert_eq!(
+            safe_line_width(Some((1080, 1920))),
+            Some(PLAY_RES_Y as f32 * 1080.0 / 1920.0 * 0.84)
+        );
+        assert_eq!(safe_line_width(Some((0, 1920))), None);
+        assert!(safe_line_width(Some((9, 16))).unwrap() <= PLAY_RES_X as f32);
     }
 
     #[test]
@@ -1833,7 +2389,7 @@ mod tests {
         assert_eq!(matched_preset_id(&style), None);
         let classic = AssStyle {
             margin_h: f32::NAN,
-            ..Default::default()
+            ..preset_classic()
         };
         assert_eq!(matched_preset_id(&classic), Some(PRESETS[0].id));
     }
@@ -1879,21 +2435,21 @@ mod tests {
         let mut style = AssStyle::default();
         style.background.enabled = true;
         // 下中：水平居中、盒底贴 margin_v。
-        let (x, y) = box_origin(400.0, 100.0, &style);
+        let (x, y) = box_origin(PLAY_RES_X as f32, 400.0, 100.0, &style);
         assert_eq!(x, (PLAY_RES_X as f32 - 400.0) / 2.0);
         assert_eq!(y, PLAY_RES_Y as f32 - style.margin_v - 100.0);
         // 右上：右边贴 margin_h、上边贴 margin_v。
         style.alignment = AssAlignment::TopRight;
-        let (x, y) = box_origin(400.0, 100.0, &style);
+        let (x, y) = box_origin(PLAY_RES_X as f32, 400.0, 100.0, &style);
         assert_eq!(x, PLAY_RES_X as f32 - style.margin_h - 400.0);
         assert_eq!(y, style.margin_v);
         // 左中：左边贴 margin_h、垂直居中。
         style.alignment = AssAlignment::MiddleLeft;
-        let (x, y) = box_origin(400.0, 100.0, &style);
+        let (x, y) = box_origin(PLAY_RES_X as f32, 400.0, 100.0, &style);
         assert_eq!(x, style.margin_h);
         assert_eq!(y, (PLAY_RES_Y as f32 - 100.0) / 2.0);
         // 超宽盒子钳进画布，不许出界。
-        let (x, _) = box_origin(5000.0, 100.0, &style);
+        let (x, _) = box_origin(PLAY_RES_X as f32, 5000.0, 100.0, &style);
         assert_eq!(x, 0.0);
     }
 }
