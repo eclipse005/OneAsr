@@ -7,11 +7,11 @@ use super::boundary_rules::{
     LENGTH_GRACE_CHARS, MIN_FRAGMENT_UNITS, SHORT_SEGMENT_PENALTY, SOFT_COST, TERMINAL_COST,
     WEAK_ENDING_COST, WORD_COST, is_bound_connector, is_case_particle_before_predicate,
     is_closing_punctuation, is_connector_like, is_discourse_marker_comma, is_function_word_left,
-    is_glued_cjk_bind, is_japanese_lexical_bind, is_japanese_orthographic_bind,
-    is_japanese_spoken_end, is_line_start_bound_particle, is_numeric_continuation,
-    is_open_genitive_link, is_opening_punctuation, is_phrase_close_particle, is_soft_punctuation,
-    is_split_connector_pair, is_split_hai, is_time_glued_content, is_to_binding_left,
-    is_weak_cue_ending, lexical_cut_cost, strip_token,
+    is_glued_cjk_bind, is_glued_digit_cjk_bind, is_japanese_lexical_bind,
+    is_japanese_orthographic_bind, is_japanese_spoken_end, is_line_start_bound_particle,
+    is_numeric_continuation, is_open_genitive_link, is_opening_punctuation,
+    is_phrase_close_particle, is_soft_punctuation, is_split_connector_pair, is_split_hai,
+    is_time_glued_content, is_to_binding_left, is_weak_cue_ending, lexical_cut_cost, strip_token,
 };
 use super::profile::{Advisor, LanguageProfile};
 use super::types::SplitReason;
@@ -183,6 +183,10 @@ fn boundary_base_cost(
     if matches!(advisor, Advisor::Default(_))
         && is_glued_cjk_bind(&left.word, &right.word, gap_at(words, i))
     {
+        return FORBIDDEN_COST;
+    }
+
+    if is_glued_digit_cjk_bind(&left.word, &right.word, gap_at(words, i)) {
         return FORBIDDEN_COST;
     }
 

@@ -1170,6 +1170,23 @@ fn is_glued_cjk_core(c: char) -> bool {
     )
 }
 
+/// 零间隙的数字与汉字/谚文单位（`1000万`、`40代`、`18万件`）不切。
+pub(super) fn is_glued_digit_cjk_bind(left: &str, right: &str, gap_sec: Option<f64>) -> bool {
+    let Some(gap) = gap_sec else {
+        return false;
+    };
+    if gap > GLUE_GAP_SEC {
+        return false;
+    }
+    let l = strip_token(left).chars().last();
+    let r = strip_token(right).chars().next();
+    let digit_cjk = |a: Option<char>, b: Option<char>| {
+        (a.is_some_and(|c| c.is_ascii_digit()) && b.is_some_and(is_glued_cjk_core))
+            || (a.is_some_and(is_glued_cjk_core) && b.is_some_and(|c| c.is_ascii_digit()))
+    };
+    digit_cjk(l, r)
+}
+
 pub(super) fn is_numeric_continuation(left: &str, right: &str) -> bool {
     let left_has_digit = left.chars().any(|c| c.is_ascii_digit());
     let right_has_digit = right.chars().any(|c| c.is_ascii_digit());

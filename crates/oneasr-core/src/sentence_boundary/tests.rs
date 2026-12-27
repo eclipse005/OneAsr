@@ -2292,3 +2292,66 @@ fn zero_gap_kanji_pair_is_not_split_when_forcing_over_budget() {
         );
     }
 }
+
+#[test]
+fn digit_and_cjk_unit_are_not_split_when_forcing_over_budget() {
+    let raw = [
+        ("先", 0.0, 0.1),
+        ("に", 0.1, 0.2),
+        ("湘", 0.2, 0.3),
+        ("南", 0.3, 0.4),
+        ("美", 0.4, 0.5),
+        ("容", 0.5, 0.6),
+        ("ク", 0.6, 0.7),
+        ("リ", 0.7, 0.8),
+        ("ニ", 0.8, 0.9),
+        ("ッ", 0.9, 1.0),
+        ("ク", 1.0, 1.1),
+        ("の", 1.1, 1.2),
+        ("完", 1.2, 1.3),
+        ("全", 1.3, 1.4),
+        ("協", 1.4, 1.5),
+        ("力", 1.5, 1.6),
+        ("で", 1.6, 2.1),
+        ("1000", 2.1, 2.6),
+        ("万", 2.6, 2.8),
+        ("円", 2.8, 3.0),
+        ("分", 3.0, 3.2),
+        ("の", 3.2, 3.4),
+        ("整", 3.4, 3.6),
+        ("形", 3.6, 3.8),
+        ("費", 3.8, 4.0),
+        ("用", 4.0, 4.2),
+        ("を", 4.2, 4.4),
+        ("手", 4.4, 4.6),
+        ("に", 4.6, 4.8),
+        ("す", 4.8, 5.0),
+        ("る", 5.0, 5.2),
+        ("こ", 5.2, 5.4),
+        ("と", 5.4, 5.6),
+        ("が", 5.6, 5.8),
+        ("で", 5.8, 6.0),
+        ("き", 6.0, 6.2),
+        ("る。", 6.2, 6.4),
+    ];
+    let response = timed_words(&raw, "ja", "short");
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(
+        texts.concat(),
+        "先に湘南美容クリニックの完全協力で1000万円分の整形費用を手にすることができる。"
+    );
+    assert!(
+        response.sentence_total >= 2,
+        "over budget must split: {texts:?}"
+    );
+    for pair in texts.windows(2) {
+        assert!(
+            !(pair[0].ends_with("1000") && pair[1].starts_with('万')),
+            "must not split 1000万: {pair:?}"
+        );
+    }
+}
