@@ -566,8 +566,8 @@ pub const COMMANDS: &[CommandSpec] = &[
         scope: ShortcutScope::CueEditing,
         group: ShortcutGroup::Proofreading,
         label: L::SC_CUE_SPLIT_EDIT,
-        default_mac: "cmd-enter",
-        default_other: "ctrl-enter",
+        default_mac: "enter",
+        default_other: "enter",
         allow_in_input: true,
         editable: true,
         handler: ShortcutHandler::SplitEditAtCursor,
@@ -756,6 +756,22 @@ pub fn effective_chord(
     chord
 }
 
+/// 输入框先处理输入法和换行，再通过 PressEnter 区分普通回车和组合回车。
+pub fn split_on_enter(overrides: &BTreeMap<String, String>, secondary: bool) -> bool {
+    let platform = ShortcutPlatform::current();
+    let Some(spec) = command_by_id("cue-split-edit") else {
+        return false;
+    };
+    let chord = effective_chord(spec, overrides, platform).normalized_for(platform);
+    chord
+        == KeyChord {
+            key: "enter".into(),
+            cmd: secondary,
+            ..Default::default()
+        }
+        .normalized_for(platform)
+}
+
 pub fn shortcut_hint(id: &str, overrides: &BTreeMap<String, String>) -> String {
     shortcut_hint_for(id, overrides, ShortcutPlatform::current())
 }
@@ -816,6 +832,12 @@ pub fn validate_override(spec: &CommandSpec, chord: &KeyChord) -> Result<(), Ove
     if spec.allow_in_input {
         let has_safe_modifier = chord.cmd || chord.ctrl || chord.alt;
         if !has_safe_modifier {
+            if matches!(spec.handler, ShortcutHandler::SplitEditAtCursor)
+                && chord.key == "enter"
+                && !chord.shift
+            {
+                return Ok(());
+            }
             let single_char = chord.key.chars().count() == 1;
             let named_editing = matches!(
                 chord.key.as_str(),

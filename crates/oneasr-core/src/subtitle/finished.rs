@@ -19,6 +19,8 @@ use crate::subtitle::styled::{AssStyle, oneasr_style_comment};
 use crate::text_script::TextScript;
 use crate::timeline::{Cue, Timeline};
 
+mod split;
+pub use split::{SplitResult, SplitTarget};
 mod undo;
 
 use undo::{History, Patch};
@@ -397,59 +399,6 @@ impl FinishedDoc {
         true
     }
 
-    /// 把一条按时间中点与文字中点拆成两条，返回后一条的位置。
-    /// 拆分只切这一条已有的文字与时间区间，不引入新字、不跨条目。
-    pub fn split(&mut self, ix: usize) -> Option<usize> {
-        let cue = self.cues.get(ix)?.clone();
-        let mid_ms = cue.start_ms + (cue.end_ms.saturating_sub(cue.start_ms)) / 2;
-        let chars: Vec<char> = cue.text.chars().collect();
-        let half = chars.len() / 2;
-        let left: String = chars[..half].iter().collect::<String>().trim().to_string();
-        let right: String = chars[half..].iter().collect::<String>().trim().to_string();
-        self.apply_split(ix, cue, mid_ms, left, right)
-    }
-
-    /// 只允许在条目内部切分，两段文字和时间共用一条撤销记录。
-    pub fn split_at(&mut self, ix: usize, at_ms: u64) -> Option<usize> {
-        let cue = self.cues.get(ix)?;
-        if at_ms <= cue.start_ms || at_ms >= cue.end_ms {
-            return None;
-        }
-        let ratio = (at_ms - cue.start_ms) as f64 / (cue.end_ms - cue.start_ms) as f64;
-        let (left, right) = split_text_at_ratio(&cue.text, ratio);
-        self.apply_split(ix, cue.clone(), at_ms, left, right)
-    }
-
-    fn apply_split(
-        &mut self,
-        ix: usize,
-        cue: Cue,
-        at_ms: u64,
-        left: String,
-        right: String,
-    ) -> Option<usize> {
-        self.edit_cues(
-            ix,
-            vec![cue.clone()],
-            vec![
-                Cue {
-                    index: cue.index,
-                    start_ms: cue.start_ms,
-                    end_ms: at_ms,
-                    text: left,
-                },
-                Cue {
-                    index: ix + 2,
-                    start_ms: at_ms,
-                    end_ms: cue.end_ms,
-                    text: right,
-                },
-            ],
-            vec![self.cue_styles[ix].clone(); 2],
-        );
-        Some(ix + 1)
-    }
-
     /// 把 `ix` 与下一条合并：时间取并集，文字按书写体系拼接
     /// （拉丁词之间补空格、CJK 直接相连）。
     pub fn merge_with_next(&mut self, ix: usize) -> bool {
@@ -736,68 +685,6 @@ impl FinishedDoc {
         true
     }
 
-    /// 在正文的字节光标处把一条拆成两条：时间按光标前字符占比切分，
-    /// 样式覆盖复制给两段，只记一步撤销；切不出非空两段时返回 None。
-    pub fn split_at_text(&mut self, ix: usize, byte_offset: usize) -> Option<usize> {
-        let cue = self.cues.get(ix)?.clone();
-        self.split_at_text_with(ix, &cue.text, byte_offset, cue.start_ms, cue.end_ms)
-    }
-
-    /// 同上，但用编辑框里尚未提交的正文与时间作为切分输入（一次补丁落地）。
-    pub fn split_at_text_with(
-        &mut self,
-        ix: usize,
-        text: &str,
-        byte_offset: usize,
-        start_ms: u64,
-        end_ms: u64,
-    ) -> Option<usize> {
-        let original = self.cues.get(ix)?.clone();
-        if end_ms < start_ms {
-            return None;
-        }
-        let dur = end_ms.saturating_sub(start_ms);
-        if dur < 2 {
-            return None;
-        }
-        let mut offset = byte_offset.min(text.len());
-        while offset > 0 && !text.is_char_boundary(offset) {
-            offset -= 1;
-        }
-        let left = text[..offset].trim().to_string();
-        let right = text[offset..].trim().to_string();
-        if left.is_empty() || right.is_empty() {
-            return None;
-        }
-        let total_chars = text.chars().count().max(1) as u128;
-        let left_chars = text[..offset].chars().count() as u128;
-        let at_ms = start_ms + ((dur as u128 * left_chars) / total_chars) as u64;
-        let at_ms = at_ms.clamp(start_ms + 1, end_ms - 1);
-        let style = self.cue_styles[ix].clone();
-        let after = vec![
-            Cue {
-                index: original.index,
-                start_ms,
-                end_ms: at_ms,
-                text: left,
-            },
-            Cue {
-                index: ix + 2,
-                start_ms: at_ms,
-                end_ms,
-                text: right,
-            },
-        ];
-        self.apply_patch(Patch::Cues {
-            start: ix,
-            before: vec![original],
-            after,
-            before_styles: vec![style.clone()],
-            after_styles: vec![style.clone(), style],
-        });
-        Some(ix + 1)
-    }
-
     /// 整表替换（从 timeline 重新生成时用）：补丁范围是整表（唯一例外，
     /// 见 `undo` 子模块），故「重新生成」随时可撤销回编辑中的版本、重做
     /// 可回到生成后的表，不会静默吞掉手工修改。即使新表与当前相同也记
@@ -858,30 +745,6 @@ fn renumbered(mut cues: Vec<Cue>) -> Vec<Cue> {
         cue.index = ix + 1;
     }
     cues
-}
-
-fn split_text_at_ratio(text: &str, ratio: f64) -> (String, String) {
-    let chars: Vec<_> = text.chars().collect();
-    if chars.len() < 2 {
-        let trimmed = text.trim();
-        return if ratio < 0.5 {
-            (String::new(), trimmed.into())
-        } else {
-            (trimmed.into(), String::new())
-        };
-    }
-    let target = (chars.len() as f64 * ratio).round() as usize;
-    // 排除首尾空白，避免为保留单词而切出空白行。
-    let first = chars.iter().position(|c| !c.is_whitespace()).unwrap_or(0);
-    let last = chars.iter().rposition(|c| !c.is_whitespace()).unwrap_or(0);
-    let cut = (first + 1..last)
-        .filter(|&j| chars[j].is_whitespace())
-        .min_by_key(|j| j.abs_diff(target))
-        .unwrap_or(target.clamp(1, chars.len() - 1));
-    (
-        chars[..cut].iter().collect::<String>().trim().to_string(),
-        chars[cut..].iter().collect::<String>().trim().to_string(),
-    )
 }
 
 /// 两段文字的拼接规则：拉丁字母相邻时补一个空格（否则单词粘连），
@@ -2169,6 +2032,96 @@ mod tests {
     }
 
     #[test]
+    fn timed_split_uses_word_edges_and_keeps_playhead_exact() {
+        let original = cue(100, 2100, "good morning friends");
+        let timing =
+            [("good", 1200), (" morning", 500), (" friends", 300)].map(|(text, duration_ms)| {
+                KaraokeSegment {
+                    text: text.into(),
+                    duration_ms,
+                }
+            });
+        for (target, at, left) in [
+            (SplitTarget::Cursor(4), 1300, "good"),
+            (SplitTarget::Cursor(5), 1300, "good"),
+            (SplitTarget::Smart, 1800, "good morning"),
+            (SplitTarget::Playhead(1400), 1400, "good"),
+        ] {
+            let mut doc = FinishedDoc::new(vec![original.clone()]);
+            let result = doc
+                .split_with_timing(0, original.clone(), target, &timing)
+                .unwrap();
+            assert_eq!(doc.get(0).unwrap().text, left);
+            assert_eq!(doc.get(0).unwrap().end_ms, at);
+            assert_eq!(doc.get(1).unwrap().start_ms, at);
+            for (part, cue) in result.timing.unwrap().iter().zip(doc.cues()) {
+                assert_eq!(
+                    part.iter().map(|s| s.text.as_str()).collect::<String>(),
+                    cue.text
+                );
+                assert_eq!(
+                    part.iter().map(|s| s.duration_ms).sum::<u64>(),
+                    cue.end_ms - cue.start_ms
+                );
+            }
+            assert!(doc.undo());
+            assert_eq!(doc.get(0).unwrap().text, original.text);
+            assert!(doc.redo());
+            assert_eq!(doc.get(0).unwrap().end_ms, at);
+        }
+    }
+
+    #[test]
+    fn natural_split_protects_words_and_uses_breaks() {
+        for (text, left, right) in [
+            (
+                "Today we discuss internationalization today",
+                "Today we discuss",
+                "internationalization today",
+            ),
+            ("Don't re-enter the room", "Don't re-enter", "the room"),
+            ("你好，今天怎么样？", "你好，", "今天怎么样？"),
+            (
+                "Hello world!\nWelcome back.",
+                "Hello world!",
+                "Welcome back.",
+            ),
+        ] {
+            let mut doc = FinishedDoc::new(vec![cue(0, 2000, text)]);
+            assert_eq!(doc.split(0), Some(1));
+            assert_eq!(doc.get(0).unwrap().text, left);
+            assert_eq!(doc.get(1).unwrap().text, right);
+            assert!(doc.undo());
+            assert_eq!(doc.get(0).unwrap().text, text);
+        }
+    }
+
+    #[test]
+    fn natural_split_rejects_invalid_cuts() {
+        for text in [
+            "",
+            " ",
+            "字",
+            "internationalization",
+            "I'm",
+            "high-quality",
+            "3.14159",
+            "Hello!",
+            "🙂",
+            "hello !",
+        ] {
+            let mut doc = FinishedDoc::new(vec![cue(0, 2000, text)]);
+            assert_eq!(doc.split(0), None, "{text}");
+            assert_eq!(doc.split_at(0, 350), None, "{text}");
+            assert!(!doc.undo());
+        }
+        assert_eq!(
+            FinishedDoc::new(vec![cue(10, 11, "two words")]).split(0),
+            None
+        );
+    }
+
+    #[test]
     fn split_at_precise_time_and_text() {
         let mut doc = FinishedDoc::new(vec![
             cue(100, 1100, "hello world"),
@@ -2189,9 +2142,13 @@ mod tests {
         assert_eq!(doc.split_at(1, 1950), Some(2));
         assert_eq!(doc.cues()[1].text, "春夏秋");
         assert_eq!(doc.cues()[2].text, "冬");
-        assert_eq!(split_text_at_ratio("", 0.2), Default::default());
-        assert_eq!(split_text_at_ratio("字", 0.2).1, "字");
-        assert_eq!(split_text_at_ratio("字", 0.5).0, "字");
+        // 只有一个字或没有正文时，即使播放头在内部也不能切出空条。
+        for (text, at) in [("", 200), ("字", 200), ("字", 500)] {
+            let mut single = FinishedDoc::new(vec![cue(0, 1000, text)]);
+            assert_eq!(single.split_at(0, at), None);
+            assert_eq!(single.get(0).unwrap().text, text);
+            assert!(!single.can_undo());
+        }
     }
 
     #[test]

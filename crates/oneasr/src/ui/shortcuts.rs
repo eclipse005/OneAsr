@@ -111,7 +111,7 @@ fn mouse_gesture_matches_search(
     platform: ShortcutPlatform,
     lang: UiLang,
 ) -> bool {
-    let q = query.trim().to_ascii_lowercase();
+    let q = crate::i18n::shortcut_query(query);
     if q.is_empty() {
         return true;
     }
@@ -323,7 +323,7 @@ fn matches_search(
     platform: ShortcutPlatform,
     lang: UiLang,
 ) -> bool {
-    let q = query.trim().to_ascii_lowercase();
+    let q = crate::i18n::shortcut_query(query);
     if q.is_empty() {
         return true;
     }
@@ -1652,6 +1652,13 @@ mod tests {
     fn search_matches_label_and_formatted_chord() {
         let spec = keymap::command_by_id("split-at-playhead").unwrap();
         let empty = BTreeMap::new();
+        assert!(matches_search(
+            spec,
+            "分割",
+            &empty,
+            ShortcutPlatform::Other,
+            UiLang::Zh
+        ));
         assert!(matches_search(
             spec,
             "拆分",

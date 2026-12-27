@@ -974,6 +974,9 @@ pub(super) fn tracks(
                 block_bg,
                 block_fg,
             );
+            let label =
+                StyledText::new(cue.text.replace('\n', " ")).with_highlights(block_highlights);
+            let layout = label.layout().clone();
             let mut pill = div()
                 .id(ElementId::Name(format!("se-block-{ix}").into()))
                 .test_support()
@@ -1002,9 +1005,7 @@ pub(super) fn tracks(
                 .text_size(px(fs::BODY))
                 .line_height(px(30.))
                 .px(px(space::S2))
-                .child(
-                    StyledText::new(cue.text.replace('\n', " ")).with_highlights(block_highlights),
-                )
+                .child(label)
                 .when(active, |el| {
                     el.child(
                         div()
@@ -1080,7 +1081,9 @@ pub(super) fn tracks(
                             this.subtitle_scroll
                                 .scroll_to_item(ix, ScrollStrategy::Center);
                             this.seek_to_cue_selection(cue_start as i64, window, cx);
-                            this.begin_subtitle_edit(ix, window, cx);
+                            super::subtitle_edit::edit_at_pointer(
+                                this, ix, &layout, e.position, window, cx,
+                            );
                             return;
                         }
                         this.begin_cue_drag(ix, CueDragKind::Move, f32::from(e.position.x), cx);

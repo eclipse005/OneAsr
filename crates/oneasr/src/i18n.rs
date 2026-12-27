@@ -349,7 +349,15 @@ pub mod L {
     pub const SE_FS_UNPIN_HUD: Str = Str::new("取消固定控制栏", "Unpin controls");
     pub const SE_FS_PROGRESS: Str = Str::new("拖动调整播放进度", "Drag to seek playback position");
     pub const SE_LOOP_CUE: Str = Str::new("单条循环试听", "Loop selected cue");
-    pub const SE_SPLIT_CUE: Str = Str::new("拆分条目", "Split cue");
+    pub const SE_SPLIT_CUE: Str = Str::new("分割", "Split");
+    pub const SE_SPLIT_AUTO: Str = Str::new(
+        "在靠近中间的自然断点分割",
+        "Split at a natural break near the middle",
+    );
+    pub const SE_NO_SPLIT_POINT: Str = Str::new(
+        "没有可用的分割位置，请检查正文和时间范围",
+        "No split point available. Check the text and duration.",
+    );
     pub const SE_MERGE_CUE: Str = Str::new("合并下一条", "Merge with next");
     pub const SE_REDO: Str = Str::new("重做", "Redo");
     pub const SE_REGENERATE: Str = Str::new("重新生成", "Regenerate");
@@ -379,9 +387,13 @@ pub mod L {
     );
     pub const SE_COL_START: Str = Str::new("开始", "Start");
     pub const SE_COL_END: Str = Str::new("结束", "End");
+    pub const SE_EDIT_TIME_HINT: Str = Str::new(
+        "Enter 确认 · Tab 切换字段 · Esc 取消",
+        "Enter apply · Tab next field · Esc cancel",
+    );
     pub const SE_EDIT_TIP: Str = Str::new(
-        "双击或按 Enter 编辑（Enter 提交，Esc 取消）",
-        "Double-click or press Enter to edit (Enter commits, Esc cancels)",
+        "双击或按 Enter 编辑（Esc 取消）",
+        "Double-click or press Enter to edit (Esc cancels)",
     );
     pub const SE_BAD_TIME: Str = Str::new("时间格式不对", "Invalid time format");
     pub const SE_TIME_ORDER: Str = Str::new(
@@ -453,14 +465,14 @@ pub mod L {
     pub const SE_FIND_REPLACE_ONE: Str = Str::new("替换当前", "Replace current");
     pub const SE_FIND_REPLACE_ALL: Str = Str::new("全部替换", "Replace all");
     pub const SE_SPLIT_SINGLE_ONLY: Str = Str::new(
-        "拆分只支持单条字幕，请先选中一条",
+        "分割只支持单条字幕，请先选中一条",
         "Split works on one cue; select a single cue first",
     );
     pub const SE_RANGE_NEEDS_CONTIGUOUS: Str = Str::new(
         "范围播放/循环需要连续选区",
         "Range play and loop need a contiguous selection",
     );
-    pub const SE_SPLIT_AT_CURSOR: Str = Str::new("在光标处拆分", "Split at cursor");
+    pub const SE_SPLIT_AT_CURSOR: Str = Str::new("在光标处分割", "Split at cursor");
     pub const SE_CONTINUE_EDIT_FIRST: Str = Str::new(
         "已是第一条，没有上一条可继续校对",
         "First cue: no previous cue to continue editing",
@@ -470,7 +482,7 @@ pub mod L {
         "Last cue: no next cue to continue editing",
     );
     pub const SE_SPLIT_AT_CURSOR_TIP: Str = Str::new(
-        "按正文光标拆分当前编辑条目",
+        "按正文光标分割当前编辑条目",
         "Split the editing cue at the text cursor",
     );
     pub const SE_SELECT_TO_START: Str = Str::new("选至开头", "Select to start");
@@ -492,28 +504,35 @@ pub mod L {
         "字幕或选区已变化，结果已丢弃",
         "Subtitles or selection changed; the result was discarded",
     );
-    pub const SE_LOCAL_READY: Str = Str::new(
-        "局部结果已生成，确认后应用",
-        "Local result ready; review and apply",
+    pub const SE_LOCAL_APPLIED: Str =
+        Str::new("已应用修改，可撤销", "Changes applied. You can undo them.");
+    pub const SE_LOCAL_PREVIEW: Str = Str::new("审阅改动", "Review changes");
+    pub const SE_LOCAL_BEFORE: Str = Str::new("原字幕", "Original");
+    pub const SE_LOCAL_AFTER: Str = Str::new("建议结果", "Suggested");
+    pub const SE_LOCAL_APPLY: Str = Str::new("应用全部", "Apply all");
+    pub const SE_LOCAL_UNCHANGED: Str = Str::new("断句没有变化", "No segmentation changes");
+    pub const SE_REVIEW_PREV: Str = Str::new("上一处改动", "Previous change");
+    pub const SE_REVIEW_NEXT: Str = Str::new("下一处改动", "Next change");
+    pub const SE_REVIEW_MERGE: Str = Str::new("合并字幕", "Merge cues");
+    pub const SE_REVIEW_SPLIT: Str = Str::new("分割字幕", "Split cues");
+    pub const SE_REVIEW_ADJUST: Str = Str::new("调整断句", "Adjust breaks");
+    pub const SE_REVIEW_TIMING_WARNING: Str = Str::new(
+        "应用后，部分改动的字幕将失去逐词高亮。",
+        "Some changed cues will lose word highlighting if applied.",
     );
-    pub const SE_LOCAL_APPLIED: Str = Str::new(
-        "已应用局部结果，可以撤销",
-        "Local result applied; undo is available",
-    );
-    pub const SE_LOCAL_PREVIEW: Str = Str::new("局部结果预览", "Local result preview");
-    pub const SE_LOCAL_AFTER: Str = Str::new("结果", "Result");
-    pub const SE_LOCAL_APPLY: Str = Str::new("应用", "Apply");
+    pub const SE_REVIEW_TIME: Str = Str::new("调整时间", "Adjust timing");
+    pub const SE_ISSUE_PREV: Str = Str::new("上一条问题字幕", "Previous flagged cue");
+    pub const SE_ISSUE_NEXT: Str = Str::new("下一条问题字幕", "Next flagged cue");
     pub const SE_LOCAL_CANCEL: Str = Str::new("取消", "Cancel");
     pub const SE_QUALITY_TOGGLE: Str = Str::new("质量检查", "Quality check");
     pub const SE_QUALITY_TITLE: Str = Str::new("字幕质量检查", "Subtitle quality");
-    pub const SE_QUALITY_EMPTY: Str = Str::new("没有发现问题", "No issues found");
     pub const SE_QUALITY_CLEAN: Str = Str::new("全部通过", "All clear");
     pub const SE_QUALITY_EMPTY_TEXT: Str = Str::new("空正文", "Empty text");
     pub const SE_QUALITY_TIME_ORDER: Str = Str::new("时间倒序", "Time reversed");
     pub const SE_QUALITY_TOO_SHORT: Str = Str::new("时长过短", "Too short");
     pub const SE_QUALITY_OVERLAP: Str = Str::new("时间重叠", "Overlap");
     pub const SE_QUALITY_TOO_LONG: Str = Str::new("单行过长", "Too long");
-    pub const SE_QUALITY_FAST_READING: Str = Str::new("语速过快", "Fast reading");
+    pub const SE_QUALITY_FAST_READING: Str = Str::new("阅读速度过快", "Reading too fast");
     pub const SE_EXPORT_SELECTED_SRT: Str = Str::new("导出所选 SRT…", "Export selected SRT…");
     pub const SE_EXPORT_SELECTED_VTT: Str = Str::new("导出所选 VTT…", "Export selected VTT…");
     pub const SE_EXPORT_SELECTED_ASS: Str = Str::new("导出所选 ASS…", "Export selected ASS…");
@@ -1439,7 +1458,7 @@ pub mod L {
     // ---- 快捷键注册表 / 快捷键一览 / 设置页快捷键区 ----
     pub const SC_GROUP_PLAYBACK: Str = Str::new("播放", "Playback");
     pub const SC_GROUP_PROOFREADING: Str = Str::new("校对", "Proofreading");
-    pub const SC_GROUP_TIMING: Str = Str::new("时间与拆分", "Timing & split");
+    pub const SC_GROUP_TIMING: Str = Str::new("时间与分割", "Timing & split");
     pub const SC_GROUP_SELECTION: Str = Str::new("选择与导航", "Selection & navigation");
     pub const SC_GROUP_GLOBAL: Str = Str::new("全局", "Global");
 
@@ -1466,14 +1485,14 @@ pub mod L {
     pub const SC_CUE_DELETE: Str = Str::new("删除所选条目", "Delete selected cues");
     pub const SC_CUE_COPY: Str = Str::new("复制所选正文", "Copy selected text");
     pub const SC_CUE_MERGE: Str = Str::new("合并所选条目", "Merge selected cues");
-    pub const SC_CUE_SPLIT_EDIT: Str = Str::new("在光标处拆分编辑", "Split edit at cursor");
+    pub const SC_CUE_SPLIT_EDIT: Str = Str::new("在正文光标处分割", "Split at text cursor");
     pub const SC_CUE_CONTINUE_PREV: Str = Str::new("提交并编辑上一条", "Commit and edit previous");
     pub const SC_CUE_CONTINUE_NEXT: Str = Str::new("提交并编辑下一条", "Commit and edit next");
     pub const SC_NEXT_QUALITY_ISSUE: Str = Str::new("下一条质量问题", "Next quality issue");
 
     pub const SC_ALIGN_START: Str = Str::new("对齐起点到播放头", "Align start to playhead");
     pub const SC_ALIGN_END: Str = Str::new("对齐终点到播放头", "Align end to playhead");
-    pub const SC_SPLIT_AT_PLAYHEAD: Str = Str::new("在播放头拆分", "Split at playhead");
+    pub const SC_SPLIT_AT_PLAYHEAD: Str = Str::new("在播放头处分割", "Split at playhead");
     pub const SC_OFFSET_PANEL: Str = Str::new("时间偏移面板", "Time offset panel");
 
     pub const SC_SELECT_PREV: Str = Str::new("上一条", "Previous cue");
@@ -1603,15 +1622,15 @@ pub(crate) fn sc_settings_summary(count: usize, chord: &str, lang: UiLang) -> St
     }
 }
 
-/// 编辑态提示条里的继续校对快捷键：键位从 keymap 读取，不再写死 Alt+↑/↓。
-pub(crate) fn se_editing_hint(prev: &str, next: &str, lang: UiLang) -> String {
+/// 正文编辑提示跟随自定义分割快捷键。
+pub(crate) fn se_editing_hint(split: &str, commit: &str, lang: UiLang) -> String {
     match lang {
-        UiLang::Zh => format!("Enter 保存 · {prev}/{next} 上/下一条 · Esc 取消"),
-        UiLang::En => format!("Enter save · {prev}/{next} prev/next · Esc cancel"),
+        UiLang::Zh => format!("{split} 分割 · Shift+Enter 换行 · {commit} 确认 · Esc 取消"),
+        UiLang::En => format!("{split} split · Shift+Enter newline · {commit} apply · Esc cancel"),
     }
 }
 
-/// 「在光标处拆分编辑」按钮的 tooltip：主文案来自双语表，键位来自 keymap。
+/// 「在光标处分割编辑」按钮的 tooltip：主文案来自双语表，键位来自 keymap。
 pub(crate) fn se_split_at_cursor_tip(chord: &str, lang: UiLang) -> String {
     let label = L::SE_SPLIT_AT_CURSOR_TIP.get(lang);
     match lang {
@@ -2550,6 +2569,11 @@ pub fn se_status_range(start_ms: u64, end_ms: u64, lang: UiLang) -> String {
         UiLang::Zh => format!("范围 {} – {}", fmt(start_ms), fmt(end_ms)),
         UiLang::En => format!("Range {} – {}", fmt(start_ms), fmt(end_ms)),
     }
+}
+
+// 旧称仍可搜索，界面只显示统一后的「分割」。
+pub(crate) fn shortcut_query(query: &str) -> String {
+    query.trim().to_ascii_lowercase().replace("拆分", "分割")
 }
 
 pub fn se_quality_count(n: usize, lang: UiLang) -> String {

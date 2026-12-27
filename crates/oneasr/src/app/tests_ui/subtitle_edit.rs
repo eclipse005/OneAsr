@@ -4354,6 +4354,12 @@ fn subtitle_local_preview_confirm_stale_and_missing_media(cx: &mut TestAppContex
         });
         window.render_frame(cx);
         assert!(window.try_find("se-local-preview").is_some());
+        assert!(
+            window.try_find("subtitle-header").is_none(),
+            "审阅应替换表格，不能浮在原字幕上"
+        );
+        assert!(window.try_find("se-review-before").is_some());
+        assert!(window.try_find("se-review-after").is_some());
         // 文档在预览期间被改动：确认时判为过期并丢弃。
         app.update(cx, |app, cx| {
             let state = app.subtitle.as_mut().unwrap();
@@ -4448,6 +4454,12 @@ fn subtitle_quality_export_selected_and_local_style_roundtrip(cx: &mut TestAppCo
         assert!(window.try_find("se-quality-panel").is_some());
         let issues = app.read(cx).subtitle_quality_issues();
         assert!(issues.iter().any(|i| i.cue_ix == 1), "{issues:?}");
+        let panel = window.find("se-quality-panel").bounds();
+        assert!(
+            panel.bottom() <= window.find("subtitle-header").bounds().top(),
+            "检查工具栏不应遮挡表头"
+        );
+        assert!(window.try_find("se-quality-issue-1").is_some());
         let first = issues[0].cue_ix;
         app.update(cx, |app, cx| app.jump_to_subtitle_issue(first, window, cx));
         assert_eq!(app.read(cx).subtitle_state().unwrap().selected, Some(first));
@@ -4731,6 +4743,9 @@ fn subtitle_local_relink_and_uncommitted_edit_are_not_overwritten(cx: &mut TestA
             },
         ];
         app.subtitle_local_preview = Some(crate::app::subtitle_edit::SubtitleLocalPreview {
+            timing_at_risk: false,
+            changes: crate::app::subtitle_edit::review_changes(&original, &new_cues),
+            current: 0,
             kind: crate::app::subtitle_edit::SubtitleLocalKind::SmartSegment,
             doc_id: state.doc_id,
             range: (1, 2),
@@ -6279,6 +6294,107 @@ fn shortcut_sheet_opens_from_f1_ctrl_slash_and_toolbar_and_closes(cx: &mut TestA
     settle(cx);
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("shortcut-sheet").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_caret_after_short_text(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = keyboard_editor(cx, "双击句尾.srt");
+    cx.update_window(handle, |_, w, cx| {
+        w.double_click("cue-1", cx);
+        w.render_frame(cx);
+        let text = &app.read(cx).subtitle_edit.as_ref().unwrap().3;
+        assert_eq!(
+            text.read(cx).cursor(),
+            "好的。".len(),
+            "正文右侧空白应定位句尾"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_caret_split_enter(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = keyboard_editor(cx, "光标拆分.srt");
+    cx.update_window(handle, |_, w, cx| {
+        w.double_click("cue-1", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let text = app.read(cx).subtitle_edit.clone().unwrap().3;
+        text.update(cx, |s, cx| s.set_selected_range(3..3, cx));
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let doc = &app.read(cx).subtitle_state().unwrap().doc;
+        assert_eq!(doc.len(), 3, "正文中间 Enter 应拆分");
+        let (a, b) = (doc.get(1).unwrap(), doc.get(2).unwrap());
+        assert_eq!((a.text.as_str(), b.text.as_str()), ("好", "的。"));
+        assert_eq!(a.end_ms, b.start_ms);
+        assert_eq!((a.start_ms, b.end_ms), (1200, 2500));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_caret_newline_then_apply_and_rebind(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = keyboard_editor(cx, "换行与确认.srt");
+    let apply = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    cx.update_window(handle, |_, w, cx| {
+        w.double_click("cue-1", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let text = app.read(cx).subtitle_edit.clone().unwrap().3;
+        text.update(cx, |s, cx| s.set_selected_range(3..3, cx));
+        w.press("shift-enter", cx);
+        w.render_frame(cx);
+        assert_eq!(text.read(cx).value().as_str(), "好\n的。");
+        w.press(apply, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(app.read(cx).subtitle_edit.is_none());
+        let doc = &app.read(cx).subtitle_state().unwrap().doc;
+        assert_eq!(doc.len(), 2);
+        assert_eq!(doc.get(1).unwrap().text, "好\n的。");
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| {
+                s.keybindings.insert("cue-split-edit".into(), apply.into());
+            })
+        });
+        w.double_click("cue-1", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let text = app.read(cx).subtitle_edit.clone().unwrap().3;
+        text.update(cx, |s, cx| s.set_selected_range(3..3, cx));
+        w.press(apply, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(app.read(cx).subtitle_state().unwrap().doc.len(), 3);
     })
     .unwrap();
 }

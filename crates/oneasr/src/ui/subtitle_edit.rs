@@ -30,6 +30,11 @@ const COUNT_W: f32 = 48.0;
 const CUE_ROW_H: f32 = 40.0;
 const CUE_ROW_EXTRA_LINE_H: f32 = 22.0;
 
+// 与编辑态小号多行输入框的内边距、外框对齐，切换时正文不横跳。
+fn cue_text_inset() -> Pixels {
+    gpui_kit::component::Size::Small.input_px() + px(1.)
+}
+
 fn time_w(width: layout::Width) -> f32 {
     if matches!(width, layout::Width::Compact) {
         TIME_W_COMPACT
@@ -500,6 +505,26 @@ fn multi_select_actions(
         .into_any_element()
 }
 
+fn split_action(app: &OneAsrApp, ix: Option<usize>) -> (&'static str, bool) {
+    let Some((state, ix)) = app.subtitle_state().zip(ix) else {
+        return (t(L::SE_SPLIT_CUE), false);
+    };
+    let now = app.style_state().position_ms;
+    let inside = state
+        .doc
+        .get(ix)
+        .is_some_and(|cue| cue.start_ms < now && now < cue.end_ms);
+    let label = if inside {
+        t(L::SC_SPLIT_AT_PLAYHEAD)
+    } else {
+        t(L::SE_SPLIT_AUTO)
+    };
+    (
+        label,
+        state.selection_count() < 2 && state.doc.can_split(ix),
+    )
+}
+
 fn single_select_actions(
     app: &OneAsrApp,
     selection_count: usize,
@@ -507,6 +532,7 @@ fn single_select_actions(
     merge_available: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
+    let (split_label, can_split) = split_action(app, selected);
     let overrides = &app.settings().keybindings;
     let delete_tip = tip_with_shortcut(
         t(L::SE_DELETE_CUE),
@@ -531,7 +557,11 @@ fn single_select_actions(
         .child(cue_op_button(
             btn::danger_ghost("se-delete-cue"),
             t(L::SE_DELETE_CUE),
-            delete_tip,
+            if selection_count == 0 {
+                t(L::SE_NO_CUE).to_owned()
+            } else {
+                delete_tip
+            },
             IconName::Trash,
             selection_count == 0,
             cx,
@@ -540,16 +570,26 @@ fn single_select_actions(
         .child(cue_op_button(
             btn::ghost("se-split-cue"),
             t(L::SE_SPLIT_CUE),
-            t(L::SE_SPLIT_CUE).to_owned(),
+            if selected.is_none() {
+                t(L::SE_NO_CUE).to_owned()
+            } else if !can_split {
+                t(L::SE_NO_SPLIT_POINT).to_owned()
+            } else {
+                split_label.to_owned()
+            },
             IconName::Scissors,
-            selected.is_none(),
+            !can_split,
             cx,
             |this, cx| this.subtitle_split_cue(cx),
         ))
         .child(cue_op_button(
             btn::ghost("se-merge-cue"),
             t(L::SE_MERGE_CUE),
-            merge_tip,
+            if merge_available {
+                merge_tip
+            } else {
+                t(L::SE_NO_CUE).to_owned()
+            },
             IconName::Merge,
             !merge_available,
             cx,
@@ -711,11 +751,29 @@ fn render_toolbar(
     };
     let actions = toolbar_actions(app, selection_count, selected, merge_available, window, cx);
     let tools = tools_menu_button(cx.entity(), selection_count);
-    let edit_hint = i18n::se_editing_hint(
-        &keymap::shortcut_hint("cue-continue-prev", &app.settings().keybindings),
-        &keymap::shortcut_hint("cue-continue-next", &app.settings().keybindings),
-        app.ui_lang(),
-    );
+    let edit_hint = if app
+        .subtitle_edit
+        .as_ref()
+        .is_some_and(|(_, start, end, _)| {
+            start.read(cx).focus_handle(cx).is_focused(window)
+                || end.read(cx).focus_handle(cx).is_focused(window)
+        }) {
+        t(L::SE_EDIT_TIME_HINT).to_owned()
+    } else {
+        i18n::se_editing_hint(
+            &keymap::shortcut_hint("cue-split-edit", &app.settings().keybindings),
+            if keymap::split_on_enter(&app.settings().keybindings, false) {
+                if cfg!(target_os = "macos") {
+                    "Cmd+Enter"
+                } else {
+                    "Ctrl+Enter"
+                }
+            } else {
+                "Enter"
+            },
+            app.ui_lang(),
+        )
+    };
     let shortcuts_tip = format!(
         "{} ({})",
         t(L::SC_SHEET_TITLE),
@@ -749,9 +807,11 @@ fn render_toolbar(
         .child(toolbar_close_button(cx))
         .child(toolbar_style_button(app, cx))
         .child(shortcuts_button)
-        .child(div().flex_shrink_0().w(px(1.0)).h(px(16.0)).bg(ink.control))
-        .child(actions)
-        .child(tools)
+        .when(app.subtitle_local_preview.is_none(), |bar| {
+            bar.child(div().flex_shrink_0().w(px(1.0)).h(px(16.0)).bg(ink.control))
+                .child(actions)
+                .child(tools)
+        })
         .into_any_element()
 }
 
@@ -776,7 +836,11 @@ fn empty_cue_list(cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
+const ISSUE_HEIGHT: f32 = 26.;
+type IssueRows = std::collections::BTreeMap<usize, Vec<QualityIssueKind>>;
+
 fn cue_item_sizes(
+    issues: &IssueRows,
     app: &OneAsrApp,
     state: &crate::app::subtitle_edit::SubtitleDocState,
     window: &Window,
@@ -787,16 +851,26 @@ fn cue_item_sizes(
             .doc
             .cues()
             .iter()
-            .map(|cue| {
+            .enumerate()
+            .map(|(ix, cue)| {
                 // 编辑态与展示态同口径按原文折行算高，多行条目不缩行。
                 let lines = wrapped_line_count(&cue.text, cue_text_width_px(app, window, tw));
-                size(px(0.0), px(cue_row_height(lines)))
+                size(
+                    px(0.0),
+                    px(cue_row_height(lines)
+                        + if issues.contains_key(&ix) {
+                            ISSUE_HEIGHT
+                        } else {
+                            0.
+                        }),
+                )
             })
             .collect(),
     )
 }
 
 fn cue_virtual_list(
+    issues: IssueRows,
     app: &OneAsrApp,
     tw: f32,
     item_sizes: Rc<Vec<Size<Pixels>>>,
@@ -815,7 +889,44 @@ fn cue_virtual_list(
                 move |app, range, window, cx| {
                     let mut rows = Vec::with_capacity(range.len());
                     for ix in range {
-                        rows.push(cue_row(app, ix, tw, window, cx));
+                        let row = cue_row(app, ix, tw, window, cx);
+                        if let Some(kinds) = issues.get(&ix) {
+                            let ink = crate::design::ink(cx);
+                            let label = kinds
+                                .iter()
+                                .map(|k| quality_kind_label(*k))
+                                .collect::<Vec<_>>()
+                                .join("  ·  ");
+                            let flag = div()
+                                .id(ElementId::Name(format!("se-quality-issue-{ix}").into()))
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label(label.clone())
+                                .cursor_pointer()
+                                .h(px(ISSUE_HEIGHT))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .px(px(space::S4))
+                                .text_size(px(fs::META))
+                                .bg(ink.warn_soft)
+                                .text_color(ink.warn)
+                                .child(format!("#{}   {label}", ix + 1))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.jump_to_subtitle_issue(ix, window, cx)
+                                }));
+                            rows.push(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .w_full()
+                                    .child(flag)
+                                    .child(row)
+                                    .into_any_element(),
+                            );
+                        } else {
+                            rows.push(row);
+                        }
                     }
                     rows
                 }
@@ -834,7 +945,6 @@ fn populated_cue_list(
     layout: &subtitle_style::SubtitleBodyLayout,
     ink: &crate::design::Ink,
     tw: f32,
-    item_sizes: Rc<Vec<Size<Pixels>>>,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
@@ -852,16 +962,19 @@ fn populated_cue_list(
     if let Some(card) = find_card(app, window, cx) {
         list_wrap = list_wrap.child(card);
     }
+    let mut issues = IssueRows::new();
+    if app.subtitle_quality_open {
+        let all = app.subtitle_quality_issues();
+        for issue in &all {
+            issues.entry(issue.cue_ix).or_default().push(issue.kind);
+        }
+        list_wrap = list_wrap.child(quality_panel(app, &issues, all.len(), cx));
+    }
+    let item_sizes = cue_item_sizes(&issues, app, state, window, tw);
     list_wrap = list_wrap
         .child(header_row(ink, tw, char_based, layout.compact_list))
-        .child(cue_virtual_list(app, tw, item_sizes, ink, cx));
+        .child(cue_virtual_list(issues, app, tw, item_sizes, ink, cx));
     if let Some(card) = offset_card(app, window, cx) {
-        list_wrap = list_wrap.child(card);
-    }
-    if let Some(card) = quality_panel(app, window, cx) {
-        list_wrap = list_wrap.child(card);
-    }
-    if let Some(card) = local_preview_card(app, window, cx) {
         list_wrap = list_wrap.child(card);
     }
     list_wrap.into_any_element()
@@ -881,8 +994,10 @@ fn render_cue_list_area(
     if state.doc.is_empty() {
         return empty_cue_list(cx);
     }
-    let item_sizes = cue_item_sizes(app, state, window, tw);
-    populated_cue_list(app, state, layout, ink, tw, item_sizes, window, cx)
+    if let Some(preview) = app.subtitle_local_preview.as_ref() {
+        return review_panel(app, preview, cx);
+    }
+    populated_cue_list(app, state, layout, ink, tw, window, cx)
 }
 
 fn render_body_row(
@@ -1106,7 +1221,13 @@ fn handle_subtitle_shortcut(
             cx.stop_propagation();
             return;
         }
-        if this.subtitle_quality_open {
+        if this.subtitle_local_preview.is_some() {
+            this.cancel_subtitle_local(cx);
+            this.subtitle_focus.focus(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if this.subtitle_quality_open && this.subtitle_edit.is_none() {
             this.toggle_subtitle_quality(cx);
             cx.stop_propagation();
             return;
@@ -1141,6 +1262,9 @@ fn handle_subtitle_shortcut(
     // 播放键在捕获阶段处理，避免空格同时激活子按钮。
     if this.handle_player_key(key, window, cx) {
         cx.stop_propagation();
+        return;
+    }
+    if this.subtitle_local_preview.is_some() {
         return;
     }
     let list_focused = this.subtitle_focus.is_focused(window);
@@ -1219,11 +1343,7 @@ fn cue_op_button(
         .h(px(26.0))
         .icon(icon)
         .accessibility_label(label)
-        .tooltip(if disabled {
-            t(L::SE_NO_CUE).to_owned()
-        } else {
-            tip
-        })
+        .tooltip(tip)
         .disabled(disabled)
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, cx)))
         .into_any_element()
@@ -1321,7 +1441,13 @@ fn header_row(ink: &crate::design::Ink, tw: f32, char_based: bool, compact: bool
                 .whitespace_nowrap()
                 .child(t(L::SE_COL_END)),
         )
-        .child(div().flex_1().min_w_0().child(t(L::TR_COL_TEXT)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .pl(cue_text_inset())
+                .child(t(L::TR_COL_TEXT)),
+        )
         .when(!compact, |row| {
             row.child(
                 div()
@@ -1553,6 +1679,38 @@ fn cue_row(
     )
 }
 
+/// 用双击前的实际排版命中 UTF-8 字节位置，避免输入框内边距和比例字体造成偏移。
+pub(super) fn edit_at_pointer(
+    app: &mut OneAsrApp,
+    ix: usize,
+    layout: &TextLayout,
+    position: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) {
+    let hit = layout
+        .index_for_position(position)
+        .unwrap_or_else(|edge| edge);
+    app.begin_subtitle_edit(ix, window, cx);
+    if let Some((row, _, _, input)) = &app.subtitle_edit
+        && *row == ix
+    {
+        input.update(cx, |field, cx| {
+            let text = field.value();
+            let mut offset = text.floor_char_boundary(hit.min(text.len()));
+            if let Some(ch) = text[offset..].chars().next()
+                && let Some(left) = layout.position_for_index(offset)
+                && let Some(right) = layout.position_for_index(offset + ch.len_utf8())
+                && left.y == right.y
+                && position.x > left.x + (right.x - left.x) * 0.5
+            {
+                offset += ch.len_utf8();
+            }
+            field.set_selected_range(offset..offset, cx);
+        });
+    }
+}
+
 fn handle_cue_edit_key(
     this: &mut OneAsrApp,
     ev: &KeyDownEvent,
@@ -1593,6 +1751,15 @@ fn handle_cue_edit_key(
             this.continue_subtitle_edit(1, window, cx);
         }
         ShortcutHandler::SplitEditAtCursor => {
+            // 回车由正文输入框处理，保留时间框提交与输入法选词。
+            if (key.key == "enter" && !key.modifiers.alt && !key.modifiers.shift)
+                || !this.subtitle_edit.as_ref().is_some_and(|(_, _, _, field)| {
+                    let field = field.read(cx);
+                    field.focus_handle(cx).is_focused(window) && !field.is_composing()
+                })
+            {
+                return;
+            }
             cx.stop_propagation();
             this.subtitle_split_edit_at_cursor(window, cx);
         }
@@ -1653,6 +1820,7 @@ fn cue_row_editing(
             field(2).flex_1().min_w_0().child(
                 Textarea::new(&text_state)
                     .small()
+                    .px(px(0.))
                     .text_size(px(fs::BODY))
                     .pt(px(2.0))
                     .appearance(false)
@@ -1768,7 +1936,8 @@ fn cue_row_view(
         .tab_index(0)
         .tab_stop(primary_tab);
     let cue_start_ms = cue.start_ms;
-    let cue_text = cue.text.clone();
+    let label = StyledText::new(cue.text).with_highlights(highlights);
+    let layout = label.layout().clone();
     let app_entity = cx.entity();
     row.test_support()
         .track_focus(&focus)
@@ -1804,7 +1973,7 @@ fn cue_row_view(
             if plain {
                 this.seek_to_cue_selection(cue_start_ms as i64, window, cx);
                 if ev.click_count() >= 2 {
-                    this.begin_subtitle_edit(ix, window, cx);
+                    edit_at_pointer(this, ix, &layout, ev.position(), window, cx);
                 }
             }
         }))
@@ -1838,7 +2007,8 @@ fn cue_row_view(
                 .text_size(px(fs::BODY))
                 .text_color(ink.fg)
                 .overflow_hidden()
-                .child(StyledText::new(cue_text).with_highlights(highlights)),
+                .pl(cue_text_inset())
+                .child(label),
         )
         .when(!compact, |row| row.child(count_cell(ix, units, ink.muted)))
         .context_menu(move |menu, _, cx| cue_context_menu(app_entity.clone(), ix, menu, cx))
@@ -1874,6 +2044,7 @@ fn cue_context_menu_edit_items(
     sel_count: usize,
     merge_ready: bool,
     chords: &CueMenuChords,
+    can_split: bool,
 ) -> OneAsrMenu {
     menu.item(
         OneAsrMenuItem::new(t(L::TR_EDIT_LINE))
@@ -1889,7 +2060,7 @@ fn cue_context_menu_edit_items(
     .item(
         OneAsrMenuItem::new(t(L::SE_SPLIT_CUE))
             .icon(IconName::Scissors)
-            .disabled(sel_count >= 2)
+            .disabled(!can_split)
             .on_click({
                 let app = app_entity.clone();
                 move |_, _, cx| {
@@ -2097,6 +2268,7 @@ pub(super) fn cue_context_menu(
         sel_count,
         merge_ready,
         &chords,
+        split_action(app_entity.read(cx), Some(ix)).1,
     );
     cue_context_menu_actions(
         app_entity,
@@ -2645,282 +2817,349 @@ fn quality_kind_label(kind: QualityIssueKind) -> &'static str {
 
 fn quality_panel(
     app: &OneAsrApp,
-    window: &mut Window,
+    issues: &IssueRows,
+    count: usize,
     cx: &mut Context<OneAsrApp>,
-) -> Option<AnyElement> {
-    let open = app.subtitle_quality_open;
-    let (mounted, progress, offset) = overlay_slide("se-quality-presence", open, window, cx);
-    if !mounted {
-        return None;
-    }
+) -> AnyElement {
     let ink = ink(cx);
-    let issues = app.subtitle_quality_issues();
-    let count_text = if issues.is_empty() {
-        t(L::SE_QUALITY_CLEAN).to_owned()
-    } else {
-        i18n::se_quality_count(issues.len(), app.ui_lang())
-    };
-    let exiting = !open;
-    let mut rows = div().flex().flex_col().gap(px(2.));
-    if issues.is_empty() {
-        rows = rows.child(
+    let current = app.subtitle_state().and_then(|state| state.selected);
+    let prev = issues
+        .keys()
+        .rev()
+        .find(|&&ix| current.is_none_or(|cur| ix < cur))
+        .or_else(|| issues.keys().next_back())
+        .copied();
+    let next = issues
+        .keys()
+        .find(|&&ix| current.is_none_or(|cur| ix > cur))
+        .or_else(|| issues.keys().next())
+        .copied();
+    let mut bar = div()
+        .id("se-quality-panel")
+        .test_support()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .px(px(space::S3))
+        .h(px(38.))
+        .gap(px(space::S2))
+        .bg(ink.surface)
+        .border_b_1()
+        .border_color(ink.border)
+        .text_size(px(fs::META))
+        .text_color(ink.fg)
+        .child(
             div()
-                .id("se-quality-empty")
+                .font_weight(FontWeight(600.))
+                .child(t(L::SE_QUALITY_TITLE)),
+        )
+        .child(
+            div()
+                .id("se-quality-count")
                 .test_support()
-                .py(px(space::S2))
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .child(t(L::SE_QUALITY_EMPTY)),
+                .flex_1()
+                .text_color(if count == 0 { ink.accent_fg } else { ink.warn })
+                .child(if count == 0 {
+                    t(L::SE_QUALITY_CLEAN).to_owned()
+                } else {
+                    i18n::se_quality_count(count, app.ui_lang())
+                }),
         );
-    } else {
-        for (n, issue) in issues.iter().enumerate() {
-            let ix = issue.cue_ix;
-            rows = rows.child(
-                div()
-                    .id(ElementId::Name(format!("se-quality-issue-{n}").into()))
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label(format!("#{} · {}", ix + 1, quality_kind_label(issue.kind)))
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S2))
-                    .px(px(space::S2))
-                    .py(px(4.))
-                    .rounded(px(radius::CONTROL))
-                    .hover(|s| s.bg(ink.hover))
-                    .when(!exiting, |el| {
-                        el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.jump_to_subtitle_issue(ix, window, cx);
-                        }))
-                    })
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(fs::META))
-                            .text_color(ink.accent_fg)
-                            .font_features(crate::design::tabular())
-                            .child(format!("#{}", ix + 1)),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(fs::META))
-                            .text_color(ink.fg)
-                            .child(quality_kind_label(issue.kind)),
-                    ),
-            );
+    for (id, icon, label, target) in [
+        (
+            "se-quality-prev",
+            IconName::ChevronUp,
+            L::SE_ISSUE_PREV,
+            prev,
+        ),
+        (
+            "se-quality-next",
+            IconName::ChevronDown,
+            L::SE_ISSUE_NEXT,
+            next,
+        ),
+    ] {
+        if let Some(ix) = target {
+            bar = bar.child(toolbar_icon(id, icon, t(label)).on_click(cx.listener(
+                move |this, _: &ClickEvent, window, cx| this.jump_to_subtitle_issue(ix, window, cx),
+            )));
         }
     }
-    Some(
-        div()
-            .id("se-quality-panel")
-            .test_support()
-            .absolute()
-            .opacity(progress)
-            .top(px(space::S2) + offset)
-            .right(px(space::S3))
-            .w(px(300.))
-            .max_w_full()
-            .bg(ink.surface)
-            .border_1()
-            .border_color(ink.border)
-            .rounded(px(radius::CARD))
-            .shadow_md()
-            .p(px(space::S2))
-            .flex()
-            .flex_col()
-            .gap(px(space::S2))
-            .when(!exiting, |el| el.occlude())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S2))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(fs::META))
-                            .font_weight(FontWeight(600.0))
-                            .text_color(ink.fg)
-                            .child(t(L::SE_QUALITY_TITLE)),
-                    )
-                    .child(
-                        div()
-                            .id("se-quality-count")
-                            .test_support()
-                            .aria_label(count_text.clone())
-                            .flex_shrink_0()
-                            .text_size(px(fs::META))
-                            .text_color(if issues.is_empty() {
-                                ink.muted
-                            } else {
-                                ink.warn
-                            })
-                            .font_features(crate::design::tabular())
-                            .child(count_text),
-                    )
-                    .child(
-                        btn::icon("se-quality-close", IconName::Close, t(L::SE_FIND_CLOSE))
-                            .small()
-                            .w(px(22.))
-                            .h(px(22.))
-                            .when(!exiting, |el| {
-                                el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.toggle_subtitle_quality(cx);
-                                }))
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .id("se-quality-scroll")
-                    .max_h(px(280.))
-                    .overflow_y_scroll()
-                    .child(rows),
-            )
-            .into_any_element(),
+    bar.child(
+        toolbar_icon("se-quality-close", IconName::Close, t(L::SE_FIND_CLOSE))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_subtitle_quality(cx))),
     )
+    .into_any_element()
 }
 
-fn local_preview_card(
-    app: &OneAsrApp,
-    window: &mut Window,
+fn review_section(
+    cues: &[oneasr_core::Cue],
+    start: usize,
+    after: bool,
     cx: &mut Context<OneAsrApp>,
-) -> Option<AnyElement> {
-    let preview = app.subtitle_local_preview.as_ref()?;
-    let (mounted, progress, offset) = overlay_slide("se-local-preview-presence", true, window, cx);
-    if !mounted {
-        return None;
-    }
+) -> AnyElement {
     let ink = ink(cx);
-    let kind_label = preview.kind.label();
-    let lang = app.ui_lang();
-    let (start, end) = preview.range;
-    let range_label = i18n::se_status_range(
-        preview.original.first().map(|c| c.start_ms).unwrap_or(0),
-        preview.original.last().map(|c| c.end_ms).unwrap_or(0),
-        lang,
-    );
-    let before_count = i18n::se_local_cues(preview.original.len(), lang);
-    let after_count = i18n::se_local_cues(preview.new_cues.len(), lang);
-    let mut preview_rows = div().flex().flex_col().gap(px(2.));
-    for (n, cue) in preview.new_cues.iter().take(12).enumerate() {
-        preview_rows = preview_rows.child(
+    let id = if after {
+        "se-review-after"
+    } else {
+        "se-review-before"
+    };
+    let mut section = div()
+        .id(id)
+        .test_support()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .gap(px(space::S1))
+        .p(px(space::S3))
+        .rounded(px(radius::CARD))
+        .bg(if after {
+            ink.accent.alpha(0.07)
+        } else {
+            ink.raised
+        })
+        .child(
             div()
-                .id(ElementId::Name(format!("se-local-preview-row-{n}").into()))
-                .test_support()
-                .flex()
-                .items_start()
-                .gap(px(space::S2))
                 .text_size(px(fs::META))
+                .font_weight(FontWeight(600.))
+                .text_color(if after { ink.accent_fg } else { ink.muted })
+                .child(t(if after {
+                    L::SE_LOCAL_AFTER
+                } else {
+                    L::SE_LOCAL_BEFORE
+                })),
+        );
+    for (n, cue) in cues.iter().enumerate() {
+        let ms = cue.start_ms;
+        let clock = |ms: u64| {
+            format!(
+                "{}.{:03}",
+                crate::app::subtitle_style::format_clock(ms),
+                ms % 1000
+            )
+        };
+        section = section.child(
+            div()
+                .id(ElementId::Name(format!("{id}-{n}").into()))
+                .test_support()
+                .cursor_pointer()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .gap(px(space::S1))
+                .py(px(space::S1))
+                .hover(|d| d.bg(ink.hover))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.seek_to_cue_selection(ms as i64, window, cx)
+                }))
                 .child(
                     div()
-                        .flex_shrink_0()
-                        .text_color(ink.faint)
+                        .text_color(ink.muted)
                         .font_features(crate::design::tabular())
-                        .child(format!("{}", n + 1)),
+                        .text_size(px(fs::META))
+                        .child(format!(
+                            "#{}    {} – {}",
+                            start + n + 1,
+                            clock(ms),
+                            clock(cue.end_ms)
+                        )),
                 )
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
+                        .text_size(px(fs::BODY))
                         .text_color(ink.fg)
-                        .child(cue.text.replace('\n', " ")),
+                        .child(cue.text.clone()),
                 ),
         );
     }
-    Some(
-        div()
-            .id("se-local-preview")
-            .test_support()
-            .absolute()
-            .opacity(progress)
-            .top(px(space::S2) + offset)
-            .right(px(space::S3))
-            .w(px(360.))
-            .max_w_full()
-            .bg(ink.surface)
-            .border_1()
-            .border_color(ink.border)
-            .rounded(px(radius::CARD))
-            .shadow_md()
-            .p(px(space::S3))
-            .flex()
-            .flex_col()
-            .gap(px(space::S2))
-            .occlude()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S2))
-                    .child(
+    section.into_any_element()
+}
+
+fn review_panel(
+    app: &OneAsrApp,
+    preview: &crate::app::subtitle_edit::SubtitleLocalPreview,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let ink = ink(cx);
+    let lang = app.ui_lang();
+    let total = preview.changes.len();
+    let Some((before, after)) = preview.changes.get(preview.current) else {
+        return div().into_any_element();
+    };
+    let original = &preview.original[before.clone()];
+    let suggested = &preview.new_cues[after.clone()];
+    let kind = match original.len().cmp(&suggested.len()) {
+        std::cmp::Ordering::Greater => L::SE_REVIEW_MERGE,
+        std::cmp::Ordering::Less => L::SE_REVIEW_SPLIT,
+        _ if original
+            .iter()
+            .zip(suggested)
+            .all(|(a, b)| a.text == b.text) =>
+        {
+            L::SE_REVIEW_TIME
+        }
+        _ => L::SE_REVIEW_ADJUST,
+    };
+    let mut nav = div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(space::S2))
+        .text_size(px(fs::META))
+        .child(div().flex_1().text_color(ink.accent_fg).child(t(kind)))
+        .child(
+            div()
+                .text_color(ink.muted)
+                .font_features(crate::design::tabular())
+                .child(format!("{} / {total}", preview.current + 1)),
+        );
+    for (id, icon, label, forward) in [
+        (
+            "se-review-prev",
+            IconName::ChevronUp,
+            L::SE_REVIEW_PREV,
+            false,
+        ),
+        (
+            "se-review-next",
+            IconName::ChevronDown,
+            L::SE_REVIEW_NEXT,
+            true,
+        ),
+    ] {
+        nav = nav.child(
+            toolbar_icon(id, icon, t(label))
+                .disabled(total < 2)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if let Some(p) = this.subtitle_local_preview.as_mut() {
+                        let len = p.changes.len();
+                        p.current = (p.current + if forward { 1 } else { len - 1 }) % len;
+                        let (a, b) = &p.changes[p.current];
+                        if let Some(ms) = p.original[a.clone()]
+                            .first()
+                            .or_else(|| p.new_cues[b.clone()].first())
+                            .map(|c| c.start_ms)
+                        {
+                            this.seek_to_cue_selection(ms as i64, window, cx);
+                        }
+                        cx.notify();
+                    }
+                })),
+        );
+    }
+    div()
+        .id("se-local-preview")
+        .test_support()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .bg(ink.surface)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .px(px(space::S3))
+                .py(px(space::S2))
+                .gap(px(space::S1))
+                .border_b_1()
+                .border_color(ink.border)
+                .child(
+                    div()
+                        .text_size(px(fs::BODY))
+                        .font_weight(FontWeight(600.))
+                        .text_color(ink.fg)
+                        .child(format!(
+                            "{} · {}",
+                            preview.kind.label(),
+                            t(L::SE_LOCAL_PREVIEW)
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.muted)
+                        .child(format!(
+                            "#{}–#{}    {} → {}",
+                            preview.range.0 + 1,
+                            preview.range.1 + 1,
+                            i18n::se_local_cues(preview.original.len(), lang),
+                            i18n::se_local_cues(preview.new_cues.len(), lang)
+                        )),
+                )
+                .when(preview.timing_at_risk, |header| {
+                    header.child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .id("se-review-timing-warning")
+                            .test_support()
                             .text_size(px(fs::META))
-                            .font_weight(FontWeight(600.0))
-                            .text_color(ink.fg)
-                            .child(format!("{} · {kind_label}", t(L::SE_LOCAL_PREVIEW))),
+                            .text_color(ink.warn)
+                            .child(t(L::SE_REVIEW_TIMING_WARNING)),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(fs::META))
-                            .text_color(ink.muted)
-                            .font_features(crate::design::tabular())
-                            .child(format!("#{}–#{} · {range_label}", start + 1, end + 1)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S3))
-                    .text_size(px(fs::META))
-                    .text_color(ink.muted)
-                    .child(format!(
-                        "{} {before_count} → {after_count}",
-                        t(L::SE_LOCAL_AFTER)
-                    )),
-            )
-            .child(
-                div()
-                    .id("se-local-preview-scroll")
-                    .max_h(px(180.))
-                    .overflow_y_scroll()
-                    .child(preview_rows),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(space::S2))
-                    .child(
-                        btn::ghost("se-local-cancel")
-                            .small()
-                            .label(t(L::SE_LOCAL_CANCEL))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.cancel_subtitle_local(cx);
-                            })),
-                    )
-                    .child(
-                        btn::primary("se-local-apply")
-                            .small()
-                            .label(t(L::SE_LOCAL_APPLY))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.confirm_subtitle_local(cx);
-                            })),
-                    ),
-            )
-            .into_any_element(),
-    )
+                })
+                .child(nav),
+        )
+        .child(
+            div()
+                .id(ElementId::Name(
+                    format!("se-review-scroll-{}-{}", preview.doc_id, preview.current).into(),
+                ))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::S3))
+                        .p(px(space::S3))
+                        .child(review_section(
+                            original,
+                            preview.range.0 + before.start,
+                            false,
+                            cx,
+                        ))
+                        .child(review_section(
+                            suggested,
+                            preview.range.0 + after.start,
+                            true,
+                            cx,
+                        )),
+                ),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(space::S2))
+                .p(px(space::S2))
+                .border_t_1()
+                .border_color(ink.border)
+                .child(
+                    btn::ghost("se-local-cancel")
+                        .small()
+                        .label(t(L::SE_LOCAL_CANCEL))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.cancel_subtitle_local(cx);
+                            this.subtitle_focus.focus(window, cx);
+                        })),
+                )
+                .child(
+                    btn::primary("se-local-apply")
+                        .small()
+                        .label(t(L::SE_LOCAL_APPLY))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.confirm_subtitle_local(cx);
+                            this.subtitle_focus.focus(window, cx);
+                        })),
+                ),
+        )
+        .into_any_element()
 }
 
 fn time_cell(ms: u64, tw: f32, color: gpui_kit::Hsla) -> Div {

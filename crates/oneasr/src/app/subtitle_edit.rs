@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use oneasr_core::subtitle::finished::{
-    FinishedDoc, FinishedFormat, KaraokeSegment, cues_and_karaoke_from_timeline,
+    FinishedDoc, FinishedFormat, KaraokeSegment, SplitTarget, cues_and_karaoke_from_timeline,
     format_srt_timestamp, parse_ass_karaoke, parse_finished, parse_timestamp,
     srt_safe_to_overwrite,
 };
@@ -209,10 +209,57 @@ pub(crate) struct SubtitleLocalPreview {
     pub(crate) kind: SubtitleLocalKind,
     pub(crate) doc_id: u64,
     pub(crate) range: (usize, usize),
+    pub(crate) timing_at_risk: bool,
+    pub(crate) changes: Vec<(Range<usize>, Range<usize>)>,
+    pub(crate) current: usize,
     pub(crate) original: Vec<oneasr_core::Cue>,
     pub(crate) new_cues: Vec<oneasr_core::Cue>,
     pub(crate) karaoke: Vec<(oneasr_core::Cue, Vec<KaraokeSegment>)>,
     pub(crate) media_path: Option<PathBuf>,
+}
+
+/// 以两侧累计正文重新对齐的位置分组，避免一次合并让后面所有序号都被误报。
+pub(crate) fn review_changes(
+    old: &[oneasr_core::Cue],
+    new: &[oneasr_core::Cue],
+) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut groups = Vec::new();
+    let plain = |c: &oneasr_core::Cue| {
+        c.text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+    };
+    let (mut a, mut b) = (0, 0);
+    while a < old.len() && b < new.len() {
+        let (start, end) = (a, b);
+        let (mut left, mut right) = (plain(&old[a]), plain(&new[b]));
+        a += 1;
+        b += 1;
+        while left.len() != right.len() {
+            if left.len() < right.len() && a < old.len() && right.starts_with(&left) {
+                left.push_str(&plain(&old[a]));
+                a += 1;
+            } else if right.len() < left.len() && b < new.len() && left.starts_with(&right) {
+                right.push_str(&plain(&new[b]));
+                b += 1;
+            } else {
+                break;
+            }
+        }
+        if a - start != 1
+            || b - end != 1
+            || old[start].text != new[end].text
+            || old[start].start_ms != new[end].start_ms
+            || old[start].end_ms != new[end].end_ms
+        {
+            groups.push((start..a, end..b));
+        }
+    }
+    if a < old.len() || b < new.len() {
+        groups.push((a..old.len(), b..new.len()));
+    }
+    groups
 }
 
 /// 组合输入（IME）期间不提交、不切换行，也不改文档。
@@ -310,7 +357,7 @@ pub(crate) fn karaoke_ranges(
 }
 
 /// 编辑中的一条：(条目下标, 开始输入, 结束输入, 正文输入)。
-/// 正文是多行输入：Enter 提交、Shift+Enter 换行，原文换行原样保留。
+/// 正文是多行输入：Enter 拆分、Shift+Enter 换行，原文换行原样保留。
 pub(crate) type SubtitleEditState = (
     usize,
     Entity<gpui_kit::component::input::InputState>,
@@ -1416,7 +1463,7 @@ impl OneAsrApp {
         };
         let start_state = make_input(format_srt_timestamp(cue.start_ms), cx);
         let end_state = make_input(format_srt_timestamp(cue.end_ms), cx);
-        // 正文是多行输入（submit_on_enter：Enter 提交、Shift+Enter 换行），
+        // 正文是多行输入（submit_on_enter：Enter 交给订阅处理、Shift+Enter 换行），
         // cue.text 原样带入不压换行；时间仍是单行输入。
         let text_state = cx.new(|cx| {
             gpui_kit::component::input::TextareaState::new(window, cx)
@@ -1449,12 +1496,28 @@ impl OneAsrApp {
             }),
         );
         subs.push(
-            cx.subscribe_in(&text_state, window, |this, _, event, window, cx| {
+            cx.subscribe_in(&text_state, window, |this, input, event, window, cx| {
                 use gpui_kit::component::input::InputEvent;
                 match event {
                     InputEvent::Change => this.refresh_subtitle_edit_dirty(cx),
-                    InputEvent::PressEnter { shift: false, .. } => {
-                        this.commit_and_focus_subtitles(window, cx);
+                    InputEvent::PressEnter {
+                        shift: false,
+                        secondary,
+                    } => {
+                        let field = input.read(cx);
+                        if field.is_composing() {
+                            return;
+                        }
+                        let value = field.value();
+                        let (left, right) = value.split_at(field.cursor());
+                        if crate::keymap::split_on_enter(&this.settings().keybindings, *secondary)
+                            && !left.trim().is_empty()
+                            && !right.trim().is_empty()
+                        {
+                            this.subtitle_split_edit_at_cursor(window, cx);
+                        } else {
+                            this.commit_and_focus_subtitles(window, cx);
+                        }
                     }
                     _ => {}
                 }
@@ -1800,7 +1863,7 @@ impl OneAsrApp {
         self.split_subtitle(false, cx)
     }
 
-    fn split_subtitle(&mut self, allow_midpoint: bool, cx: &mut Context<Self>) -> bool {
+    fn split_subtitle(&mut self, use_selection: bool, cx: &mut Context<Self>) -> bool {
         if !self.try_commit_subtitle_edit(cx) {
             return false;
         }
@@ -1812,7 +1875,7 @@ impl OneAsrApp {
         let inside = |c: &oneasr_core::Cue| c.start_ms < now && now < c.end_ms;
         // 工具栏只处理选中行，快捷键只处理播放头所在行。
         let selected = state.selected;
-        let ix = if allow_midpoint {
+        let ix = if use_selection {
             selected
         } else {
             selected
@@ -1822,9 +1885,17 @@ impl OneAsrApp {
         let Some(ix) = ix else {
             return false;
         };
-        if state.doc.split_at(ix, now).is_none()
-            && (!allow_midpoint || state.doc.split(ix).is_none())
-        {
+        let Some(cue) = state.doc.get(ix).cloned() else {
+            return false;
+        };
+        let target = if inside(&cue) {
+            SplitTarget::Playhead(now)
+        } else {
+            SplitTarget::Smart
+        };
+        if state.split_cue(ix, cue, target).is_none() {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_NO_SPLIT_POINT)));
+            cx.notify();
             return false;
         }
         state.refresh_measurement();
@@ -1962,11 +2033,14 @@ impl OneAsrApp {
         let Some(state) = self.subtitle.as_mut() else {
             return false;
         };
-        let Some(new_ix) = state
-            .doc
-            .split_at_text_with(ix, &text, offset, start_ms, end_ms)
-        else {
-            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_NO_CUE)));
+        let cue = oneasr_core::Cue {
+            index: ix + 1,
+            start_ms,
+            end_ms,
+            text,
+        };
+        let Some(new_ix) = state.split_cue(ix, cue, SplitTarget::Cursor(offset)) else {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_NO_SPLIT_POINT)));
             cx.notify();
             return false;
         };
@@ -2815,8 +2889,32 @@ impl OneAsrApp {
         }
         match result {
             Ok(pairs) => {
-                let new_cues = pairs.iter().map(|(cue, _)| cue.clone()).collect();
+                let new_cues: Vec<_> = pairs.iter().map(|(cue, _)| cue.clone()).collect();
+                let changes = review_changes(&original, &new_cues);
+                if changes.is_empty() {
+                    self.notice = Some(Notice::info(crate::i18n::t(L::SE_LOCAL_UNCHANGED)));
+                    cx.notify();
+                    return;
+                }
+                self.subtitle_quality_open = false;
+                self.subtitle_offset_open = false;
+                self.notice = None;
+                // 计时按时间和正文精确匹配。仅在原有高亮会失配时提醒，不打扰普通 SRT。
+                let timing_at_risk = self.subtitle.as_ref().is_some_and(|state| {
+                    !state.karaoke.is_empty()
+                        && changes.iter().any(|(before, after)| {
+                            original[before.clone()]
+                                .iter()
+                                .any(|cue| state.karaoke_for(cue).is_some())
+                                && pairs[after.clone()].iter().any(|(cue, segments)| {
+                                    segments.is_empty() && state.karaoke_for(cue).is_none()
+                                })
+                        })
+                });
                 self.subtitle_local_preview = Some(SubtitleLocalPreview {
+                    timing_at_risk,
+                    changes,
+                    current: 0,
                     kind,
                     doc_id,
                     range,
@@ -2825,7 +2923,6 @@ impl OneAsrApp {
                     karaoke: pairs,
                     media_path: job_media,
                 });
-                self.notice = Some(Notice::info(crate::i18n::t(L::SE_LOCAL_READY)));
             }
             Err(err) => {
                 self.notice =
@@ -3065,6 +3162,27 @@ impl OneAsrApp {
 }
 
 impl SubtitleDocState {
+    fn split_cue(
+        &mut self,
+        ix: usize,
+        cue: oneasr_core::Cue,
+        target: SplitTarget,
+    ) -> Option<usize> {
+        let segments = self.karaoke_for(&cue);
+        let split =
+            self.doc
+                .split_with_timing(ix, cue, target, segments.as_deref().unwrap_or_default())?;
+        // 原键留给撤销，两段另存新键，重做和继续拆分时都能找到逐词计时。
+        if let Some(parts) = split.timing {
+            let map = Arc::make_mut(&mut self.karaoke);
+            for (cue, part) in self.doc.cues()[ix..=split.next].iter().zip(parts) {
+                map.entry((cue.start_ms, cue.end_ms, cue.text.clone()))
+                    .or_insert_with(|| part.into());
+            }
+        }
+        Some(split.next)
+    }
+
     pub(crate) fn language(&self) -> &str {
         &self.fallback_language
     }
@@ -3418,6 +3536,40 @@ mod safety_tests {
                 "{format:?} 普通行无逐字高亮"
             );
         }
+    }
+
+    #[test]
+    fn review_groups_resync_after_merges_and_retain_late_timing_changes() {
+        use super::review_changes;
+        let mut original: Vec<_> = (0..18)
+            .map(|i| oneasr_core::Cue {
+                index: i + 1,
+                start_ms: i as u64 * 1000,
+                end_ms: i as u64 * 1000 + 900,
+                text: format!("word {i}"),
+            })
+            .collect();
+        let mut proposed = original.clone();
+        proposed[0].text = "word 0 word 1".into();
+        proposed[0].end_ms = 1900;
+        proposed.remove(1);
+        for (i, cue) in proposed.iter_mut().enumerate() {
+            cue.index = i + 1;
+        }
+        proposed[16].start_ms += 25;
+        assert_eq!(
+            review_changes(&original, &proposed),
+            vec![(0..2, 0..1), (17..18, 16..17)]
+        );
+        assert_eq!(
+            review_changes(&proposed, &original),
+            vec![(0..1, 0..2), (16..17, 17..18)]
+        );
+        assert!(review_changes(&original, &original).is_empty());
+        original[0].text = "word\n0".to_string();
+        let mut other = original.clone();
+        other[0].text = "word 0".into();
+        assert_eq!(review_changes(&original, &other), vec![(0..1, 0..1)]);
     }
 
     #[test]
