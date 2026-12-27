@@ -1,5 +1,50 @@
 pub(super) const CUT_POINT_TOLERANCE_SEC: f64 = 0.100;
 
+/// 每个文件自己的停顿节奏：从 VAD 间隙（不足 8 个时回退到词间 gap）的 p90 推出来。
+/// `pause_break` 是一口气的边界，`pause_strong` 是强停顿——即使一侧很短也要切。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RhythmConfig {
+    pub pause_break: f64,
+    pub pause_strong: f64,
+}
+
+impl Default for RhythmConfig {
+    fn default() -> Self {
+        Self {
+            pause_break: 0.65,
+            pause_strong: 1.05,
+        }
+    }
+}
+
+impl RhythmConfig {
+    pub(super) fn from_gaps(vad: &[(f64, f64)], words: &[super::WordTokenDto]) -> Self {
+        let mut sorted = vad.to_vec();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut gaps: Vec<f64> = sorted
+            .windows(2)
+            .map(|pair| pair[1].0 - pair[0].1)
+            .filter(|gap| *gap > 0.05)
+            .collect();
+        if gaps.len() < 8 {
+            gaps = words
+                .windows(2)
+                .map(|pair| pair[1].start - pair[0].end)
+                .filter(|gap| gap.is_finite() && *gap > 0.05)
+                .collect();
+        }
+        if gaps.len() < 8 {
+            return Self::default();
+        }
+        gaps.sort_by(|a, b| a.total_cmp(b));
+        let p90 = gaps[(gaps.len() * 9 / 10).min(gaps.len() - 1)];
+        Self {
+            pause_break: (p90 * 1.15).clamp(0.42, 0.85),
+            pause_strong: (p90 * 1.6).clamp(0.75, 1.35),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct SpeechSegmentIndex {
     segments: Vec<(f64, f64)>,

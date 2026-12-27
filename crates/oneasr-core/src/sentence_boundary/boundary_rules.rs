@@ -21,6 +21,25 @@ pub(super) const WORD_COST: f64 = 6.0;
 pub(super) const WEAK_ENDING_COST: f64 = 10.0;
 pub(super) const FORBIDDEN_COST: f64 = f64::INFINITY;
 
+pub(super) fn token_core_end_byte(token: &str) -> usize {
+    let start = token
+        .char_indices()
+        .find(|(_, c)| is_token_core(*c))
+        .map(|(i, _)| i)
+        .unwrap_or(token.len());
+    let end = token
+        .char_indices()
+        .rev()
+        .find(|(_, c)| is_token_core(*c))
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(start);
+    if start >= end || start == token.len() {
+        0
+    } else {
+        end
+    }
+}
+
 pub(super) fn strip_token(token: &str) -> &str {
     let start = token
         .char_indices()
@@ -1124,6 +1143,31 @@ pub(super) fn lexical_cut_cost(gap_sec: Option<f64>) -> f64 {
     }
     let t = (g - GLUE_GAP_SEC) / (GOOD_SILENCE_SEC - GLUE_GAP_SEC);
     WORD_COST - t * (WORD_COST - 3.2)
+}
+
+/// 没有词典词界的语言（日语/韩语等）：零间隙的汉字/谚文连续串内部不切。
+/// 中文有 jieba 词界，不走这条。
+pub(super) fn is_glued_cjk_bind(left: &str, right: &str, gap_sec: Option<f64>) -> bool {
+    let Some(gap) = gap_sec else {
+        return false;
+    };
+    if gap > GLUE_GAP_SEC {
+        return false;
+    }
+    let l = strip_token(left).chars().last();
+    let r = strip_token(right).chars().next();
+    l.is_some_and(is_glued_cjk_core) && r.is_some_and(is_glued_cjk_core)
+}
+
+fn is_glued_cjk_core(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x2FA1F
+            | 0xAC00..=0xD7AF
+    )
 }
 
 pub(super) fn is_numeric_continuation(left: &str, right: &str) -> bool {

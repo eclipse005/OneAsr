@@ -7,23 +7,24 @@ use super::boundary_rules::{
     LENGTH_GRACE_CHARS, MIN_FRAGMENT_UNITS, SHORT_SEGMENT_PENALTY, SOFT_COST, TERMINAL_COST,
     WEAK_ENDING_COST, WORD_COST, is_bound_connector, is_case_particle_before_predicate,
     is_closing_punctuation, is_connector_like, is_discourse_marker_comma, is_function_word_left,
-    is_japanese_lexical_bind, is_japanese_orthographic_bind, is_japanese_spoken_end,
-    is_line_start_bound_particle, is_numeric_continuation, is_open_genitive_link,
-    is_opening_punctuation, is_phrase_close_particle, is_soft_punctuation, is_split_connector_pair,
-    is_split_hai, is_time_glued_content, is_to_binding_left, is_weak_cue_ending, lexical_cut_cost,
-    strip_token,
+    is_glued_cjk_bind, is_japanese_lexical_bind, is_japanese_orthographic_bind,
+    is_japanese_spoken_end, is_line_start_bound_particle, is_numeric_continuation,
+    is_open_genitive_link, is_opening_punctuation, is_phrase_close_particle, is_soft_punctuation,
+    is_split_connector_pair, is_split_hai, is_time_glued_content, is_to_binding_left,
+    is_weak_cue_ending, lexical_cut_cost, strip_token,
 };
 use super::profile::{Advisor, LanguageProfile};
 use super::types::SplitReason;
-use super::vad_align::SpeechSegmentIndex;
+use super::vad_align::{RhythmConfig, SpeechSegmentIndex};
 
 const LENGTH_PENALTY_WEIGHT: f64 = 0.3;
+const MIN_CUE_DURATION_SEC: f64 = 0.7;
+const DURATION_OVER_WEIGHT: f64 = 6.0;
+const DURATION_UNDER_WEIGHT: f64 = 2.0;
+const CPS_WEIGHT: f64 = 2.0;
+const PAUSE_INSIDE_WEIGHT: f64 = 3.0;
 
 const VAD_QUALITY_SILENCE_SEC: f64 = 0.5;
-
-const VAD_INSIDE_BUDGET_SILENCE_SEC: f64 = 0.55;
-
-const INSIDE_BUDGET_GAP_SEC: f64 = 0.50;
 
 #[inline]
 fn timing(w: &WordTokenDto) -> Option<(f64, f64)> {
@@ -40,6 +41,57 @@ fn boundary_at(words: &[WordTokenDto], i: usize) -> Option<(f64, f64)> {
 #[inline]
 fn gap_at(words: &[WordTokenDto], i: usize) -> Option<f64> {
     boundary_at(words, i).map(|(l_end, r_start)| (r_start - l_end).max(0.0))
+}
+
+fn pause_at(words: &[WordTokenDto], i: usize, vad_index: &SpeechSegmentIndex) -> f64 {
+    let gap = gap_at(words, i).unwrap_or(0.0);
+    let sil = boundary_at(words, i)
+        .map(|(l_end, r_start)| {
+            if vad_index.crosses_silence(l_end, r_start) {
+                vad_index.silence_duration_sec(l_end, r_start)
+            } else {
+                0.0
+            }
+        })
+        .unwrap_or(0.0);
+    gap.max(sil)
+}
+
+fn words_duration(words: &[WordTokenDto], first: usize, last: usize) -> Option<f64> {
+    let a = words.get(first)?;
+    let b = words.get(last)?;
+    (a.start.is_finite() && b.end.is_finite()).then(|| (b.end - a.start).max(0.0))
+}
+
+fn segment_rhythm_cost(
+    words: &[WordTokenDto],
+    first: usize,
+    last: usize,
+    seg_units: f64,
+    char_based: bool,
+    internal_pause: f64,
+    max_duration: f64,
+) -> f64 {
+    if last < first {
+        return 0.0;
+    }
+    let mut cost = PAUSE_INSIDE_WEIGHT * internal_pause;
+    if let Some(dur) = words_duration(words, first, last) {
+        if dur > max_duration {
+            cost += DURATION_OVER_WEIGHT * (dur - max_duration);
+        }
+        if dur > 0.0 && dur < MIN_CUE_DURATION_SEC {
+            cost += DURATION_UNDER_WEIGHT * (MIN_CUE_DURATION_SEC - dur) / MIN_CUE_DURATION_SEC;
+        }
+        if dur > 0.05 && seg_units > 0.0 {
+            let cps = seg_units / dur;
+            let cps_bad = if char_based { 8.0 } else { 4.0 };
+            if cps > cps_bad {
+                cost += CPS_WEIGHT * (cps - cps_bad);
+            }
+        }
+    }
+    cost
 }
 
 fn boundary_base_cost(
@@ -128,10 +180,29 @@ fn boundary_base_cost(
         return CONNECTOR_COST;
     }
 
+    if matches!(advisor, Advisor::Default(_))
+        && is_glued_cjk_bind(&left.word, &right.word, gap_at(words, i))
+    {
+        return FORBIDDEN_COST;
+    }
+
     if is_time_glued_content(&left.word, &right.word, gap_at(words, i)) {
         return GLUED_WORD_COST;
     }
 
+    let core_end = super::boundary_rules::token_core_end_byte(&left.word);
+    let core_offset = byte_offset.saturating_sub(left.word.len().saturating_sub(core_end));
+    let boundary_ok = match advisor.is_word_boundary(byte_offset) {
+        Some(true) => true,
+        Some(false) => {
+            core_offset != byte_offset
+                && matches!(advisor.is_word_boundary(core_offset), Some(true))
+        }
+        None => true,
+    };
+    if !boundary_ok {
+        return FORBIDDEN_COST;
+    }
     if let Some((l_end, r_start)) = boundary_at(words, i)
         && vad_index.crosses_silence(l_end, r_start)
     {
@@ -145,10 +216,7 @@ fn boundary_base_cost(
         return 2.0 - 0.5 * (gap - GOOD_SILENCE_SEC).min(0.9) / 0.9;
     }
 
-    match advisor.is_word_boundary(byte_offset) {
-        Some(false) => FORBIDDEN_COST,
-        _ => lexical_cut_cost(gap_at(words, i)),
-    }
+    lexical_cut_cost(gap_at(words, i))
 }
 
 fn is_quality_cut_boundary(
@@ -246,6 +314,7 @@ fn is_strong_silence_cut_boundary(
     vad_index: &SpeechSegmentIndex,
     left_units: f64,
     right_units: f64,
+    rhythm: RhythmConfig,
 ) -> bool {
     let Some(left) = words.get(i) else {
         return false;
@@ -254,8 +323,10 @@ fn is_strong_silence_cut_boundary(
         return false;
     };
 
+    let pause = pause_at(words, i, vad_index);
+    let strong_pause = pause >= rhythm.pause_strong;
     let min_side = if profile.is_char_based() { 6.0 } else { 4.0 };
-    if left_units < min_side || right_units < min_side {
+    if !strong_pause && (left_units < min_side || right_units < min_side) {
         return false;
     }
 
@@ -313,18 +384,7 @@ fn is_strong_silence_cut_boundary(
     if is_comma(&left.word) && !is_discourse_marker_comma(&left.word) {
         return true;
     }
-    if let Some((l_end, r_start)) = boundary_at(words, i)
-        && vad_index.crosses_silence(l_end, r_start)
-        && vad_index.silence_duration_sec(l_end, r_start) >= VAD_INSIDE_BUDGET_SILENCE_SEC
-    {
-        return true;
-    }
-    if let Some(gap) = gap_at(words, i)
-        && gap >= INSIDE_BUDGET_GAP_SEC
-    {
-        return true;
-    }
-    false
+    pause >= rhythm.pause_break
 }
 
 fn is_force_preferred_cut(
@@ -393,6 +453,7 @@ pub(super) fn build_subtitle_layout_split_points(
     profile: &dyn LanguageProfile,
     preset: SubtitleLengthPreset,
     vad_index: &SpeechSegmentIndex,
+    rhythm: RhythmConfig,
 ) -> Vec<(usize, SplitReason)> {
     if words.len() < 2 {
         return Vec::new();
@@ -401,7 +462,7 @@ pub(super) fn build_subtitle_layout_split_points(
         return Vec::new();
     };
 
-    split_with_budget(words, semantic_spans, profile, budget, vad_index)
+    split_with_budget(words, semantic_spans, profile, budget, vad_index, rhythm)
 }
 
 fn split_with_budget(
@@ -410,14 +471,16 @@ fn split_with_budget(
     profile: &dyn LanguageProfile,
     budget: SpanBudget,
     vad_index: &SpeechSegmentIndex,
+    rhythm: RhythmConfig,
 ) -> Vec<(usize, SplitReason)> {
     let mut out = Vec::<(usize, SplitReason)>::new();
     for &(span_start, span_end) in semantic_spans {
         if span_start >= words.len() || span_end >= words.len() || span_start >= span_end {
             continue;
         }
-        if let Some(cuts) = dp_split_span(words, span_start, span_end, profile, &budget, vad_index)
-        {
+        if let Some(cuts) = dp_split_span(
+            words, span_start, span_end, profile, &budget, vad_index, rhythm,
+        ) {
             for cut in cuts {
                 out.push((cut.index, cut.reason));
             }
@@ -457,7 +520,14 @@ pub(super) fn build_subtitle_layout_split_points_text_only_with_limit(
 
     let no_vad = SpeechSegmentIndex::new(Vec::new());
 
-    split_with_budget(&words, semantic_spans, profile, budget, &no_vad)
+    split_with_budget(
+        &words,
+        semantic_spans,
+        profile,
+        budget,
+        &no_vad,
+        RhythmConfig::default(),
+    )
 }
 
 struct DpCut {
@@ -499,6 +569,16 @@ struct SpanBudget {
     grace: f64,
 
     force_ceiling: f64,
+
+    max_duration: f64,
+}
+
+fn max_cue_duration_for_preset(preset: SubtitleLengthPreset) -> f64 {
+    match preset {
+        SubtitleLengthPreset::Short => 6.5,
+        SubtitleLengthPreset::Standard => 6.5,
+        SubtitleLengthPreset::Loose => 8.0,
+    }
 }
 
 impl SpanBudget {
@@ -513,6 +593,7 @@ impl SpanBudget {
             },
             grace: 0.,
             force_ceiling: limit,
+            max_duration: max_cue_duration_for_preset(SubtitleLengthPreset::Standard),
         })
     }
 
@@ -526,6 +607,7 @@ impl SpanBudget {
             char_limit: profile.source_char_limit(preset),
             grace: profile.length_grace_units(),
             force_ceiling: profile.force_unit_ceiling(limit),
+            max_duration: max_cue_duration_for_preset(preset),
         })
     }
 }
@@ -537,6 +619,7 @@ fn dp_split_span(
     profile: &dyn LanguageProfile,
     budget: &SpanBudget,
     vad_index: &SpeechSegmentIndex,
+    rhythm: RhythmConfig,
 ) -> Option<Vec<DpCut>> {
     let n = end - start + 1;
     if n < 2 {
@@ -578,7 +661,10 @@ fn dp_split_span(
 
     let in_grace = total_units <= hard.target + budget.grace
         && (!hard.char_limited() || total_chars <= hard.char + LENGTH_GRACE_CHARS);
-    let mode = if within_target {
+    let span_duration = words_duration(words, start, end).unwrap_or(0.0);
+    let mode = if span_duration > budget.max_duration {
+        DpMode::Force
+    } else if within_target {
         DpMode::VadInsideBudget
     } else if in_grace {
         DpMode::Quality
@@ -619,8 +705,10 @@ fn dp_split_span(
                 let sub_n = b - a;
                 let sub_units = prefix[b] - prefix[a];
                 let sub_chars = char_of(a, b - 1);
-                let still_over =
-                    sub_units > hard.max_unit || (hard.char_limited() && sub_chars > hard.char);
+                let sub_duration = words_duration(words, start + a, start + b - 1).unwrap_or(0.0);
+                let still_over = sub_units > hard.max_unit
+                    || (hard.char_limited() && sub_chars > hard.char)
+                    || sub_duration > budget.max_duration;
                 if !still_over {
                     continue;
                 }
@@ -658,6 +746,7 @@ fn dp_split_span(
                     &sub_byte,
                     sub_n,
                     char_based,
+                    rhythm,
                 ) {
                     out.extend(extra);
                 }
@@ -690,6 +779,7 @@ fn dp_split_span(
             &byte_offset,
             n,
             char_based,
+            rhythm,
         );
     }
 
@@ -714,6 +804,7 @@ fn dp_split_span(
                     vad_index,
                     prefix[k],
                     prefix[n] - prefix[k],
+                    rhythm,
                 ),
                 DpMode::Quality | DpMode::Force => {
                     is_quality_cut_boundary(words, i, profile, vad_index)
@@ -721,6 +812,22 @@ fn dp_split_span(
             }
         })
         .collect();
+
+    let mut pause_prefix = vec![0.0_f64; n + 1];
+    for k in 1..n {
+        let pause = pause_at(words, start + k - 1, vad_index);
+        let weight = if pause >= rhythm.pause_break {
+            1.0 + ((pause - rhythm.pause_break)
+                / (rhythm.pause_strong - rhythm.pause_break).max(0.05))
+            .clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        pause_prefix[k] = pause_prefix[k - 1] + weight;
+    }
+    if n > 0 {
+        pause_prefix[n] = pause_prefix[n.saturating_sub(1)];
+    }
 
     let mut dp = vec![f64::INFINITY; n + 1];
     let mut prev = vec![0usize; n + 1];
@@ -756,6 +863,20 @@ fn dp_split_span(
             if seg_units > 0.0 && seg_units <= 2.0 {
                 cost += SHORT_SEGMENT_PENALTY;
             }
+            let internal_pause = if i > j {
+                (pause_prefix[i - 1] - pause_prefix[j]).max(0.0)
+            } else {
+                0.0
+            };
+            cost += segment_rhythm_cost(
+                words,
+                start + j,
+                start + i - 1,
+                seg_units,
+                char_based,
+                internal_pause,
+                budget.max_duration,
+            );
 
             let better = if char_based {
                 cost < dp[i]
@@ -784,18 +905,32 @@ fn dp_split_span(
     }
     cuts_rel.reverse();
 
-    absorb_short_fragments(&mut cuts_rel, &prefix, &*char_of, n, &hard, &|cut_k| {
-        should_keep_short_cut(words, start, cut_k, profile)
-            || (mode == DpMode::VadInsideBudget
-                && is_strong_silence_cut_boundary(
+    let merge_ok = |a: usize, b: usize| -> bool {
+        hard.valid(b - a, prefix[b] - prefix[a], char_of(a, b - 1))
+            && words_duration(words, start + a, start + b - 1)
+                .is_none_or(|d| d <= budget.max_duration)
+            && (pause_prefix[b - 1] - pause_prefix[a]) <= 0.0
+    };
+    absorb_short_fragments(
+        &mut cuts_rel,
+        &prefix,
+        &*char_of,
+        n,
+        &hard,
+        &|cut_k| {
+            should_keep_short_cut(words, start, cut_k, profile)
+                || is_strong_silence_cut_boundary(
                     words,
                     start + cut_k - 1,
                     profile,
                     vad_index,
                     prefix[cut_k],
                     prefix[n] - prefix[cut_k],
-                ))
-    });
+                    rhythm,
+                )
+        },
+        &merge_ok,
+    );
 
     if mode.quality_gated() && !all_cuts_quality(&cuts_rel, &quality_ok) {
         return Some(Vec::new());
@@ -834,7 +969,7 @@ fn dp_split_span_ungated_force(
     end: usize,
     profile: &dyn LanguageProfile,
     budget: &SpanBudget,
-    _vad_index: &SpeechSegmentIndex,
+    vad_index: &SpeechSegmentIndex,
     prefix: &[f64],
     char_of: &dyn Fn(usize, usize) -> f64,
     hard: &HardLimits,
@@ -843,7 +978,23 @@ fn dp_split_span_ungated_force(
     _byte_offset: &[usize],
     n: usize,
     char_based: bool,
+    rhythm: RhythmConfig,
 ) -> Option<Vec<DpCut>> {
+    let mut pause_prefix = vec![0.0_f64; n + 1];
+    for k in 1..n {
+        let pause = pause_at(words, start + k - 1, vad_index);
+        let weight = if pause >= rhythm.pause_break {
+            1.0 + ((pause - rhythm.pause_break)
+                / (rhythm.pause_strong - rhythm.pause_break).max(0.05))
+            .clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        pause_prefix[k] = pause_prefix[k - 1] + weight;
+    }
+    if n > 0 {
+        pause_prefix[n] = pause_prefix[n.saturating_sub(1)];
+    }
     let mut dp = vec![f64::INFINITY; n + 1];
     let mut prev = vec![0usize; n + 1];
     dp[0] = 0.0;
@@ -871,6 +1022,20 @@ fn dp_split_span_ungated_force(
             if seg_units > 0.0 && seg_units <= 2.0 {
                 cost += SHORT_SEGMENT_PENALTY;
             }
+            let internal_pause = if i > j {
+                (pause_prefix[i - 1] - pause_prefix[j]).max(0.0)
+            } else {
+                0.0
+            };
+            cost += segment_rhythm_cost(
+                words,
+                start + j,
+                start + i - 1,
+                seg_units,
+                char_based,
+                internal_pause,
+                budget.max_duration,
+            );
             let better = if char_based {
                 cost < dp[i]
             } else {
@@ -900,9 +1065,32 @@ fn dp_split_span_ungated_force(
     }
     cuts_rel.reverse();
 
-    absorb_short_fragments(&mut cuts_rel, prefix, char_of, n, hard, &|cut_k| {
-        should_keep_short_cut(words, start, cut_k, profile)
-    });
+    let merge_ok = |a: usize, b: usize| -> bool {
+        hard.valid(b - a, prefix[b] - prefix[a], char_of(a, b - 1))
+            && words_duration(words, start + a, start + b - 1)
+                .is_none_or(|d| d <= budget.max_duration)
+            && (pause_prefix[b - 1] - pause_prefix[a]) <= 0.0
+    };
+    absorb_short_fragments(
+        &mut cuts_rel,
+        prefix,
+        char_of,
+        n,
+        hard,
+        &|cut_k| {
+            should_keep_short_cut(words, start, cut_k, profile)
+                || is_strong_silence_cut_boundary(
+                    words,
+                    start + cut_k - 1,
+                    profile,
+                    vad_index,
+                    prefix[cut_k],
+                    prefix[n] - prefix[cut_k],
+                    rhythm,
+                )
+        },
+        &merge_ok,
+    );
 
     Some(
         cuts_rel
@@ -993,10 +1181,11 @@ fn should_keep_short_cut(
 fn absorb_short_fragments(
     cuts_rel: &mut Vec<usize>,
     prefix: &[f64],
-    char_of: &dyn Fn(usize, usize) -> f64,
+    _char_of: &dyn Fn(usize, usize) -> f64,
     n: usize,
-    hard: &HardLimits,
+    _hard: &HardLimits,
     keep_cut: &dyn Fn(usize) -> bool,
+    merge_ok: &dyn Fn(usize, usize) -> bool,
 ) {
     loop {
         if cuts_rel.is_empty() {
@@ -1016,7 +1205,7 @@ fn absorb_short_fragments(
 
             if seg_idx + 2 < bounds.len() && !keep_cut(b) {
                 let c = bounds[seg_idx + 2];
-                if hard.valid(c - a, prefix[c] - prefix[a], char_of(a, c - 1))
+                if merge_ok(a, c)
                     && let Some(ix) = cuts_rel.iter().position(|&k| k == b)
                 {
                     cuts_rel.remove(ix);
@@ -1027,7 +1216,7 @@ fn absorb_short_fragments(
 
             if seg_idx > 0 && !keep_cut(a) {
                 let z = bounds[seg_idx - 1];
-                if hard.valid(b - z, prefix[b] - prefix[z], char_of(z, b - 1))
+                if merge_ok(z, b)
                     && let Some(ix) = cuts_rel.iter().position(|&k| k == a)
                 {
                     cuts_rel.remove(ix);

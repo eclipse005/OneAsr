@@ -416,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn rerender_keeps_the_long_pause_split_only_on_refined_timelines() {
+    fn rerender_splits_long_pause_regardless_of_refine_and_keeps_flag() {
         // 精修跑出的时间线里，一句话之后隔 27 s 才有下一句。精修开关存在时间线上，
         // 所以重渲染（历史 / CLI render）不会再把它并回一条。
         let words = vec![
@@ -449,7 +449,7 @@ mod tests {
                 .len()
         };
         assert_eq!(count(&refined), 2, "大停顿处必须断句");
-        assert_eq!(count(&plain), 1, "关精修时维持原有的合并行为");
+        assert_eq!(count(&plain), 2, "节奏停顿不依赖 ASR 精修开关");
         // 开关跟着时间线走：序列化再读回仍能复现同样的切句。
         let back: Timeline =
             serde_json::from_str(&serde_json::to_string(&refined).unwrap()).unwrap();

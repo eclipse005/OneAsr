@@ -1244,7 +1244,7 @@ fn local_subtitle_layout_splits_long_semantic_sentence_near_punctuation() {
 }
 
 #[test]
-fn short_sentence_with_vad_pause_stays_intact() {
+fn short_phrases_split_at_a_long_rhythm_pause() {
     let words = vec![
         WordTokenDto {
             start: 0.0,
@@ -1274,13 +1274,11 @@ fn short_sentence_with_vad_pause_stays_intact() {
         "short",
         vec![(0.0, 0.5), (2.8, 3.3)],
     ))
-    .expect("step2 should build one sentence");
+    .expect("step2 should build rhythm sentences");
 
-    assert_eq!(response.sentence_total, 1);
-    assert_eq!(
-        response.translation_sentences[0].text,
-        "Before pause after pause"
-    );
+    assert_eq!(response.sentence_total, 2);
+    assert_eq!(response.translation_sentences[0].text, "Before pause");
+    assert_eq!(response.translation_sentences[1].text, "after pause");
 }
 
 #[test]
@@ -1375,6 +1373,7 @@ fn vad_sustains_segmentation_when_punctuation_stripped() {
     let en_profile = super::profile::profile_for_lang("en");
     let short_preset = super::preset::subtitle_length_preset_from_id("short");
 
+    let rhythm = super::vad_align::RhythmConfig::from_gaps(&vad_segments, &words_stripped);
     let idx_vad = super::vad_align::SpeechSegmentIndex::new(vad_segments);
     let splits_vad = super::subtitle_layout::build_subtitle_layout_split_points(
         &words_stripped,
@@ -1382,6 +1381,7 @@ fn vad_sustains_segmentation_when_punctuation_stripped() {
         &*en_profile,
         short_preset,
         &idx_vad,
+        rhythm,
     );
     assert!(
         splits_vad.iter().any(|(i, _)| *i == 9),
@@ -1396,6 +1396,7 @@ fn vad_sustains_segmentation_when_punctuation_stripped() {
         &*en_profile,
         short_preset,
         &idx_empty,
+        rhythm,
     );
     assert!(
         !splits_no_vad.is_empty(),
@@ -2127,4 +2128,167 @@ fn chinese_short_question_does_not_glue_to_long_answer() {
             .map(|b| &b.reason_tag)
             .collect::<Vec<_>>()
     );
+}
+
+fn timed_words(raw: &[(&str, f64, f64)], lang: &str, preset: &str) -> super::SourceSentences {
+    let words = raw
+        .iter()
+        .map(|(text, start, end)| WordTokenDto {
+            start: *start,
+            end: *end,
+            word: (*text).to_string(),
+        })
+        .collect::<Vec<_>>();
+    build_source_sentences_from_words(request_with_lang_and_preset(words, lang, preset))
+        .expect("step2 should build sentences")
+}
+
+#[test]
+fn strong_rhythm_pause_splits_even_when_left_side_is_short() {
+    let response = timed_words(
+        &[
+            ("田", 0.0, 0.2),
+            ("宮", 0.2, 0.4),
+            ("さ", 0.4, 0.6),
+            ("ん", 0.6, 0.8),
+            ("は", 0.8, 1.0),
+            ("ノ", 18.0, 18.2),
+            ("ー", 18.2, 18.4),
+            ("コ", 18.4, 18.6),
+            ("ー", 18.6, 18.8),
+            ("ル", 18.8, 19.0),
+            ("で", 19.0, 19.2),
+            ("す。", 19.2, 19.4),
+        ],
+        "ja",
+        "standard",
+    );
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(texts, vec!["田宮さんは", "ノーコールです。"]);
+}
+
+#[test]
+fn long_duration_span_splits_at_rhythm_pauses_and_keeps_jieba_words() {
+    let response = timed_words(
+        &[
+            ("这", 0.0, 1.0),
+            ("里", 3.0, 4.0),
+            ("介", 5.0, 6.0),
+            ("绍", 10.0, 11.0),
+            ("一", 13.0, 14.0),
+            ("个", 15.0, 16.0),
+            ("概", 17.0, 18.0),
+            ("念，", 20.0, 21.0),
+        ],
+        "zh",
+        "standard",
+    );
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(texts.concat(), "这里介绍一个概念，");
+    assert!(response.sentence_total >= 2, "长段必须按节奏切: {texts:?}");
+    for s in &response.translation_sentences {
+        let dur = s.end_ms.saturating_sub(s.start_ms) as f64 / 1000.0;
+        assert!(
+            dur <= 6.5 + 1e-6,
+            "cue over max duration: {dur:.2}s {:?}",
+            s.text
+        );
+    }
+    for pair in texts.windows(2) {
+        assert!(
+            !(pair[0].ends_with('这') || pair[0].ends_with('介') || pair[0].ends_with('概')),
+            "must not cut inside jieba word: {pair:?}"
+        );
+    }
+}
+
+#[test]
+fn trailing_opening_quote_moves_to_next_word_and_allows_rhythm_cut() {
+    let response = timed_words(
+        &[
+            ("叫", 0.0, 0.5),
+            ("作“", 2.0, 2.5),
+            ("大", 10.0, 10.5),
+            ("片", 10.55, 11.0),
+            ("场”", 11.05, 11.5),
+            ("模", 11.6, 12.0),
+            ("式，", 12.1, 12.5),
+        ],
+        "zh",
+        "standard",
+    );
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(texts, vec!["叫作", "“大片场”模式，"]);
+}
+
+#[test]
+fn zero_gap_kanji_pair_is_not_split_when_forcing_over_budget() {
+    let raw = [
+        ("そ", 0.50, 0.66),
+        ("し", 0.64, 0.80),
+        ("て、", 0.78, 1.86),
+        ("ス", 4.30, 4.42),
+        ("タ", 4.40, 4.54),
+        ("ー", 4.52, 4.68),
+        ("キ", 4.66, 4.76),
+        ("ャ", 4.74, 4.82),
+        ("バ", 4.80, 4.92),
+        ("嬢", 4.92, 5.06),
+        ("に", 5.06, 5.26),
+        ("最", 5.24, 5.54),
+        ("も", 5.52, 5.82),
+        ("重", 5.80, 6.00),
+        ("要", 5.98, 6.18),
+        ("な", 6.26, 6.58),
+        ("接", 6.56, 6.98),
+        ("客", 6.96, 7.30),
+        ("ス", 7.28, 7.52),
+        ("キ", 7.50, 7.62),
+        ("ル", 7.60, 7.72),
+        ("の", 7.70, 7.86),
+        ("潜", 7.84, 8.06),
+        ("在", 8.04, 8.30),
+        ("力", 8.28, 8.52),
+        ("を", 8.50, 8.70),
+        ("見", 8.68, 8.82),
+        ("極", 8.80, 8.98),
+        ("め", 8.96, 9.14),
+        ("る", 9.12, 9.48),
+        ("最", 9.72, 9.92),
+        ("終", 9.90, 10.26),
+        ("試", 10.24, 10.52),
+        ("練。", 10.50, 11.58),
+    ];
+    let response = timed_words(&raw, "ja", "standard");
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(
+        texts.concat(),
+        "そして、スターキャバ嬢に最も重要な接客スキルの潜在力を見極める最終試練。"
+    );
+    assert!(
+        response.sentence_total >= 2,
+        "over budget must split: {texts:?}"
+    );
+    for pair in texts.windows(2) {
+        assert!(
+            !(pair[0].ends_with('接') && pair[1].starts_with('客')),
+            "must not split 接客: {pair:?}"
+        );
+    }
 }

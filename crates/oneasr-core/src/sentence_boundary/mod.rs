@@ -78,9 +78,35 @@ impl WordTokenDto {
 }
 
 fn normalize_for_grouping(request: &SentenceBoundaryRequest) -> Vec<WordTokenDto> {
-    digit_glue::unglue_fused_ja_copula(digit_glue::glue_asr_split_digits(from_core_words(
-        beautify_words_for_subtitle(to_core_words(request.words.clone())),
-    )))
+    let mut words = from_core_words(beautify_words_for_subtitle(to_core_words(
+        request.words.clone(),
+    )));
+    shift_trailing_opening_punctuation(&mut words);
+    digit_glue::unglue_fused_ja_copula(digit_glue::glue_asr_split_digits(words))
+}
+
+/// 对齐器常把开引号/开括号粘在前一个词尾（`作“`）；粘着会让“开标点后不可切”
+/// 把真正的节奏停顿锁死。把它挪到下一个词头，文本不变、时间不变。
+fn shift_trailing_opening_punctuation(words: &mut [WordTokenDto]) {
+    if words.len() < 2 {
+        return;
+    }
+    for i in 0..words.len() - 1 {
+        let mut chars: Vec<char> = words[i].word.chars().collect();
+        let mut moved = String::new();
+        while let Some(&last) = chars.last() {
+            if boundary_rules::is_opening_punctuation(last) {
+                moved.insert(0, last);
+                chars.pop();
+            } else {
+                break;
+            }
+        }
+        if !moved.is_empty() && !chars.is_empty() {
+            words[i].word = chars.into_iter().collect();
+            words[i + 1].word = format!("{moved}{}", words[i + 1].word);
+        }
+    }
 }
 
 pub fn build_source_sentences_from_words(
@@ -96,6 +122,8 @@ pub fn build_source_sentences_from_words(
     }
 
     let vad_index = vad_align::SpeechSegmentIndex::new(request.vad_speech_segments.clone());
+    let rhythm =
+        vad_align::RhythmConfig::from_gaps(&request.vad_speech_segments, &normalized_words);
     let profile = profile::profile_for_lang(&request.source_lang);
     let preset = subtitle_length_preset_from_id(&request.subtitle_length_preset);
 
@@ -122,14 +150,21 @@ pub fn build_source_sentences_from_words(
             &*profile,
             preset,
             &vad_index,
+            rhythm,
         ),
     );
     let spans = split_points_to_spans(normalized_words.len(), &split_points);
     if spans.is_empty() {
         return Err("failed to build sentence spans".to_string());
     }
-    let spans =
-        merge_watchability_spans(&normalized_words, &spans, &*profile, preset, &hard_indices);
+    let spans = merge_watchability_spans(
+        &normalized_words,
+        &spans,
+        &*profile,
+        preset,
+        &hard_indices,
+        rhythm,
+    );
     let split_points = split_points_from_spans(&spans, &split_points, &hard_indices);
 
     let translation_sentences = build_sentences_from_word_spans(&normalized_words, &spans);
