@@ -28,6 +28,11 @@ pub fn enforce_monotonic(cues: &mut [Cue]) {
     }
 }
 
+/// 导出与渲染的默认最小字幕停留时长（毫秒）：仅在后方存在空白时向后延展，
+/// 不改切点、不侵占下一句起点，用于消除对齐器把拖音/感叹压成 0.08–0.45s 造成的闪屏。
+/// 不含单条字幕、尾条（无媒体总长上限）与零时长塌缩条目。
+pub const DEFAULT_MIN_CUE_DURATION_MS: u64 = 600;
+
 pub(crate) fn apply_min_cue_duration(sentences: &mut SourceSentences, min_ms: u64) {
     if min_ms == 0 || sentences.translation_sentences.len() < 2 {
         return;
@@ -417,8 +422,8 @@ mod tests {
 
     #[test]
     fn rerender_splits_long_pause_regardless_of_refine_and_keeps_flag() {
-        // 精修跑出的时间线里，一句话之后隔 27 s 才有下一句。精修开关存在时间线上，
-        // 所以重渲染（历史 / CLI render）不会再把它并回一条。
+        // 真实长节奏停顿无论精修开关如何都会断句；精修开关负责把 >2s 停顿标为硬边界
+        // 并随时间线序列化保留，保证重渲染可复现。
         let words = vec![
             word("I", 0.0, 0.3),
             word("don't", 0.3, 0.6),
@@ -455,7 +460,7 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&refined).unwrap()).unwrap();
         assert!(back.vad_refine);
         assert_eq!(count(&back), 2);
-        // 旧时间线没有该字段时读成 false（等于旧行为），不报错。
+        // 旧时间线没有该字段时读成 false，不报错（长节奏停顿仍按停顿本身断句）。
         let legacy: Timeline = serde_json::from_str(
             r#"{"version":1,"media":"m.mp4","lang":"en","preset":"standard",
                "vad_speech_segments":[],"words":[{"text":"hi","start":0.0,"end":1.0}]}"#,

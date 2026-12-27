@@ -2351,7 +2351,7 @@ impl<'a> Pipeline<'a> {
                 vtt: self.settings.output_vtt,
                 ass: self.settings.output_ass,
                 json: self.settings.output_json,
-                min_cue_duration_ms: None,
+                min_cue_duration_ms: Some(crate::timeline::DEFAULT_MIN_CUE_DURATION_MS),
                 beautify: self.settings.subtitle_beautify,
             },
         )

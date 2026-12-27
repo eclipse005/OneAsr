@@ -94,7 +94,7 @@ pub fn resegment_cues_smart(
             vtt: false,
             ass: false,
             json: false,
-            min_cue_duration_ms: None,
+            min_cue_duration_ms: Some(crate::timeline::DEFAULT_MIN_CUE_DURATION_MS),
             beautify: false,
         },
     )?;

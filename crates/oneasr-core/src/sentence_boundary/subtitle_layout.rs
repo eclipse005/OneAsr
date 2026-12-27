@@ -7,11 +7,12 @@ use super::boundary_rules::{
     LENGTH_GRACE_CHARS, MIN_FRAGMENT_UNITS, SHORT_SEGMENT_PENALTY, SOFT_COST, TERMINAL_COST,
     WEAK_ENDING_COST, WORD_COST, is_bound_connector, is_case_particle_before_predicate,
     is_closing_punctuation, is_connector_like, is_discourse_marker_comma, is_function_word_left,
-    is_glued_cjk_bind, is_glued_digit_cjk_bind, is_japanese_lexical_bind,
-    is_japanese_orthographic_bind, is_japanese_spoken_end, is_line_start_bound_particle,
-    is_numeric_continuation, is_open_genitive_link, is_opening_punctuation,
-    is_phrase_close_particle, is_soft_punctuation, is_split_connector_pair, is_split_hai,
-    is_time_glued_content, is_to_binding_left, is_weak_cue_ending, lexical_cut_cost, strip_token,
+    is_glued_cjk_bind, is_glued_cjk_core, is_glued_cjk_to_digit_bind, is_glued_digit_to_cjk_bind,
+    is_japanese_lexical_bind, is_japanese_orthographic_bind, is_japanese_spoken_end,
+    is_line_start_bound_particle, is_numeric_continuation, is_open_genitive_link,
+    is_opening_punctuation, is_phrase_close_particle, is_soft_punctuation, is_split_connector_pair,
+    is_split_hai, is_time_glued_content, is_to_binding_left, is_weak_cue_ending, lexical_cut_cost,
+    strip_token,
 };
 use super::profile::{Advisor, LanguageProfile};
 use super::types::SplitReason;
@@ -23,6 +24,10 @@ const DURATION_OVER_WEIGHT: f64 = 6.0;
 const DURATION_UNDER_WEIGHT: f64 = 2.0;
 const CPS_WEIGHT: f64 = 2.0;
 const PAUSE_INSIDE_WEIGHT: f64 = 3.0;
+const GLUED_CJK_COST: f64 = 15.0;
+const DISCOURSE_MARKER_BREAK_SEC: f64 = 1.5;
+const ELONGATED_MICRO_TAIL_SEC: f64 = 0.15;
+const VAD_CONFIRM_SILENCE_SEC: f64 = 0.30;
 
 const VAD_QUALITY_SILENCE_SEC: f64 = 0.5;
 
@@ -43,6 +48,19 @@ fn gap_at(words: &[WordTokenDto], i: usize) -> Option<f64> {
     boundary_at(words, i).map(|(l_end, r_start)| (r_start - l_end).max(0.0))
 }
 
+fn pause_inside_weight(pause: f64, rhythm: RhythmConfig) -> f64 {
+    if pause < rhythm.pause_break {
+        return 0.0;
+    }
+    let base = 1.0
+        + ((pause - rhythm.pause_break) / (rhythm.pause_strong - rhythm.pause_break).max(0.05))
+            .clamp(0.0, 1.0);
+    // 超过强停顿的真实长静音不再封顶在 2.0，避免单字/单词 cue 在两侧长停顿时被
+    // SHORT_SEGMENT_PENALTY + DURATION_UNDER 反压进相邻字幕（如 "C38 a.m. Now,"）。
+    let extra = (pause - rhythm.pause_strong).clamp(0.0, 2.0) * 3.0;
+    base + extra
+}
+
 fn pause_at(words: &[WordTokenDto], i: usize, vad_index: &SpeechSegmentIndex) -> f64 {
     let gap = gap_at(words, i).unwrap_or(0.0);
     let sil = boundary_at(words, i)
@@ -55,6 +73,50 @@ fn pause_at(words: &[WordTokenDto], i: usize, vad_index: &SpeechSegmentIndex) ->
         })
         .unwrap_or(0.0);
     gap.max(sil)
+}
+
+fn acoustic_gap_at(
+    words: &[WordTokenDto],
+    i: usize,
+    vad_index: &SpeechSegmentIndex,
+) -> Option<f64> {
+    if vad_index.has_multi_segments()
+        && let Some((l_end, r_start)) = boundary_at(words, i)
+    {
+        return Some(vad_index.silence_overlap_sec(l_end, r_start));
+    }
+    gap_at(words, i)
+}
+
+fn is_cjk_micro_split_without_vad_silence(
+    left: &WordTokenDto,
+    right: &WordTokenDto,
+    vad_index: &SpeechSegmentIndex,
+) -> bool {
+    let Some(r_dur) = timing(right).map(|(s, e)| (e - s).max(0.0)) else {
+        return false;
+    };
+    if r_dur >= ELONGATED_MICRO_TAIL_SEC {
+        return false;
+    }
+    let l_cjk = strip_token(&left.word)
+        .chars()
+        .last()
+        .is_some_and(is_glued_cjk_core);
+    let r_cjk = strip_token(&right.word)
+        .chars()
+        .next()
+        .is_some_and(is_glued_cjk_core);
+    let r_single = strip_token(&right.word).chars().count() == 1;
+    if !(l_cjk && r_cjk && r_single) {
+        return false;
+    }
+    if vad_index.has_multi_segments()
+        && let (Some((_, l_end)), Some((r_start, _))) = (timing(left), timing(right))
+    {
+        return vad_index.silence_overlap_sec(l_end, r_start) < VAD_CONFIRM_SILENCE_SEC;
+    }
+    true
 }
 
 fn words_duration(words: &[WordTokenDto], first: usize, last: usize) -> Option<f64> {
@@ -139,8 +201,14 @@ fn boundary_base_cost(
         return SOFT_COST;
     }
 
-    if is_comma(&left.word) && !is_discourse_marker_comma(&left.word) {
-        return COMMA_COST;
+    if is_comma(&left.word) {
+        if is_discourse_marker_comma(&left.word) {
+            if pause_at(words, i, vad_index) < DISCOURSE_MARKER_BREAK_SEC {
+                return WEAK_ENDING_COST;
+            }
+        } else {
+            return COMMA_COST;
+        }
     }
 
     if is_open_genitive_link(&left.word, &right.word) {
@@ -180,28 +248,38 @@ fn boundary_base_cost(
         return CONNECTOR_COST;
     }
 
+    let glue_gap = acoustic_gap_at(words, i, vad_index);
     if matches!(advisor, Advisor::Default(_))
         && is_glued_cjk_bind(&left.word, &right.word, gap_at(words, i))
     {
-        return FORBIDDEN_COST;
+        return GLUED_CJK_COST;
     }
 
-    if is_glued_digit_cjk_bind(&left.word, &right.word, gap_at(words, i)) {
+    if is_glued_digit_to_cjk_bind(&left.word, &right.word, glue_gap) {
         return FORBIDDEN_COST;
     }
 
     let core_end = super::boundary_rules::token_core_end_byte(&left.word);
-    let core_offset = byte_offset.saturating_sub(left.word.len().saturating_sub(core_end));
     let boundary_ok = match advisor.is_word_boundary(byte_offset) {
         Some(true) => true,
         Some(false) => {
-            core_offset != byte_offset
-                && matches!(advisor.is_word_boundary(core_offset), Some(true))
+            if core_end > 0 {
+                let core_offset =
+                    byte_offset.saturating_sub(left.word.len().saturating_sub(core_end));
+                core_offset != byte_offset
+                    && matches!(advisor.is_word_boundary(core_offset), Some(true))
+            } else {
+                false
+            }
         }
         None => true,
     };
     if !boundary_ok {
         return FORBIDDEN_COST;
+    }
+
+    if is_glued_cjk_to_digit_bind(&left.word, &right.word, glue_gap) {
+        return GLUED_WORD_COST;
     }
 
     if is_time_glued_content(&left.word, &right.word, gap_at(words, i)) {
@@ -382,11 +460,17 @@ fn is_strong_silence_cut_boundary(
         return false;
     }
 
+    if is_discourse_marker_comma(&left.word) {
+        return pause >= DISCOURSE_MARKER_BREAK_SEC;
+    }
     if ends_with_soft_punctuation(&left.word) {
         return true;
     }
-    if is_comma(&left.word) && !is_discourse_marker_comma(&left.word) {
+    if is_comma(&left.word) {
         return true;
+    }
+    if is_cjk_micro_split_without_vad_silence(left, right, vad_index) {
+        return false;
     }
     pause >= rhythm.pause_break
 }
@@ -825,14 +909,7 @@ fn dp_split_span(
     let mut pause_prefix = vec![0.0_f64; n + 1];
     for k in 1..n {
         let pause = pause_at(words, start + k - 1, vad_index);
-        let weight = if pause >= rhythm.pause_break {
-            1.0 + ((pause - rhythm.pause_break)
-                / (rhythm.pause_strong - rhythm.pause_break).max(0.05))
-            .clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        pause_prefix[k] = pause_prefix[k - 1] + weight;
+        pause_prefix[k] = pause_prefix[k - 1] + pause_inside_weight(pause, rhythm);
     }
     if n > 0 {
         pause_prefix[n] = pause_prefix[n.saturating_sub(1)];
@@ -992,14 +1069,7 @@ fn dp_split_span_ungated_force(
     let mut pause_prefix = vec![0.0_f64; n + 1];
     for k in 1..n {
         let pause = pause_at(words, start + k - 1, vad_index);
-        let weight = if pause >= rhythm.pause_break {
-            1.0 + ((pause - rhythm.pause_break)
-                / (rhythm.pause_strong - rhythm.pause_break).max(0.05))
-            .clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        pause_prefix[k] = pause_prefix[k - 1] + weight;
+        pause_prefix[k] = pause_prefix[k - 1] + pause_inside_weight(pause, rhythm);
     }
     if n > 0 {
         pause_prefix[n] = pause_prefix[n.saturating_sub(1)];
@@ -1411,5 +1481,193 @@ mod tests {
         };
         assert!(uncapped.valid(2, 1.0, 10_000.0));
         assert!(!uncapped.valid(2, 3.0, 0.0));
+    }
+
+    #[test]
+    fn pause_at_uses_full_vad_silence_when_words_intrude_into_silence() {
+        let vad = SpeechSegmentIndex::new(vec![(0.0, 1.0), (3.0, 5.0)]);
+        let words = vec![
+            WordTokenDto {
+                start: 1.6,
+                end: 1.8,
+                word: "Now,".into(),
+            },
+            WordTokenDto {
+                start: 2.2,
+                end: 2.4,
+                word: "what".into(),
+            },
+        ];
+        // 词间 gap 仅 0.4s，但中点 2.0s 落在完整 VAD 静音 [1.0, 3.0]（2.0s）内。
+        assert!((pause_at(&words, 0, &vad) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cjk_micro_tail_does_not_block_comma_or_soft_punct_boundary() {
+        let profile = super::super::profile::profile_for_lang("zh");
+        let single_vad = SpeechSegmentIndex::new(vec![(0.0, 10.0)]);
+        let rhythm = RhythmConfig::default();
+
+        for left_word in ["说，", "字；"] {
+            let words = vec![
+                WordTokenDto {
+                    start: 0.0,
+                    end: 0.5,
+                    word: left_word.into(),
+                },
+                WordTokenDto {
+                    start: 2.0,
+                    end: 2.07,
+                    word: "女。".into(),
+                },
+            ];
+            assert!(
+                is_strong_silence_cut_boundary(
+                    &words,
+                    0,
+                    profile.as_ref(),
+                    &single_vad,
+                    2.0,
+                    1.0,
+                    rhythm
+                ),
+                "punctuation boundary must stay eligible even before micro tail: {left_word}"
+            );
+        }
+
+        // 无标点的微尾：单段退化 VAD 与多段 VAD 静音 <0.30s 拦截，>=0.30s 放行。
+        let plain = vec![
+            WordTokenDto {
+                start: 0.0,
+                end: 0.5,
+                word: "乙".into(),
+            },
+            WordTokenDto {
+                start: 2.0,
+                end: 2.07,
+                word: "女。".into(),
+            },
+        ];
+        assert!(!is_strong_silence_cut_boundary(
+            &plain,
+            0,
+            profile.as_ref(),
+            &single_vad,
+            1.0,
+            1.0,
+            rhythm
+        ));
+        let narrow_vad = SpeechSegmentIndex::new(vec![(0.0, 1.0), (1.2, 5.0)]);
+        assert!(!is_strong_silence_cut_boundary(
+            &plain,
+            0,
+            profile.as_ref(),
+            &narrow_vad,
+            1.0,
+            1.0,
+            rhythm
+        ));
+        let wide_vad = SpeechSegmentIndex::new(vec![(0.0, 0.6), (1.1, 5.0)]);
+        assert!(is_strong_silence_cut_boundary(
+            &plain,
+            0,
+            profile.as_ref(),
+            &wide_vad,
+            1.0,
+            1.0,
+            rhythm
+        ));
+    }
+
+    #[test]
+    fn cjk_to_digit_bind_respects_default_cost_and_jieba_boundary() {
+        let vad = SpeechSegmentIndex::new(vec![(0.0, 5.0)]);
+        let words = vec![
+            WordTokenDto {
+                start: 0.0,
+                end: 0.2,
+                word: "第".into(),
+            },
+            WordTokenDto {
+                start: 0.2,
+                end: 0.4,
+                word: "3".into(),
+            },
+        ];
+        let ja_profile = super::super::profile::profile_for_lang("ja");
+        let ja_advisor = ja_profile.word_boundary_advisor("第3");
+        assert_eq!(
+            boundary_base_cost(
+                &words,
+                0,
+                &vad,
+                ja_profile.as_ref(),
+                &ja_advisor,
+                "第".len()
+            ),
+            GLUED_WORD_COST
+        );
+
+        let zh_profile = super::super::profile::profile_for_lang("zh");
+        // 「第一」在 jieba 中是整词，偏移 3（"第" 之后）为 Some(false)，直接验证
+        // cjk_to_digit 不会绕过词界检查提前返回 GLUED_WORD_COST。
+        let zh_advisor = zh_profile.word_boundary_advisor("第一");
+        assert_eq!(zh_advisor.is_word_boundary("第".len()), Some(false));
+        let zh_cost = boundary_base_cost(
+            &words,
+            0,
+            &vad,
+            zh_profile.as_ref(),
+            &zh_advisor,
+            "第".len(),
+        );
+        assert_eq!(zh_cost, FORBIDDEN_COST);
+    }
+
+    #[test]
+    fn long_silence_beats_double_short_segment_penalty() {
+        let raw = [
+            ("Alpha", 0.0, 0.4),
+            ("beta", 0.4, 0.8),
+            // 1.8s 真实停顿后接单个带逗号短词，再 1.8s 真实停顿接主句（总长 > 6.5s 触发 Force）。
+            ("gamma,", 2.6, 2.95),
+            ("delta", 4.75, 5.1),
+            ("echo", 5.1, 5.5),
+            ("foxtrot", 5.5, 5.9),
+            ("golf", 5.9, 6.3),
+            ("hotel", 6.3, 6.7),
+            ("india.", 6.7, 7.1),
+        ];
+        let words: Vec<WordTokenDto> = raw
+            .iter()
+            .map(|(t, s, e)| WordTokenDto {
+                start: *s,
+                end: *e,
+                word: (*t).to_string(),
+            })
+            .collect();
+        let vad = SpeechSegmentIndex::new(vec![(0.0, 0.9), (2.5, 3.05), (4.65, 7.2)]);
+        let rhythm = RhythmConfig {
+            pause_break: 0.85,
+            pause_strong: 1.35,
+        };
+        let profile = super::super::profile::profile_for_lang("en");
+        let budget =
+            SpanBudget::for_profile(profile.as_ref(), SubtitleLengthPreset::Standard).unwrap();
+        let cuts = dp_split_span(
+            &words,
+            0,
+            words.len() - 1,
+            profile.as_ref(),
+            &budget,
+            &vad,
+            rhythm,
+        )
+        .expect("should split");
+        let cut_indices: Vec<usize> = cuts.iter().map(|c| c.index).collect();
+        assert!(
+            cut_indices.contains(&1) && cut_indices.contains(&2),
+            "must not swallow 1.8s silence around short word: {cut_indices:?}"
+        );
     }
 }

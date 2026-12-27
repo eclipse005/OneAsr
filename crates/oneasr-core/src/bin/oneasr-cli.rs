@@ -1296,7 +1296,7 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
             vtt: want_vtt,
             ass: want_ass,
             json: want_json,
-            min_cue_duration_ms: None,
+            min_cue_duration_ms: Some(oneasr_core::timeline::DEFAULT_MIN_CUE_DURATION_MS),
             beautify: want_beautify,
         },
     )

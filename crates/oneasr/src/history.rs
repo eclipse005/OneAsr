@@ -418,7 +418,7 @@ fn render_formats(
             vtt: formats.contains("vtt"),
             ass: want_ass,
             json: formats.contains("json"),
-            min_cue_duration_ms: None,
+            min_cue_duration_ms: Some(oneasr_core::timeline::DEFAULT_MIN_CUE_DURATION_MS),
             beautify: entry.beautify,
         },
     )?;

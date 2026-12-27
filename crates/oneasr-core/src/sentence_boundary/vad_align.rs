@@ -12,7 +12,7 @@ impl Default for RhythmConfig {
     fn default() -> Self {
         Self {
             pause_break: 0.65,
-            pause_strong: 1.05,
+            pause_strong: 1.15,
         }
     }
 }
@@ -39,8 +39,8 @@ impl RhythmConfig {
         gaps.sort_by(|a, b| a.total_cmp(b));
         let p90 = gaps[(gaps.len() * 9 / 10).min(gaps.len() - 1)];
         Self {
-            pause_break: (p90 * 1.15).clamp(0.42, 0.85),
-            pause_strong: (p90 * 1.6).clamp(0.75, 1.35),
+            pause_break: (p90 * 1.15).clamp(0.58, 0.85),
+            pause_strong: (p90 * 1.6).clamp(1.15, 1.35),
         }
     }
 }
@@ -64,11 +64,43 @@ impl SpeechSegmentIndex {
             .is_some()
     }
 
+    pub(super) fn has_multi_segments(&self) -> bool {
+        self.segments.len() >= 2
+    }
+
     pub(super) fn silence_duration_sec(&self, left_end_sec: f64, right_start_sec: f64) -> f64 {
         let Some(i) = self.gap_index_at((left_end_sec + right_start_sec) / 2.0) else {
             return 0.0;
         };
         (self.segments[i + 1].0 - self.segments[i].1).max(0.0)
+    }
+
+    /// 累加 `[left_end_sec, right_start_sec]` 区间内实际落入 VAD 静音空隙的时长。
+    /// 相比仅看单中点的 `crosses_silence`，能准确量出偏心/多段空隙的真实静音。
+    pub(super) fn silence_overlap_sec(&self, left_end_sec: f64, right_start_sec: f64) -> f64 {
+        if self.segments.len() < 2 || right_start_sec <= left_end_sec {
+            return 0.0;
+        }
+        let gap_count = self.segments.len() - 1;
+        let first = self
+            .segments
+            .partition_point(|seg| seg.0 <= left_end_sec)
+            .saturating_sub(1)
+            .min(gap_count);
+        let mut total = 0.0;
+        for i in first..gap_count {
+            let gap_start = self.segments[i].1;
+            let gap_end = self.segments[i + 1].0;
+            if gap_start >= right_start_sec {
+                break;
+            }
+            let lo = gap_start.max(left_end_sec);
+            let hi = gap_end.min(right_start_sec);
+            if hi > lo {
+                total += hi - lo;
+            }
+        }
+        total
     }
 
     fn gap_index_at(&self, cut: f64) -> Option<usize> {

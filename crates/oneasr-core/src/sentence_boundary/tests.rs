@@ -2355,3 +2355,471 @@ fn digit_and_cjk_unit_are_not_split_when_forcing_over_budget() {
         );
     }
 }
+
+#[test]
+fn fast_rhythm_short_soft_prefix_below_strong_pause_stays_attached() {
+    // 构造 p90≈0.29s 的快节奏语境（8+ 个短 VAD 间隙）
+    let mut vad = Vec::new();
+    let mut t = 0.0;
+    for _ in 0..10 {
+        vad.push((t, t + 1.0));
+        t += 1.29;
+    }
+    let words = vec![
+        WordTokenDto {
+            start: 0.0,
+            end: 0.14,
+            word: "啊，".into(),
+        },
+        WordTokenDto {
+            start: 0.98,
+            end: 1.14,
+            word: "这".into(),
+        },
+        WordTokenDto {
+            start: 1.12,
+            end: 1.32,
+            word: "个".into(),
+        },
+        WordTokenDto {
+            start: 1.30,
+            end: 1.50,
+            word: "价".into(),
+        },
+        WordTokenDto {
+            start: 1.48,
+            end: 1.68,
+            word: "格".into(),
+        },
+        WordTokenDto {
+            start: 1.66,
+            end: 1.86,
+            word: "确".into(),
+        },
+        WordTokenDto {
+            start: 1.84,
+            end: 2.04,
+            word: "实".into(),
+        },
+        WordTokenDto {
+            start: 2.02,
+            end: 2.22,
+            word: "很".into(),
+        },
+        WordTokenDto {
+            start: 2.20,
+            end: 2.40,
+            word: "高".into(),
+        },
+        WordTokenDto {
+            start: 2.38,
+            end: 2.60,
+            word: "呀！".into(),
+        },
+    ];
+    let response =
+        build_source_sentences_from_words(request_with_vad(words, "zh", "standard", vad))
+            .expect("step2 should build sentences");
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(texts, vec!["啊，这个价格确实很高呀！"]);
+}
+
+#[test]
+fn fast_rhythm_brief_hesitation_inside_continuous_speech_does_not_split() {
+    let mut vad = Vec::new();
+    let mut t = 0.0;
+    for _ in 0..10 {
+        vad.push((t, t + 0.8));
+        t += 1.09;
+    }
+    vad.push((t, t + 6.0));
+    let base = t;
+    let words = vec![
+        WordTokenDto {
+            start: base + 0.0,
+            end: base + 0.3,
+            word: "我".into(),
+        },
+        WordTokenDto {
+            start: base + 0.3,
+            end: base + 0.6,
+            word: "辞".into(),
+        },
+        WordTokenDto {
+            start: base + 0.6,
+            end: base + 0.9,
+            word: "职".into(),
+        },
+        WordTokenDto {
+            start: base + 0.9,
+            end: base + 1.2,
+            word: "应".into(),
+        },
+        WordTokenDto {
+            start: base + 1.2,
+            end: base + 1.5,
+            word: "该".into(),
+        },
+        WordTokenDto {
+            start: base + 1.5,
+            end: base + 1.8,
+            word: "是".into(),
+        },
+        WordTokenDto {
+            start: base + 1.8,
+            end: base + 2.1,
+            word: "在".into(),
+        },
+        WordTokenDto {
+            start: base + 2.1,
+            end: base + 2.5,
+            word: "二".into(),
+        },
+        // 0.48s 句内回忆卡顿（低于抬高后的 pause_break 下限 0.58s）
+        WordTokenDto {
+            start: base + 2.98,
+            end: base + 3.2,
+            word: "四".into(),
+        },
+        WordTokenDto {
+            start: base + 3.2,
+            end: base + 3.5,
+            word: "年".into(),
+        },
+        WordTokenDto {
+            start: base + 3.5,
+            end: base + 3.8,
+            word: "的".into(),
+        },
+        WordTokenDto {
+            start: base + 3.8,
+            end: base + 4.2,
+            word: "四".into(),
+        },
+        WordTokenDto {
+            start: base + 4.2,
+            end: base + 4.6,
+            word: "月".into(),
+        },
+        WordTokenDto {
+            start: base + 4.6,
+            end: base + 5.0,
+            word: "份".into(),
+        },
+        WordTokenDto {
+            start: base + 5.0,
+            end: base + 5.2,
+            word: "吧，".into(),
+        },
+        WordTokenDto {
+            start: base + 5.2,
+            end: base + 5.4,
+            word: "好".into(),
+        },
+        WordTokenDto {
+            start: base + 5.4,
+            end: base + 5.6,
+            word: "像。".into(),
+        },
+    ];
+    let response =
+        build_source_sentences_from_words(request_with_vad(words, "zh", "standard", vad))
+            .expect("step2 should build sentences");
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(texts, vec!["我辞职应该是在二四年的四月份吧，好像。"]);
+}
+
+#[test]
+fn single_cjk_micro_tail_under_degenerate_vad_is_not_split_mid_word() {
+    let words = vec![
+        WordTokenDto {
+            start: 0.0,
+            end: 0.2,
+            word: "め".into(),
+        },
+        WordTokenDto {
+            start: 0.2,
+            end: 0.4,
+            word: "ちゃ".into(),
+        },
+        WordTokenDto {
+            start: 0.9,
+            end: 2.2,
+            word: "乙".into(),
+        },
+        // 拖音对齐漂移导致 gap=1.69s 且单字尾词仅 0.07s，退化单段 VAD
+        WordTokenDto {
+            start: 3.89,
+            end: 3.96,
+            word: "女。".into(),
+        },
+    ];
+    let response = build_source_sentences_from_words(request_with_vad(
+        words,
+        "ja",
+        "standard",
+        vec![(0.0, 10.0)],
+    ))
+    .expect("step2 should build sentences");
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(texts, vec!["めちゃ乙女。"]);
+}
+
+#[test]
+fn digit_and_cjk_unit_stay_together_inside_continuous_vad_speech() {
+    let raw = [
+        ("シ", 0.0, 0.4),
+        ("ン", 0.4, 0.8),
+        ("デ", 0.8, 1.2),
+        ("レ", 1.2, 1.6),
+        ("ラ", 1.6, 2.0),
+        ("の", 2.0, 2.4),
+        ("現", 2.4, 2.8),
+        ("在", 2.8, 3.2),
+        ("21", 3.2, 3.4),
+        // 词间 gap=0.32s，但全程落在同一段连续 VAD 语音内
+        ("歳", 3.72, 4.2),
+        ("の", 4.2, 4.6),
+        ("大", 4.6, 5.2),
+        ("学", 5.2, 5.8),
+        ("4", 5.8, 6.4),
+        ("年", 6.4, 7.0),
+        ("生。", 7.0, 8.2),
+    ];
+    let words: Vec<WordTokenDto> = raw
+        .iter()
+        .map(|(t, s, e)| WordTokenDto {
+            start: *s,
+            end: *e,
+            word: (*t).to_string(),
+        })
+        .collect();
+    let response = build_source_sentences_from_words(request_with_vad(
+        words,
+        "ja",
+        "standard",
+        // 故意给两段 VAD，让 21歳 与 4年 走 has_multi_segments() 声学间隙分支。
+        vec![(0.0, 5.0), (5.3, 8.8)],
+    ))
+    .expect("step2 should build sentences");
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert!(
+        texts.len() >= 2,
+        "over max duration should split: {texts:?}"
+    );
+    for pair in texts.windows(2) {
+        assert!(
+            !(pair[0].ends_with("21") && pair[1].starts_with('歳')),
+            "must not split 21歳 inside continuous VAD speech: {pair:?}"
+        );
+        assert!(
+            !(pair[0].ends_with('4') && pair[1].starts_with('年')),
+            "must not split 4年 inside continuous VAD speech: {pair:?}"
+        );
+    }
+}
+
+#[test]
+fn discourse_marker_comma_does_not_strand_after_abbreviation_under_1_5s() {
+    let raw = [
+        ("We", 0.0, 0.2),
+        ("have", 0.2, 0.4),
+        ("C1", 0.4, 0.7),
+        ("at", 0.7, 0.9),
+        ("6", 0.9, 1.1),
+        ("p.m.,", 1.1, 1.4),
+        ("C2", 1.5, 1.8),
+        ("1", 1.8, 2.0),
+        ("a.m.,", 2.0, 2.3),
+        ("C3", 2.7, 3.2),
+        ("8", 3.2, 3.4),
+        ("a.m.", 3.5, 3.8),
+        // 前停顿 1.8s、后停顿 1.1s（< 1.5s），子段总时长 > 6.5s 触发二次 Force：
+        // Now, 不能粘到上一句结尾，应作为后句起头。
+        ("Now,", 5.6, 5.95),
+        ("C1", 7.05, 7.5),
+        ("was", 7.5, 7.8),
+        ("a", 7.8, 8.0),
+        ("strong", 8.0, 8.4),
+        ("bearish", 8.4, 8.9),
+        ("candle.", 8.9, 9.4),
+    ];
+    let words: Vec<WordTokenDto> = raw
+        .iter()
+        .map(|(t, s, e)| WordTokenDto {
+            start: *s,
+            end: *e,
+            word: (*t).to_string(),
+        })
+        .collect();
+    let response = build_source_sentences_from_words(request_with_vad(
+        words,
+        "en",
+        "standard",
+        vec![(0.0, 4.0), (5.5, 6.1), (7.0, 9.5)],
+    ))
+    .expect("step2 should build sentences");
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert!(
+        !texts.iter().any(|t| t.ends_with("a.m. Now,")),
+        "Now, must not strand at end of previous clause: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.starts_with("Now, C1")),
+        "Now, should lead its own clause under 1.5s pause: {texts:?}"
+    );
+}
+
+#[test]
+fn discourse_marker_comma_splits_on_real_long_pause() {
+    // 说话人说完 "Now," 停顿超过 1.5s 才继续：字幕跟随实际说话节奏独立显示，不跨长停顿合并。
+    let raw = [
+        ("Now,", 0.0, 0.4),
+        ("what", 2.0, 2.2),
+        ("is", 2.2, 2.3),
+        ("the", 2.3, 2.4),
+        ("next", 2.4, 2.6),
+        ("step?", 2.6, 2.9),
+    ];
+    let words: Vec<WordTokenDto> = raw
+        .iter()
+        .map(|(t, s, e)| WordTokenDto {
+            start: *s,
+            end: *e,
+            word: (*t).to_string(),
+        })
+        .collect();
+    let response = build_source_sentences_from_words(request_with_vad(
+        words,
+        "en",
+        "standard",
+        vec![(0.0, 0.45), (1.95, 2.95)],
+    ))
+    .expect("step2 should build sentences");
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(texts, vec!["Now,", "what is the next step?"]);
+}
+
+#[test]
+fn single_char_terminal_exclamation_stays_hard_split() {
+    let words = vec![
+        WordTokenDto {
+            start: 0.0,
+            end: 0.14,
+            word: "啊！".into(),
+        },
+        WordTokenDto {
+            start: 0.50,
+            end: 0.70,
+            word: "这".into(),
+        },
+        WordTokenDto {
+            start: 0.70,
+            end: 0.90,
+            word: "太".into(),
+        },
+        WordTokenDto {
+            start: 0.90,
+            end: 1.10,
+            word: "好".into(),
+        },
+        WordTokenDto {
+            start: 1.10,
+            end: 1.30,
+            word: "吃".into(),
+        },
+        WordTokenDto {
+            start: 1.30,
+            end: 1.50,
+            word: "了。".into(),
+        },
+    ];
+    let response =
+        build_source_sentences_from_words(request_with_lang_and_preset(words, "zh", "standard"))
+            .expect("step2 should build sentences");
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(texts, vec!["啊！", "这太好吃了。"]);
+}
+
+#[test]
+fn force_subspan_keeps_jieba_word_boundaries_intact() {
+    let raw: Vec<(&str, f64, f64)> = [
+        "那", "个", "系", "列", "很", "好", "看", "，", "他", "们", "今", "年", "讲", "了", "一",
+        "个", "关", "于", "夏", "洛", "特", "烦", "恼", "曾", "经", "出", "品", "过", "的", "非",
+        "常", "经", "典", "的", "喜", "剧", "。",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, s)| (*s, i as f64 * 0.15, i as f64 * 0.15 + 0.15))
+    .collect();
+    let response = timed_words(&raw, "zh", "standard");
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert!(texts.len() >= 2, "over budget must split: {texts:?}");
+    for pair in texts.windows(2) {
+        assert!(
+            !(pair[0].ends_with("烦") && pair[1].starts_with("恼"))
+                && !(pair[0].ends_with("出") && pair[1].starts_with("品"))
+                && !(pair[0].ends_with("品") && pair[1].starts_with("过"))
+                && !(pair[0].ends_with("经") && pair[1].starts_with("典"))
+                && !(pair[0].ends_with("喜") && pair[1].starts_with("剧"))
+                && !(pair[0].ends_with("非") && pair[1].starts_with("常")),
+            "Force subspan must not split inside jieba word: {pair:?}"
+        );
+    }
+}
+
+#[test]
+fn vad_silence_overlap_handles_off_center_and_multi_gaps() {
+    let idx = super::vad_align::SpeechSegmentIndex::new(vec![(0.0, 1.0), (1.2, 2.0), (2.5, 4.0)]);
+    assert!(idx.has_multi_segments());
+    // 偏心覆盖 [1.0, 1.2]（0.2s），中点落在 [0.2, 1.2] 内
+    assert!((idx.silence_overlap_sec(0.2, 1.3) - 0.2).abs() < 1e-9);
+    // 跨两段静音 [1.0, 1.2] (0.2) + [2.0, 2.5] (0.5) = 0.7
+    assert!((idx.silence_overlap_sec(0.8, 2.8) - 0.7).abs() < 1e-9);
+    // 左端点已经落在静音空隙内部（seg.1 < left_end_sec < next.0）：不能漏掉该空隙
+    assert!((idx.silence_overlap_sec(2.1, 2.6) - 0.4).abs() < 1e-9);
+    // 单段 VAD 判定为非多段
+    let single = super::vad_align::SpeechSegmentIndex::new(vec![(0.0, 10.0)]);
+    assert!(!single.has_multi_segments());
+    assert_eq!(single.silence_overlap_sec(1.0, 5.0), 0.0);
+    // 空 VAD、倒序/零长区间、与静音边刚好贴齐均返回 0。
+    let empty = super::vad_align::SpeechSegmentIndex::new(vec![]);
+    assert!(!empty.has_multi_segments());
+    assert_eq!(empty.silence_overlap_sec(0.0, 5.0), 0.0);
+    assert_eq!(idx.silence_overlap_sec(2.5, 2.0), 0.0);
+    assert_eq!(idx.silence_overlap_sec(2.0, 2.0), 0.0);
+    assert_eq!(idx.silence_overlap_sec(0.5, 1.0), 0.0);
+    assert_eq!(idx.silence_overlap_sec(1.2, 1.5), 0.0);
+}

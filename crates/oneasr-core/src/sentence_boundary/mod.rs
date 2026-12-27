@@ -157,14 +157,8 @@ pub fn build_source_sentences_from_words(
     if spans.is_empty() {
         return Err("failed to build sentence spans".to_string());
     }
-    let spans = merge_watchability_spans(
-        &normalized_words,
-        &spans,
-        &*profile,
-        preset,
-        &hard_indices,
-        rhythm,
-    );
+    let spans =
+        merge_watchability_spans(&normalized_words, &spans, &*profile, preset, &hard_indices);
     let split_points = split_points_from_spans(&spans, &split_points, &hard_indices);
 
     let translation_sentences = build_sentences_from_word_spans(&normalized_words, &spans);

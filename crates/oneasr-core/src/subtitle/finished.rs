@@ -1356,7 +1356,7 @@ pub fn cues_and_karaoke_from_timeline(
             vtt: false,
             ass: true,
             json: false,
-            min_cue_duration_ms: None,
+            min_cue_duration_ms: Some(crate::timeline::DEFAULT_MIN_CUE_DURATION_MS),
             beautify,
         },
     )?;

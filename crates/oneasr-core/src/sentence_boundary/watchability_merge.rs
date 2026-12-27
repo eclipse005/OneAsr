@@ -9,7 +9,6 @@ use super::boundary_rules::{
 };
 use super::profile::LanguageProfile;
 use super::util::join_words;
-use super::vad_align::RhythmConfig;
 
 const FLASH_SEC: f64 = 0.8;
 const ORPHAN_TAIL_MAX_SEC: f64 = 1.5;
@@ -34,7 +33,6 @@ pub(super) fn merge_watchability_spans(
     profile: &dyn LanguageProfile,
     preset: SubtitleLengthPreset,
     hard_boundaries: &std::collections::HashSet<usize>,
-    rhythm: RhythmConfig,
 ) -> Vec<(usize, usize)> {
     if spans.len() < 2 || words.is_empty() {
         return spans.to_vec();
@@ -63,13 +61,12 @@ pub(super) fn merge_watchability_spans(
                 hard_limit,
                 char_limit,
                 profile,
-                rhythm,
             ));
         }
     }
     if !segment.is_empty() {
         out.extend(merge_segment(
-            words, segment, hard_limit, char_limit, profile, rhythm,
+            words, segment, hard_limit, char_limit, profile,
         ));
     }
     out.into_iter().map(|c| (c.start, c.end)).collect()
@@ -81,7 +78,6 @@ fn merge_segment(
     hard_limit: f64,
     char_limit: f64,
     profile: &dyn LanguageProfile,
-    rhythm: RhythmConfig,
 ) -> Vec<Cue> {
     let mut pass1: Vec<Cue> = Vec::with_capacity(cues.len());
     let mut i = 0usize;
@@ -92,7 +88,7 @@ fn merge_segment(
         }
         let left = cues[i];
         let right = cues[i + 1];
-        if can_merge(words, left, right, hard_limit, char_limit, profile, rhythm) {
+        if can_merge(words, left, right, hard_limit, char_limit, profile) {
             pass1.push(merge_pair(left, right));
             i += 2;
         } else {
@@ -100,7 +96,7 @@ fn merge_segment(
             i += 1;
         }
     }
-    absorb_flash(words, pass1, hard_limit, char_limit, profile, rhythm)
+    absorb_flash(words, pass1, hard_limit, char_limit, profile)
 }
 
 fn merge_pair(left: Cue, right: Cue) -> Cue {
@@ -117,7 +113,6 @@ fn can_merge(
     unit_cap: f64,
     char_cap: f64,
     profile: &dyn LanguageProfile,
-    rhythm: RhythmConfig,
 ) -> bool {
     if left.end + 1 != right.start {
         return false;
@@ -181,8 +176,7 @@ fn can_merge(
     {
         return false;
     }
-    let gap_limit = rhythm.pause_break.min(WATCHABILITY_GAP_SEC);
-    if gap > gap_limit {
+    if gap > WATCHABILITY_GAP_SEC {
         return false;
     }
     let pair_dur = cue_end(words, right) - cue_start(words, left);
@@ -311,13 +305,12 @@ fn can_flash_merge(
     unit_cap: f64,
     char_cap: f64,
     profile: &dyn LanguageProfile,
-    rhythm: RhythmConfig,
 ) -> bool {
     if left.end + 1 != right.start {
         return false;
     }
     let gap = cue_start(words, right) - cue_end(words, left);
-    if gap > rhythm.pause_break.min(WATCHABILITY_GAP_SEC) {
+    if gap > WATCHABILITY_GAP_SEC {
         return false;
     }
     if cue_end(words, right) - cue_start(words, left) > MERGE_BUDGET_SEC {
@@ -370,7 +363,6 @@ fn absorb_flash(
     unit_cap: f64,
     char_cap: f64,
     profile: &dyn LanguageProfile,
-    rhythm: RhythmConfig,
 ) -> Vec<Cue> {
     if cues.len() < 2 {
         return cues;
@@ -383,7 +375,7 @@ fn absorb_flash(
         if dur >= FLASH_SEC || i + 1 == cues.len() {
             if dur < FLASH_SEC
                 && let Some(prev) = out.last().copied()
-                && can_flash_merge(words, prev, cur, unit_cap, char_cap, profile, rhythm)
+                && can_flash_merge(words, prev, cur, unit_cap, char_cap, profile)
             {
                 let last = out.len() - 1;
                 out[last] = merge_pair(prev, cur);
@@ -395,11 +387,11 @@ fn absorb_flash(
             continue;
         }
         let next = cues[i + 1];
-        if can_flash_merge(words, cur, next, unit_cap, char_cap, profile, rhythm) {
+        if can_flash_merge(words, cur, next, unit_cap, char_cap, profile) {
             let merged = merge_pair(cur, next);
             if cue_duration(words, merged) < FLASH_SEC
                 && let Some(prev) = out.last().copied()
-                && can_flash_merge(words, prev, merged, unit_cap, char_cap, profile, rhythm)
+                && can_flash_merge(words, prev, merged, unit_cap, char_cap, profile)
             {
                 let last = out.len() - 1;
                 out[last] = merge_pair(prev, merged);
@@ -411,7 +403,7 @@ fn absorb_flash(
             continue;
         }
         if let Some(prev) = out.last().copied()
-            && can_flash_merge(words, prev, cur, unit_cap, char_cap, profile, rhythm)
+            && can_flash_merge(words, prev, cur, unit_cap, char_cap, profile)
         {
             let last = out.len() - 1;
             out[last] = merge_pair(prev, cur);
@@ -559,23 +551,6 @@ fn cue_duration(words: &[WordTokenDto], cue: Cue) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn merge_watchability_spans(
-        words: &[WordTokenDto],
-        spans: &[(usize, usize)],
-        profile: &dyn LanguageProfile,
-        preset: SubtitleLengthPreset,
-        hard: &std::collections::HashSet<usize>,
-    ) -> Vec<(usize, usize)> {
-        super::merge_watchability_spans(
-            words,
-            spans,
-            profile,
-            preset,
-            hard,
-            super::super::vad_align::RhythmConfig::default(),
-        )
-    }
 
     fn w(index: usize, text: &str) -> WordTokenDto {
         let start = index as f64 * 0.5;

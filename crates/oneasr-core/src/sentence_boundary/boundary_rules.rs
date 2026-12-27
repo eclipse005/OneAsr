@@ -1151,7 +1151,7 @@ pub(super) fn is_glued_cjk_bind(left: &str, right: &str, gap_sec: Option<f64>) -
     let Some(gap) = gap_sec else {
         return false;
     };
-    if gap > GLUE_GAP_SEC {
+    if gap > GLUE_GAP_SEC + 1e-6 {
         return false;
     }
     let l = strip_token(left).chars().last();
@@ -1159,7 +1159,7 @@ pub(super) fn is_glued_cjk_bind(left: &str, right: &str, gap_sec: Option<f64>) -
     l.is_some_and(is_glued_cjk_core) && r.is_some_and(is_glued_cjk_core)
 }
 
-fn is_glued_cjk_core(c: char) -> bool {
+pub(super) fn is_glued_cjk_core(c: char) -> bool {
     matches!(
         c as u32,
         0x3400..=0x4DBF
@@ -1170,21 +1170,34 @@ fn is_glued_cjk_core(c: char) -> bool {
     )
 }
 
-/// 零间隙的数字与汉字/谚文单位（`1000万`、`40代`、`18万件`）不切。
-pub(super) fn is_glued_digit_cjk_bind(left: &str, right: &str, gap_sec: Option<f64>) -> bool {
+fn is_decimal_digit(c: char) -> bool {
+    c.is_ascii_digit() || ('０'..='９').contains(&c)
+}
+
+/// 零间隙的数字后接汉字/谚文单位（`1000万`、`40代`、`21歳`）不切。
+pub(super) fn is_glued_digit_to_cjk_bind(left: &str, right: &str, gap_sec: Option<f64>) -> bool {
     let Some(gap) = gap_sec else {
         return false;
     };
-    if gap > GLUE_GAP_SEC {
+    if gap > GLUE_GAP_SEC + 1e-6 {
         return false;
     }
     let l = strip_token(left).chars().last();
     let r = strip_token(right).chars().next();
-    let digit_cjk = |a: Option<char>, b: Option<char>| {
-        (a.is_some_and(|c| c.is_ascii_digit()) && b.is_some_and(is_glued_cjk_core))
-            || (a.is_some_and(is_glued_cjk_core) && b.is_some_and(|c| c.is_ascii_digit()))
+    l.is_some_and(is_decimal_digit) && r.is_some_and(is_glued_cjk_core)
+}
+
+/// 零间隙的汉字/谚文后接数字（如 `第3`、`共18`）：用高代价而非硬禁止，避免在合法短语边界卡死。
+pub(super) fn is_glued_cjk_to_digit_bind(left: &str, right: &str, gap_sec: Option<f64>) -> bool {
+    let Some(gap) = gap_sec else {
+        return false;
     };
-    digit_cjk(l, r)
+    if gap > GLUE_GAP_SEC + 1e-6 {
+        return false;
+    }
+    let l = strip_token(left).chars().last();
+    let r = strip_token(right).chars().next();
+    l.is_some_and(is_glued_cjk_core) && r.is_some_and(is_decimal_digit)
 }
 
 pub(super) fn is_numeric_continuation(left: &str, right: &str) -> bool {
