@@ -53,6 +53,12 @@ pub(super) fn merge_watchability_spans(
     let mut out: Vec<Cue> = Vec::with_capacity(cues.len());
     let mut segment: Vec<Cue> = Vec::new();
     for cue in cues {
+        debug_assert!(
+            !(cue.start..cue.end).any(|h| hard_boundaries.contains(&h)),
+            "protected hard boundary penetrated inside cue [{}, {}]",
+            cue.start,
+            cue.end
+        );
         segment.push(cue);
         if hard_boundaries.contains(&cue.end) {
             out.extend(merge_segment(

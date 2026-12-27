@@ -1,4 +1,8 @@
 use super::WordTokenDto;
+use crate::subtitle::text_rules::{ends_with_terminal_punctuation, strip_trailing_closers};
+
+/// 跨 token 拆散数字拼接允许的最大间隔（毫秒，含边界）。
+const DIGIT_GLUE_MAX_GAP_MS: i64 = 80;
 
 pub(super) fn glue_asr_split_digits(words: Vec<WordTokenDto>) -> Vec<WordTokenDto> {
     if words.is_empty() {
@@ -18,10 +22,14 @@ pub(super) fn glue_asr_split_digits(words: Vec<WordTokenDto>) -> Vec<WordTokenDt
         if i + 1 < words.len()
             && trailing_singleton_digit(&words[i].word)
             && leading_singleton_digit(&words[i + 1].word)
+            && can_glue_pair(&words[i], &words[i + 1])
         {
             let start = i;
             i += 1;
-            while i < words.len() && leading_singleton_digit(&words[i].word) {
+            while i < words.len()
+                && leading_singleton_digit(&words[i].word)
+                && can_glue_pair(&words[i - 1], &words[i])
+            {
                 let ends_number = !trailing_singleton_digit(&words[i].word);
                 i += 1;
                 if ends_number {
@@ -35,6 +43,33 @@ pub(super) fn glue_asr_split_digits(words: Vec<WordTokenDto>) -> Vec<WordTokenDt
         i += 1;
     }
     out
+}
+
+fn can_glue_pair(left: &WordTokenDto, right: &WordTokenDto) -> bool {
+    if ends_with_glue_blocking_punct(&left.word) {
+        return false;
+    }
+    if !left.end.is_finite() || !right.start.is_finite() {
+        return false;
+    }
+    let gap_sec = right.start - left.end;
+    if !gap_sec.is_finite() {
+        return false;
+    }
+    let gap_ms = (gap_sec * 1000.0).round();
+    gap_ms <= DIGIT_GLUE_MAX_GAP_MS as f64
+}
+
+fn ends_with_glue_blocking_punct(token: &str) -> bool {
+    let normalized = strip_trailing_closers(token.trim());
+    if normalized.is_empty() {
+        return false;
+    }
+    ends_with_terminal_punctuation(normalized)
+        || matches!(
+            normalized.chars().last(),
+            Some('、' | ',' | ';' | '；' | ':' | '：')
+        )
 }
 
 fn has_internal_decimal(token: &str) -> bool {
@@ -52,8 +87,7 @@ fn trailing_singleton_digit(token: &str) -> bool {
     if trimmed.ends_with('.') || trimmed.ends_with(',') {
         return false;
     }
-    let core = trimmed.trim_end_matches(['。', '！', '？', '、', '!', '?']);
-    digit_run_len(core.chars().rev()) == 1
+    digit_run_len(trimmed.chars().rev()) == 1
 }
 
 fn leading_singleton_digit(token: &str) -> bool {
@@ -259,8 +293,68 @@ mod tests {
         );
     }
 
+    fn t(start: f64, end: f64, word: &str) -> WordTokenDto {
+        WordTokenDto {
+            start,
+            end,
+            word: word.to_string(),
+        }
+    }
+
     #[test]
     fn glues_fullwidth_digits() {
         assert_eq!(glued(&["１", "４歳"]), ["１４歳"]);
+    }
+
+    #[test]
+    fn glue_respects_80ms_gap_boundary_and_untimed() {
+        // 80ms（含）允许拼接，81ms / 200ms / 非有限时间禁止拼接。
+        let ok = glue_asr_split_digits(vec![t(0.0, 0.2, "1"), t(0.28, 0.5, "9。")]);
+        assert_eq!(
+            ok.iter().map(|w| w.word.as_str()).collect::<Vec<_>>(),
+            ["19。"]
+        );
+        for (gap, label) in [(0.081, "81ms"), (0.200, "200ms")] {
+            let out = glue_asr_split_digits(vec![t(0.0, 0.2, "1"), t(0.2 + gap, 0.5 + gap, "9。")]);
+            assert_eq!(
+                out.iter().map(|w| w.word.as_str()).collect::<Vec<_>>(),
+                ["1", "9。"],
+                "{label} must not glue"
+            );
+        }
+        let untimed = glue_asr_split_digits(vec![
+            WordTokenDto::untimed("1"),
+            WordTokenDto::untimed("4歳"),
+        ]);
+        assert_eq!(
+            untimed.iter().map(|w| w.word.as_str()).collect::<Vec<_>>(),
+            ["1", "4歳"]
+        );
+    }
+
+    #[test]
+    fn glue_blocks_terminal_and_enumeration_punct_and_keeps_internal_gap() {
+        // 左侧终止标点与顿号禁止跨边界拼接。
+        for left in ["1。", "1！", "1？", "1!", "1?", "1、"] {
+            let out = glue_asr_split_digits(vec![t(0.0, 0.2, left), t(0.22, 0.4, "2")]);
+            assert_eq!(
+                out.iter().map(|w| w.word.as_str()).collect::<Vec<_>>(),
+                [left, "2"],
+                "must not glue across {left}"
+            );
+        }
+        // 间隔 20 / 900 / 20 ms：分别拼成 ["15", "00人"] 且保留 900 ms 间隙。
+        let split = glue_asr_split_digits(vec![
+            t(0.0, 0.1, "1"),
+            t(0.12, 0.22, "5"),
+            t(1.12, 1.22, "0"),
+            t(1.24, 1.34, "0人"),
+        ]);
+        assert_eq!(
+            split.iter().map(|w| w.word.as_str()).collect::<Vec<_>>(),
+            ["15", "00人"]
+        );
+        let gap_ms = ((split[1].start - split[0].end) * 1000.0).round() as i64;
+        assert_eq!(gap_ms, 900);
     }
 }

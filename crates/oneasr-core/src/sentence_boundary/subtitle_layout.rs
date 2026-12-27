@@ -61,6 +61,16 @@ fn pause_inside_weight(pause: f64, rhythm: RhythmConfig) -> f64 {
     base + extra
 }
 
+#[inline]
+fn is_strong_pause(pause_sec: f64, rhythm: RhythmConfig) -> bool {
+    if !pause_sec.is_finite() || !rhythm.pause_strong.is_finite() {
+        return false;
+    }
+    // 比较时统一就近取整到微秒，避免 33.15 - 32.00 = 1.1499999999999986 的浮点抖动，
+    // 同时保留小数毫秒阈值（如 1155.2 ms 不会把 1155 ms 误判为强停顿）。
+    (pause_sec * 1_000_000.0).round() >= (rhythm.pause_strong * 1_000_000.0).round()
+}
+
 fn pause_at(words: &[WordTokenDto], i: usize, vad_index: &SpeechSegmentIndex) -> f64 {
     let gap = gap_at(words, i).unwrap_or(0.0);
     let sil = boundary_at(words, i)
@@ -406,7 +416,7 @@ fn is_strong_silence_cut_boundary(
     };
 
     let pause = pause_at(words, i, vad_index);
-    let strong_pause = pause >= rhythm.pause_strong;
+    let strong_pause = is_strong_pause(pause, rhythm);
     let min_side = if profile.is_char_based() { 6.0 } else { 4.0 };
     if !strong_pause && (left_units < min_side || right_units < min_side) {
         return false;
@@ -700,6 +710,36 @@ impl SpanBudget {
     }
 }
 
+fn subspan_has_strong_candidate(
+    words: &[WordTokenDto],
+    sub_start: usize,
+    sub_end: usize,
+    profile: &dyn LanguageProfile,
+    vad_index: &SpeechSegmentIndex,
+    sub_prefix: &[f64],
+    rhythm: RhythmConfig,
+) -> bool {
+    let sub_n = sub_end.saturating_sub(sub_start) + 1;
+    if sub_n < 2 {
+        return false;
+    }
+    let total = sub_prefix[sub_n];
+    (1..sub_n).any(|k| {
+        let boundary_idx = sub_start + k - 1;
+        // 要求同一边界同时达到强停顿且通过资格检查，避免普通停顿或逗号子段误进 Force DP。
+        is_strong_pause(pause_at(words, boundary_idx, vad_index), rhythm)
+            && is_strong_silence_cut_boundary(
+                words,
+                boundary_idx,
+                profile,
+                vad_index,
+                sub_prefix[k],
+                total - sub_prefix[k],
+                rhythm,
+            )
+    })
+}
+
 fn dp_split_span(
     words: &[WordTokenDto],
     start: usize,
@@ -794,15 +834,24 @@ fn dp_split_span(
                 let sub_units = prefix[b] - prefix[a];
                 let sub_chars = char_of(a, b - 1);
                 let sub_duration = words_duration(words, start + a, start + b - 1).unwrap_or(0.0);
-                let still_over = sub_units > hard.max_unit
-                    || (hard.char_limited() && sub_chars > hard.char)
-                    || sub_duration > budget.max_duration;
-                if !still_over {
-                    continue;
-                }
                 let mut sub_prefix = vec![0.0_f64; sub_n + 1];
                 for k in 0..sub_n {
                     sub_prefix[k + 1] = prefix[a + k + 1] - prefix[a];
+                }
+                let exceeds_budget = sub_units > hard.max_unit
+                    || (hard.char_limited() && sub_chars > hard.char)
+                    || sub_duration > budget.max_duration;
+                let contains_strong_candidate = subspan_has_strong_candidate(
+                    words,
+                    start + a,
+                    start + b - 1,
+                    profile,
+                    vad_index,
+                    &sub_prefix,
+                    rhythm,
+                );
+                if !(exceeds_budget || contains_strong_candidate) {
+                    continue;
                 }
                 let mut sub_byte = vec![0usize; sub_n + 1];
                 let mut acc = 0usize;
@@ -1669,5 +1718,44 @@ mod tests {
             cut_indices.contains(&1) && cut_indices.contains(&2),
             "must not swallow 1.8s silence around short word: {cut_indices:?}"
         );
+    }
+
+    #[test]
+    fn strong_pause_rounds_to_microseconds_for_short_sides_and_fractional_ms_thresholds() {
+        let profile = super::super::profile::profile_for_lang("en");
+        let vad = SpeechSegmentIndex::new(vec![(0.0, 40.0)]);
+        // 左词结束于 32.00 s，33.15 - 32.00 在浮点下为 1.1499999999999986。
+        let words = vec![
+            WordTokenDto {
+                start: 31.5,
+                end: 32.0,
+                word: "Alpha".into(),
+            },
+            WordTokenDto {
+                start: 33.15,
+                end: 33.65,
+                word: "beta".into(),
+            },
+        ];
+        let rhythm = RhythmConfig {
+            pause_break: 0.65,
+            pause_strong: 1.15,
+        };
+        assert!(is_strong_silence_cut_boundary(
+            &words,
+            0,
+            profile.as_ref(),
+            &vad,
+            1.0,
+            1.0,
+            rhythm,
+        ));
+        // 阈值 1155.2 ms（722 ms * 1.6）必须拒绝 1155 ms、接受 1156 ms。
+        let frac_rhythm = RhythmConfig {
+            pause_break: 0.65,
+            pause_strong: 1.1552,
+        };
+        assert!(!is_strong_pause(1.155, frac_rhythm));
+        assert!(is_strong_pause(1.156, frac_rhythm));
     }
 }

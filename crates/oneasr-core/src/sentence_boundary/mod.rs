@@ -159,6 +159,10 @@ pub fn build_source_sentences_from_words(
     }
     let spans =
         merge_watchability_spans(&normalized_words, &spans, &*profile, preset, &hard_indices);
+    debug_assert!(
+        protected_cuts_preserved(&hard_indices, &spans, normalized_words.len()),
+        "protected hard boundary missing from final spans"
+    );
     let split_points = split_points_from_spans(&spans, &split_points, &hard_indices);
 
     let translation_sentences = build_sentences_from_word_spans(&normalized_words, &spans);
@@ -263,6 +267,18 @@ fn split_reason_priority(reason: types::SplitReason) -> u8 {
         types::SplitReason::VadGap => 1,
         types::SplitReason::SubtitleLayout => 2,
     }
+}
+
+fn protected_cuts_preserved(
+    hard_indices: &std::collections::HashSet<usize>,
+    spans: &[(usize, usize)],
+    word_count: usize,
+) -> bool {
+    let final_ends: std::collections::HashSet<usize> = spans.iter().map(|(_, end)| *end).collect();
+    hard_indices
+        .iter()
+        .filter(|&&idx| idx + 1 < word_count)
+        .all(|idx| final_ends.contains(idx))
 }
 
 fn split_points_from_spans(

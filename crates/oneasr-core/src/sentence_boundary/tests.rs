@@ -1015,14 +1015,40 @@ fn japanese_te_kudasai_stays_together() {
 
 #[test]
 fn asr_split_digits_are_glued_before_layout() {
-    let words = ["自称", "1", "4歳", "です"]
-        .iter()
-        .enumerate()
-        .map(|(i, t)| w(i, t))
-        .collect::<Vec<_>>();
+    // 紧邻正例显式给时间（间隔 40 ms <= 80 ms）；通用辅助函数 w() 的 200 ms 间隔不再允许拼接。
+    let words = vec![
+        WordTokenDto {
+            start: 0.0,
+            end: 0.2,
+            word: "自称".into(),
+        },
+        WordTokenDto {
+            start: 0.24,
+            end: 0.34,
+            word: "1".into(),
+        },
+        WordTokenDto {
+            start: 0.38,
+            end: 0.6,
+            word: "4歳".into(),
+        },
+        WordTokenDto {
+            start: 0.64,
+            end: 0.85,
+            word: "です".into(),
+        },
+    ];
     let response =
         build_source_sentences_from_words(request_with_lang_and_preset(words, "ja", "standard"))
             .expect("step2");
+    assert_eq!(
+        response
+            .words
+            .iter()
+            .map(|w| w.word.as_str())
+            .collect::<Vec<_>>(),
+        vec!["自称", "14歳", "です"]
+    );
     let joined = response
         .translation_sentences
         .iter()
@@ -2822,4 +2848,278 @@ fn vad_silence_overlap_handles_off_center_and_multi_gaps() {
     assert_eq!(idx.silence_overlap_sec(2.0, 2.0), 0.0);
     assert_eq!(idx.silence_overlap_sec(0.5, 1.0), 0.0);
     assert_eq!(idx.silence_overlap_sec(1.2, 1.5), 0.0);
+}
+
+#[test]
+fn p0_e7_digits_across_terminal_punct_and_long_silence_stay_split() {
+    // E7：1。 与 2。 相隔 3.5 s，精修开启时绝不能在归一化阶段并成一个 token。
+    let words = vec![
+        WordTokenDto {
+            start: 0.0,
+            end: 0.4,
+            word: "1。".into(),
+        },
+        WordTokenDto {
+            start: 3.9,
+            end: 4.5,
+            word: "2。".into(),
+        },
+    ];
+    let mut req = request_with_vad(words, "zh", "standard", vec![(0.0, 0.45), (3.85, 4.55)]);
+    req.vad_refine = true;
+    let response = build_source_sentences_from_words(req).expect("step2 should build sentences");
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(texts, vec!["1。", "2。"]);
+}
+
+#[test]
+fn p0_e6_force_subspan_recomputes_when_containing_strong_candidate() {
+    // E6：整句 > 6.5 s 触发 Force 预切；逗号子段仅 4.47 s（未超预算）但内含
+    // 1.89 s 强停顿候选，必须重新进入 DP 拆开。
+    let raw = [
+        ("Okay,", 0.0, 0.27),
+        ("so", 2.16, 2.52),
+        ("we", 2.54, 2.68),
+        ("have", 2.68, 3.17),
+        ("bullish", 3.53, 3.79),
+        ("POIs,", 3.79, 4.47),
+        ("bullish", 4.72, 5.07),
+        ("five", 5.08, 5.27),
+        ("minute", 5.27, 5.56),
+        ("FVG,", 5.65, 6.36),
+        ("ready.", 6.40, 6.90),
+    ];
+    let words: Vec<WordTokenDto> = raw
+        .iter()
+        .map(|(t, s, e)| WordTokenDto {
+            start: *s,
+            end: *e,
+            word: (*t).to_string(),
+        })
+        .collect();
+    let response = build_source_sentences_from_words(request_with_vad(
+        words,
+        "en",
+        "standard",
+        vec![(0.0, 0.4), (2.1, 3.2), (3.5, 4.5), (4.7, 7.0)],
+    ))
+    .expect("step2 should build sentences");
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(
+        texts[0], "Okay,",
+        "strong pause inside subspan must split: {texts:?}"
+    );
+    assert!(
+        texts[1].starts_with("so we have bullish POIs,"),
+        "clause after pause should start next cue: {texts:?}"
+    );
+}
+
+#[test]
+fn p0_r7_force_subspan_requires_strong_pause_on_same_eligible_boundary() {
+    // R7 最小复现：整段 > 6.5 s，逗号前子段在预算内；只有同一边界同时满足
+    // >= pause_strong (1150 ms) 且通过资格检查时才触发 Force 子段重算。
+    let run_case = |delta_gap_sec: f64| -> Vec<String> {
+        let raw_words = [
+            "Alpha",
+            "beta",
+            "gamma",
+            "delta",
+            "echo",
+            "foxtrot",
+            "golf",
+            "hotel,",
+            "india",
+            "kilo",
+            "mike",
+            "november.",
+        ];
+        let mut t = 0.0;
+        let mut words = Vec::with_capacity(raw_words.len());
+        for w in raw_words {
+            let start = t;
+            let end = start + 0.5;
+            words.push(WordTokenDto {
+                start,
+                end,
+                word: w.to_string(),
+            });
+            t = end
+                + if w == "delta" {
+                    delta_gap_sec
+                } else if w == "hotel," {
+                    0.2
+                } else {
+                    0.0
+                };
+        }
+        let response = build_source_sentences_from_words(request_with_vad(
+            words,
+            "en",
+            "standard",
+            vec![(0.0, t + 1.0)],
+        ))
+        .expect("step2 should build sentences");
+        response
+            .translation_sentences
+            .into_iter()
+            .map(|s| s.text)
+            .collect()
+    };
+
+    let below = run_case(1.149);
+    assert_eq!(
+        below.len(),
+        2,
+        "1149 ms ordinary pause must not trigger Force subspan: {below:?}"
+    );
+    let at_threshold = run_case(1.150);
+    assert_eq!(
+        at_threshold.len(),
+        3,
+        "1150 ms strong pause must trigger Force subspan: {at_threshold:?}"
+    );
+}
+
+#[test]
+fn p0_r9_strong_pause_threshold_is_offset_invariant_for_gap_and_vad() {
+    // R9：同一段话整体偏移 0 s 或 30 s 时，纯词间隔与「850 ms 词间隔 + 目标长度 VAD 静音」
+    // 在 1149 / 1150 / 1151 ms 处必须得到完全一致的 word_end。
+    let raw_words = [
+        "Alpha",
+        "beta",
+        "gamma",
+        "delta",
+        "echo",
+        "foxtrot",
+        "golf",
+        "hotel,",
+        "india",
+        "kilo",
+        "mike",
+        "november.",
+    ];
+    for offset_ms in [0_i64, 30_000_i64] {
+        for use_vad_silence in [false, true] {
+            for (target_gap_ms, expected_ends) in [
+                (1_149_i64, vec![7usize, 11]),
+                (1_150_i64, vec![3usize, 7, 11]),
+                (1_151_i64, vec![3usize, 7, 11]),
+            ] {
+                let mut t_ms = offset_ms;
+                let mut words = Vec::with_capacity(raw_words.len());
+                let mut delta_end_ms = 0_i64;
+                for w in raw_words {
+                    let start_ms = t_ms;
+                    let end_ms = start_ms + 500;
+                    words.push(WordTokenDto {
+                        start: start_ms as f64 / 1000.0,
+                        end: end_ms as f64 / 1000.0,
+                        word: w.to_string(),
+                    });
+                    if w == "delta" {
+                        delta_end_ms = end_ms;
+                    }
+                    t_ms = end_ms
+                        + if w == "delta" {
+                            if use_vad_silence { 850 } else { target_gap_ms }
+                        } else if w == "hotel," {
+                            200
+                        } else {
+                            0
+                        };
+                }
+                let vad = if use_vad_silence {
+                    // 词间 gap 固定 850 ms，中点在 delta_end_ms + 425；静音居中覆盖目标长度。
+                    let mid_ms = delta_end_ms + 425;
+                    let sil_start_ms = mid_ms - target_gap_ms / 2;
+                    let sil_end_ms = sil_start_ms + target_gap_ms;
+                    vec![
+                        (offset_ms as f64 / 1000.0, sil_start_ms as f64 / 1000.0),
+                        (sil_end_ms as f64 / 1000.0, (t_ms + 1_000) as f64 / 1000.0),
+                    ]
+                } else {
+                    vec![(offset_ms as f64 / 1000.0, (t_ms + 1_000) as f64 / 1000.0)]
+                };
+                let response = build_source_sentences_from_words(request_with_vad(
+                    words, "en", "standard", vad,
+                ))
+                .expect("step2 should build sentences");
+                let ends: Vec<usize> = response
+                    .translation_sentences
+                    .iter()
+                    .map(|s| s.word_end)
+                    .collect();
+                assert_eq!(
+                    ends, expected_ends,
+                    "offset_ms={offset_ms} use_vad_silence={use_vad_silence} target_gap_ms={target_gap_ms}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn p0_r7_strong_pause_on_ineligible_boundary_does_not_combine_with_other_boundary() {
+    // 若强停顿落在不可切边界（如开括号后），不能与另一处仅满足普通停顿的边界拼成放行条件。
+    let raw_words = [
+        "Alpha",
+        "beta",
+        "gamma",
+        "delta",
+        "echo",
+        "(",
+        "foxtrot",
+        "golf",
+        "hotel,",
+        "india",
+        "kilo",
+        "mike",
+        "november.",
+    ];
+    let mut t = 0.0;
+    let mut words = Vec::with_capacity(raw_words.len());
+    for w in raw_words {
+        let start = t;
+        let end = start + 0.45;
+        words.push(WordTokenDto {
+            start,
+            end,
+            word: w.to_string(),
+        });
+        t = end
+            + match w {
+                // delta -> echo 仅普通停顿 0.85 s（合格但 < pause_strong）
+                "delta" => 0.85,
+                // ( -> foxtrot 为强停顿 1.30 s（但开括号后不可切）
+                "(" => 1.30,
+                "hotel," => 0.20,
+                _ => 0.0,
+            };
+    }
+    let response = build_source_sentences_from_words(request_with_vad(
+        words,
+        "en",
+        "standard",
+        vec![(0.0, t + 1.0)],
+    ))
+    .expect("step2 should build sentences");
+    let texts: Vec<&str> = response
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(
+        texts.len(),
+        2,
+        "ineligible strong pause must not combine with separate ordinary pause: {texts:?}"
+    );
 }
