@@ -11,19 +11,15 @@ use std::{collections::HashSet, fs, path::Path};
 pub enum PresetCategory {
     #[default]
     All,
-    Landscape,
-    Vertical,
     Mine,
 }
 
 impl PresetCategory {
-    pub const ALL: [Self; 4] = [Self::All, Self::Landscape, Self::Vertical, Self::Mine];
+    pub const ALL: [Self; 2] = [Self::All, Self::Mine];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::All => "all",
-            Self::Landscape => "landscape",
-            Self::Vertical => "vertical",
             Self::Mine => "mine",
         }
     }
@@ -107,22 +103,6 @@ impl PresetUiPrefs {
             false
         }
     }
-
-    /// 分类过滤：收藏与我的都包含自定义预设，避免空分类无入口。
-    pub fn matches(
-        &self,
-        category: PresetCategory,
-        id: &str,
-        builtin: bool,
-        vertical: bool,
-    ) -> bool {
-        match category {
-            PresetCategory::All => true,
-            PresetCategory::Landscape => builtin && !vertical,
-            PresetCategory::Vertical => builtin && vertical,
-            PresetCategory::Mine => !builtin || self.is_favorite(id),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -162,16 +142,16 @@ mod tests {
         assert!(!prefs.toggle_favorite("cinema"));
         assert!(prefs.toggle_favorite("cinema"));
         assert!(prefs.is_favorite("cinema"));
-        prefs.set_category(PresetCategory::Vertical);
+        prefs.set_category(PresetCategory::Mine);
 
         prefs.save_to(&path).unwrap();
         let back = PresetUiPrefs::load_from(&path);
         assert_eq!(back, prefs);
-        assert!(back.matches(PresetCategory::Vertical, "vertical", true, true));
-        assert!(!back.matches(PresetCategory::Vertical, "cinema", true, false));
-        assert!(back.matches(PresetCategory::Mine, "user-1", false, false));
-        assert!(back.matches(PresetCategory::Mine, "cinema", true, false));
-        assert!(!back.matches(PresetCategory::Mine, "streaming", true, false));
+        assert_eq!(back.category(), PresetCategory::Mine);
+        assert!(back.is_favorite("cinema"));
+        assert!(!back.is_favorite("streaming"));
+        assert_eq!(PresetCategory::from_id("vertical"), None);
+        assert_eq!(PresetCategory::from_id("landscape"), None);
     }
 
     #[test]

@@ -141,6 +141,7 @@ pub(crate) fn render_subtitle_overlay(
     preview_family: &str,
     dimensions: Option<(u32, u32)>,
 ) -> AnyElement {
+    let style = &oneasr_core::subtitle::styled::style_for_video(style, dimensions);
     let m = overlay_metrics(style, rect);
     let layer = div()
         .id("se-subtitle-overlay")
@@ -166,8 +167,8 @@ pub(crate) fn render_subtitle_overlay(
         1 => layer.items_center().text_center(),
         _ => layer.items_end().text_right(),
     };
-    use oneasr_core::subtitle::styled::{insert_breaks, portrait_breaks};
-    let breaks = portrait_breaks(&cue.text, style, dimensions);
+    use oneasr_core::subtitle::styled::{insert_breaks, video_line_breaks};
+    let breaks = video_line_breaks(&cue.text, style, dimensions);
     let text_content = insert_breaks(&cue.text, &breaks);
     let range = range.map(|r| {
         r.start + breaks.partition_point(|&p| p <= r.start)

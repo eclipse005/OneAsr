@@ -542,9 +542,7 @@ pub mod L {
     pub const SCENE_MORE: Str = Str::new("更多预设", "More presets");
     pub const SCENE_LESS: Str = Str::new("收起", "Collapse");
     pub const SCENE_ALL: Str = Str::new("全部", "All");
-    pub const SCENE_WIDE: Str = Str::new("横屏", "Landscape");
-    pub const SCENE_TALL: Str = Str::new("竖屏", "Portrait");
-    pub const SCENE_MINE: Str = Str::new("我的", "Mine");
+    pub const SCENE_MINE: Str = Str::new("收藏与自定义", "Favorites & custom");
     pub const SCENE_ADD: Str = Str::new("收藏预设", "Favorite preset");
     pub const SCENE_REMOVE: Str = Str::new("取消收藏", "Remove favorite");
     pub const SCENE_SAMPLE: Str = Str::new("看见星空", "Starry sky");
@@ -552,7 +550,7 @@ pub mod L {
     pub const SE_PRESET_VARIETY: Str = Str::new("综艺娱乐", "Variety");
     pub const SE_PRESET_NEON: Str = Str::new("霓虹青光", "Neon cyan");
     pub const SE_PRESET_DOC: Str = Str::new("纪录片", "Documentary");
-    pub const SE_PRESET_VERTICAL: Str = Str::new("竖屏短视频", "Short video");
+    pub const SE_PRESET_VERTICAL: Str = Str::new("短视频", "Short video");
     pub const SE_USER_PRESETS: Str = Str::new("自定义预设", "Custom presets");
     pub const SE_PRESET_SAVE: Str = Str::new("存为预设", "Save preset");
     pub const SE_PRESET_NAME_PH: Str = Str::new("输入预设名称", "Preset name");

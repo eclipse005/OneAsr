@@ -386,14 +386,16 @@ fn toolbar_dirty_pill(ink: &crate::design::Ink, progress: f32) -> AnyElement {
         .into_any_element()
 }
 
+fn toolbar_icon(id: &'static str, icon: IconName, label: &'static str) -> btn::OneAsrButton {
+    btn::icon(id, icon, label).small().w(px(26.)).h(px(26.))
+}
+
 fn toolbar_close_button(cx: &mut Context<OneAsrApp>) -> AnyElement {
-    btn::icon(
+    toolbar_icon(
         "se-close-subtitle",
         IconName::Close,
         t(L::SE_CLOSE_SUBTITLE),
     )
-    .small()
-    .tooltip(t(L::SE_CLOSE_SUBTITLE))
     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
         this.request_close_subtitle(window, cx);
     }))
@@ -402,22 +404,17 @@ fn toolbar_close_button(cx: &mut Context<OneAsrApp>) -> AnyElement {
 
 fn toolbar_style_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let inspector_open = app.style_state().inspector_open;
-    btn::secondary("se-style-toggle")
-        .when(!inspector_open, |b| {
-            b.bg(ink(cx).surface).border_color(ink(cx).control)
-        })
-        .small()
-        .w(px(26.0))
-        .h(px(26.0))
-        .icon(IconName::SlidersHorizontal)
-        .accessibility_label(t(L::SE_STYLE_TOGGLE))
-        .tooltip(t(L::SE_STYLE_TOGGLE))
-        .selected(inspector_open)
-        .toggled(inspector_open)
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.toggle_style_inspector(window, cx);
-        }))
-        .into_any_element()
+    toolbar_icon(
+        "se-style-toggle",
+        IconName::SlidersHorizontal,
+        t(L::SE_STYLE_TOGGLE),
+    )
+    .selected(inspector_open)
+    .toggled(inspector_open)
+    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+        this.toggle_style_inspector(window, cx);
+    }))
+    .into_any_element()
 }
 
 fn multi_select_actions(
@@ -447,7 +444,7 @@ fn multi_select_actions(
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(space::S1))
+        .gap(px(space::S2))
         .child(
             btn::ghost("se-merge-selected")
                 .small()
@@ -505,7 +502,6 @@ fn multi_select_actions(
 
 fn single_select_actions(
     app: &OneAsrApp,
-    ink: &crate::design::Ink,
     selection_count: usize,
     selected: Option<usize>,
     merge_available: bool,
@@ -524,20 +520,13 @@ fn single_select_actions(
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(space::S1))
+        .gap(px(space::S2))
         .child(
-            btn::secondary("se-add-cue")
-                .bg(ink.surface)
-                .border_color(ink.control)
-                .small()
-                .w(px(26.0))
-                .h(px(26.0))
-                .icon(IconName::Plus)
-                .accessibility_label(t(L::SE_ADD_CUE))
-                .tooltip(t(L::SE_ADD_CUE))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            toolbar_icon("se-add-cue", IconName::Plus, t(L::SE_ADD_CUE)).on_click(cx.listener(
+                |this, _: &ClickEvent, window, cx| {
                     this.subtitle_add_cue(window, cx);
-                })),
+                },
+            )),
         )
         .child(cue_op_button(
             btn::danger_ghost("se-delete-cue"),
@@ -571,7 +560,6 @@ fn single_select_actions(
 
 fn toolbar_actions(
     app: &OneAsrApp,
-    ink: &crate::design::Ink,
     selection_count: usize,
     selected: Option<usize>,
     merge_available: bool,
@@ -581,7 +569,7 @@ fn toolbar_actions(
     let inner = if selection_count >= 2 {
         multi_select_actions(app, merge_available, cx)
     } else {
-        single_select_actions(app, ink, selection_count, selected, merge_available, cx)
+        single_select_actions(app, selection_count, selected, merge_available, cx)
     };
     // 与详情检查器同一口径：单选/多选模式切换只从 72% 轻淡入，底色与几何不动。
     let progress = motion::enter_progress(
@@ -676,9 +664,7 @@ fn build_tools_menu(
 }
 
 fn tools_menu_button(app_entity: Entity<OneAsrApp>, selection_count: usize) -> AnyElement {
-    btn::icon("se-tools-menu", IconName::Ellipsis, t(L::SE_TOOLS))
-        .small()
-        .tooltip(t(L::SE_TOOLS))
+    toolbar_icon("se-tools-menu", IconName::Ellipsis, t(L::SE_TOOLS))
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             build_tools_menu(app_entity.clone(), selection_count, menu)
         })
@@ -723,15 +709,7 @@ fn render_toolbar(
     } else {
         selected.is_some_and(|ix| ix + 1 < state.doc.len())
     };
-    let actions = toolbar_actions(
-        app,
-        ink,
-        selection_count,
-        selected,
-        merge_available,
-        window,
-        cx,
-    );
+    let actions = toolbar_actions(app, selection_count, selected, merge_available, window, cx);
     let tools = tools_menu_button(cx.entity(), selection_count);
     let edit_hint = i18n::se_editing_hint(
         &keymap::shortcut_hint("cue-continue-prev", &app.settings().keybindings),
@@ -743,8 +721,7 @@ fn render_toolbar(
         t(L::SC_SHEET_TITLE),
         keymap::shortcut_hint("shortcuts-toggle", &app.settings().keybindings)
     );
-    let shortcuts_button = btn::icon("se-shortcuts", IconName::Keyboard, t(L::SC_SHEET_TITLE))
-        .small()
+    let shortcuts_button = toolbar_icon("se-shortcuts", IconName::Keyboard, t(L::SC_SHEET_TITLE))
         .tooltip(shortcuts_tip)
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.toggle_shortcut_sheet(window, cx);

@@ -18,6 +18,8 @@
 /dll
 # User preferences (local machine paths)
 /settings.json
+/subtitle_presets.json
+/subtitle_presets_ui.json
 # 用户自己的热词库（词表 + 组名），与 settings.json 同目录、同性质：
 # 开发期从仓库目录直接跑（app_root = 仓库根）会落在这里，别误提交
 /hotword.json

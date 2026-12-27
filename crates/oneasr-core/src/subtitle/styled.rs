@@ -356,20 +356,10 @@ impl AssStyle {
 /// 场景预设：字幕页检查器里的一组快捷样式。id 稳定（界面文案按 id 查双语表，
 /// 不把中文名写进 core）。
 ///
-/// 12 套场景预设并列可选，按画幅分横屏（landscape）与竖屏（vertical）；
-/// 旧 id（`box` / `gold` / `large` / `top` / `neon`）保留为只读兼容别名，
-/// 既有文档与用户样式仍能按原 id 读回，不改写任何存档。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PresetOrientation {
-    Landscape,
-    Vertical,
-}
-
+/// 画幅只参与排版和推荐顺序，场景本身不区分横竖屏。
 #[derive(Debug, Clone, Copy)]
 pub struct AssPreset {
     pub id: &'static str,
-    /// 画幅分类（用于「全部 / 横屏 / 竖屏」选择器）。
-    pub orientation: PresetOrientation,
     pub style: fn() -> AssStyle,
 }
 
@@ -379,7 +369,7 @@ impl AssPreset {
     }
 }
 
-/// 字号与位置以 PlayRes 1920×1080 计量：竖屏场景偏大字号并抬高底部留白，
+/// 字号与位置以 PlayRes 1920×1080 计量：短视频抬高底部留白，
 /// 横屏场景按观看距离控制字号、描边、阴影与底色。
 fn preset_classic() -> AssStyle {
     AssStyle {
@@ -463,18 +453,18 @@ fn preset_online() -> AssStyle {
 fn preset_vertical() -> AssStyle {
     AssStyle {
         font_name: "Noto Sans SC".into(),
-        font_size: 88.0,
+        font_size: 62.0,
         bold: true,
         primary: WHITE,
         karaoke_enabled: true,
         karaoke_color: [0xFF, 0xE0, 0x59, 0xFF],
         outline_color: [0x12, 0x12, 0x16, 0xFF],
-        outline_width: 5.0,
+        outline_width: 3.5,
         shadow: 2.0,
         shadow_color: SHADOW_DARK,
-        margin_h: 90.0,
+        margin_h: 64.0,
         // 竖屏底部操作区占位：避开平台按钮与评论区。
-        margin_v: 190.0,
+        margin_v: 156.0,
         ..AssStyle::default()
     }
 }
@@ -482,13 +472,13 @@ fn preset_vertical() -> AssStyle {
 fn preset_talking() -> AssStyle {
     AssStyle {
         font_name: "Smiley Sans Oblique".into(),
-        font_size: 80.0,
+        font_size: 66.0,
         bold: false,
         primary: WHITE,
         karaoke_enabled: true,
         karaoke_color: [0x5B, 0xF3, 0xFF, 0xFF],
         outline_color: [0x18, 0x16, 0x26, 0xFF],
-        outline_width: 4.5,
+        outline_width: 3.5,
         shadow: 2.5,
         shadow_color: [0x00, 0x00, 0x00, 0xC8],
         margin_h: 54.0,
@@ -500,13 +490,13 @@ fn preset_talking() -> AssStyle {
 fn preset_variety() -> AssStyle {
     AssStyle {
         font_name: "Smiley Sans Oblique".into(),
-        font_size: 82.0,
+        font_size: 68.0,
         bold: false,
         primary: [0xFF, 0xE1, 0x36, 0xFF],
         karaoke_enabled: true,
         karaoke_color: [0x4A, 0xF0, 0xFF, 0xFF],
         outline_color: [0x1D, 0x14, 0x38, 0xFF],
-        outline_width: 6.0,
+        outline_width: 4.0,
         shadow: 3.0,
         shadow_color: [0x00, 0x00, 0x00, 0xCC],
         margin_v: 76.0,
@@ -572,13 +562,13 @@ fn preset_vlog() -> AssStyle {
 fn preset_karaoke() -> AssStyle {
     AssStyle {
         font_name: "Montserrat".into(),
-        font_size: 76.0,
+        font_size: 66.0,
         bold: true,
         primary: WHITE,
         karaoke_enabled: true,
         karaoke_color: [0xFF, 0x4E, 0xA6, 0xFF],
         outline_color: [0x18, 0x10, 0x28, 0xFF],
-        outline_width: 5.0,
+        outline_width: 3.5,
         shadow: 3.0,
         shadow_color: [0x00, 0x00, 0x00, 0xCC],
         margin_v: 92.0,
@@ -590,62 +580,50 @@ fn preset_karaoke() -> AssStyle {
 pub const PRESETS: &[AssPreset] = &[
     AssPreset {
         id: "classic",
-        orientation: PresetOrientation::Landscape,
         style: preset_classic,
     },
     AssPreset {
         id: "streaming",
-        orientation: PresetOrientation::Landscape,
         style: preset_streaming,
     },
     AssPreset {
         id: "cinema",
-        orientation: PresetOrientation::Landscape,
         style: preset_cinema,
     },
     AssPreset {
         id: "doc",
-        orientation: PresetOrientation::Landscape,
         style: preset_doc,
     },
     AssPreset {
         id: "online",
-        orientation: PresetOrientation::Landscape,
         style: preset_online,
     },
     AssPreset {
         id: "vertical",
-        orientation: PresetOrientation::Vertical,
         style: preset_vertical,
     },
     AssPreset {
         id: "talking",
-        orientation: PresetOrientation::Vertical,
         style: preset_talking,
     },
     AssPreset {
         id: "variety",
-        orientation: PresetOrientation::Landscape,
         style: preset_variety,
     },
     AssPreset {
         id: "course",
-        orientation: PresetOrientation::Landscape,
         style: preset_course,
     },
     AssPreset {
         id: "news",
-        orientation: PresetOrientation::Landscape,
         style: preset_news,
     },
     AssPreset {
         id: "vlog",
-        orientation: PresetOrientation::Landscape,
         style: preset_vlog,
     },
     AssPreset {
         id: "karaoke",
-        orientation: PresetOrientation::Vertical,
         style: preset_karaoke,
     },
 ];
@@ -814,70 +792,111 @@ pub fn recommended_preset_order(
     ids
 }
 
-/// 竖屏场景的 ASS 安全行宽（PlayRes 单位）：PlayResY=1080 恒定，
-/// 竖屏视频等比缩放后的画布横宽只有 1080×w/h，再留 8% 两侧安全边距。
-/// 预览与 ASS/压制共用这一宽度，保证换行一致；横屏或未关联视频返回 `None`。
-pub fn safe_line_width(dimensions: Option<(u32, u32)>) -> Option<f32> {
-    let (w, h) = dimensions?;
-    if w == 0 || h == 0 || u64::from(w) * 100 >= u64::from(h) * 85 {
-        return None;
-    }
-    let width = PLAY_RES_Y as f32 * w as f32 / h as f32 * 0.84;
-    Some(width.clamp(240.0, PLAY_RES_X as f32))
+/// 样式参数以短边 1080 为基准。只在渲染时换算到高度固定的 ASS 画布，
+/// 保留文档里的字号和手调参数，避免换视频、反复保存造成累积缩放。
+pub fn style_for_video(style: &AssStyle, dimensions: Option<(u32, u32)>) -> AssStyle {
+    let mut out = style.clone();
+    let Some((w, h)) = dimensions.filter(|&(w, h)| w > 0 && w < h) else {
+        return out;
+    };
+    let scale = w as f32 / h as f32;
+    out.font_size = (style.font_size * scale).round().max(1.);
+    out.margin_h = (style.margin_h * scale).round();
+    // 底距仍以画面高度为基准，避免字幕压到短视频底部的操作区域。
+    out.outline_width *= scale;
+    out.shadow *= scale;
+    out.background.padding_x *= scale;
+    out.background.padding_y *= scale;
+    out.background.radius *= scale;
+    out
 }
 
-/// 竖屏排版只在显示时插入软换行。位置为原文 UTF-8 字节偏移，逐词着色和
+/// 每个手动换行之间独立排版。按剩余行宽的平方惩罚参差，避免末行只剩一两个字。
+/// 优先在标点或词间断开。极长单词无处可断时仍允许折行，不裁掉正文。
+fn wrap_dialogue(line: &str, capacity: f32, offset: usize, breaks: &mut Vec<usize>) {
+    if line.chars().map(char_width_em).sum::<f32>() <= capacity {
+        return;
+    }
+    let chars: Vec<_> = line.char_indices().collect();
+    let n = chars.len();
+    let mut cost = vec![f32::INFINITY; n + 1];
+    let mut next = vec![n; n];
+    cost[n] = 0.;
+    for i in (0..n).rev() {
+        let mut used = 0.;
+        for j in i..n {
+            let ch = chars[j].1;
+            used += char_width_em(ch);
+            if used > capacity && j > i {
+                break;
+            }
+            let penalty = if j + 1 == n {
+                0.
+            } else {
+                let after = chars[j + 1].1;
+                if after.is_whitespace()
+                    || "，。！？；：、…）》】”’.,!?:;".contains(after)
+                    || "（《【“‘".contains(ch)
+                    || ch.is_ascii_alphanumeric() && after.is_ascii_alphanumeric()
+                {
+                    10000.
+                } else if "。！？；!?;".contains(ch) {
+                    0.
+                } else if "，、：,:".contains(ch) || ch.is_whitespace() {
+                    5.
+                } else {
+                    12.
+                }
+            };
+            let score = cost[j + 1] + (capacity - used).powi(2) + penalty;
+            if score < cost[i] {
+                cost[i] = score;
+                next[i] = j + 1;
+            }
+        }
+    }
+    let mut at = next[0];
+    while at < n {
+        breaks.push(offset + chars[at].0);
+        at = next[at];
+    }
+}
+
+/// ASS 固定纵向分辨率，横向跟随视频。已是默认画幅时保留原有输出。
+fn video_canvas_width(dimensions: Option<(u32, u32)>) -> Option<f32> {
+    let (w, h) = dimensions?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some((PLAY_RES_Y as f32 * w as f32 / h as f32).max(1.))
+}
+
+const SAFE_FRACTION: f32 = 0.84;
+pub fn safe_line_width(dimensions: Option<(u32, u32)>) -> Option<f32> {
+    video_canvas_width(dimensions).map(|w| w * SAFE_FRACTION)
+}
+
+/// 用 style_for_video 换算后的样式计算软换行。位置为原文 UTF-8 字节偏移，逐词着色和
 /// ASS 共用，避免改变文档、手动换行和逐词时间戳的关联键。
-pub fn portrait_breaks(text: &str, style: &AssStyle, dimensions: Option<(u32, u32)>) -> Vec<usize> {
-    let Some(safe) = safe_line_width(dimensions) else {
-        return Vec::new();
-    };
+pub fn video_line_breaks(
+    text: &str,
+    style: &AssStyle,
+    dimensions: Option<(u32, u32)>,
+) -> Vec<usize> {
+    // 未关联视频时沿用导出默认的 1920×1080 画布。
+    let safe = safe_line_width(dimensions).unwrap_or(PLAY_RES_X as f32 * SAFE_FRACTION);
     let padding = if style.background_visible() {
         style.background.padding_x
     } else {
         style.outline_width
     };
-    let width = (safe.min(safe / 0.84 - 2.0 * style.margin_h) - 2.0 * padding).max(style.font_size);
+    let width = (safe.min(safe / SAFE_FRACTION - 2.0 * style.margin_h) - 2.0 * padding)
+        .max(style.font_size);
     let mut breaks = Vec::new();
     let mut start = 0;
-    let mut used = 0.;
-    let mut word = 0;
-    let mut word_width = 0.;
-    for (i, ch) in text.char_indices() {
-        if ch == '\n' {
-            start = i + 1;
-            used = 0.;
-            continue;
-        }
-        let w = char_width_em(ch) * style.font_size;
-        if used + w > width && i > start && !ch.is_whitespace() {
-            // 英文优先在词间断行；单词本身太长时才能拆开。
-            if "，。！？；：、…）》】”’.,!?:;".contains(ch)
-                && let Some((prev, last)) = text[..i].char_indices().next_back()
-                && prev > start
-                && !last.is_whitespace()
-            {
-                // 行末标点和前一个字一起移到下一行，避免句号独占一行。
-                breaks.push(prev);
-                used = char_width_em(last) * style.font_size;
-                start = prev;
-            } else if ch.is_ascii_alphanumeric() && word > start && word_width + w <= width {
-                breaks.push(word);
-                used = word_width;
-                start = word;
-            } else {
-                breaks.push(i);
-                used = 0.;
-                start = i;
-            }
-        }
-        used += w;
-        if ch.is_whitespace() || !ch.is_ascii() {
-            word = i + ch.len_utf8();
-            word_width = 0.;
-        } else {
-            word_width += w;
-        }
+    for line in text.split('\n') {
+        wrap_dialogue(line, width / style.font_size, start, &mut breaks);
+        start += line.len() + 1;
     }
     breaks
 }
@@ -924,7 +943,7 @@ pub fn parse_ass_colour(raw: &str) -> Option<Rgba8> {
 /// 没有把字体度量表搬进来（那要按字体逐字查 cmap/advance，是另一个量级）。
 /// 这里按可写性切分：全角（CJK/假名/谚文）1.0em、空格 0.3em、窄字符
 /// （i l j .,:;!'|）0.28em、宽拉丁字母（m w M W）0.85em、其余 0.55em。
-/// 只用来量背景盒——偏差只会让盒子的内边距宽窄几像素，文字本身由 libass
+/// 用来估算折行位置和背景宽度——偏差只会让盒子的内边距宽窄几像素，文字本身由 libass
 /// 按真实字体排版、不会被裁（内边距另有安全量垫底）。界面预览侧的量测另走
 /// GPUI 文本布局量真值（见 GUI 预览），两边都不是拿字符数冒充像素宽。
 fn char_width_em(ch: char) -> f32 {
@@ -1292,7 +1311,7 @@ pub fn render_styled_ass_with_overrides(
     render_styled_ass_for_video(cues, default_style, cue_styles, karaoke, None)
 }
 
-/// 已关联竖屏视频时，按真实画布宽度计算背景位置和软换行。
+/// 已关联视频时，按真实画布宽度计算背景位置和软换行。
 pub fn render_styled_ass_for_video(
     cues: &[Cue],
     default_style: &AssStyle,
@@ -1300,8 +1319,10 @@ pub fn render_styled_ass_for_video(
     karaoke: &dyn Fn(&Cue) -> Option<Arc<[KaraokeSegment]>>,
     dimensions: Option<(u32, u32)>,
 ) -> String {
-    let portrait_width = safe_line_width(dimensions).map(|safe| (safe / 0.84).round() as i64);
-    let canvas_width = portrait_width.unwrap_or(PLAY_RES_X);
+    let video_width = video_canvas_width(dimensions)
+        .map(|width| width.round() as i64)
+        .filter(|&w| w != PLAY_RES_X);
+    let canvas_width = video_width.unwrap_or(PLAY_RES_X);
     let style = default_style.clone().clamped();
     let mut out = String::new();
     out.push_str("[Script Info]\n");
@@ -1315,7 +1336,7 @@ pub fn render_styled_ass_for_video(
     out.push_str(&format!("PlayResY: {PLAY_RES_Y}\n"));
     // 有背景盒时文字不许 libass 自动换行（盒子是按原样行量出来的，
     // 自动换行会让字跑出盒）；纯描边时放开由 libass 断行。
-    let wrap = if portrait_width.is_some() || style.background_visible() {
+    let wrap = if video_width.is_some() || style.background_visible() {
         2
     } else {
         0
@@ -1331,11 +1352,15 @@ pub fn render_styled_ass_for_video(
          Alignment, MarginL, MarginR, MarginV, Encoding\n",
     );
 
+    let style = style_for_video(&style, dimensions);
     out.push_str(&format_style_line("Default", &style));
     let mut styles = vec![style];
     let ids: Vec<_> = emitted(cues)
         .map(|(ix, _)| match cue_styles.get(ix) {
-            Some(Some(s)) => intern_style(&mut styles, s.clone().clamped()),
+            Some(Some(s)) => intern_style(
+                &mut styles,
+                style_for_video(&s.clone().clamped(), dimensions),
+            ),
             _ => 0,
         })
         .collect();
@@ -1353,7 +1378,7 @@ pub fn render_styled_ass_for_video(
         let style = &styles[id];
         let name = &names[id];
         let q = match (wrap, style.background_visible()) {
-            _ if portrait_width.is_some() => "",
+            _ if video_width.is_some() => "",
             (0, true) => r"\q2",
             (2, false) => r"\q0",
             _ => "",
@@ -1366,7 +1391,7 @@ pub fn render_styled_ass_for_video(
             animation_ass_tags(style.animation, style.animation_ms, cue_len_ms)
         );
         let text = cue.text.trim();
-        let breaks = portrait_breaks(text, style, dimensions);
+        let breaks = video_line_breaks(text, style, dimensions);
         let body = karaoke(cue)
             .filter(|segments| !segments.is_empty())
             .and_then(|segments| karaoke_body(cue, &segments, style, &breaks))
@@ -2191,13 +2216,13 @@ mod tests {
             ("cinema", 52.0),
             ("doc", 56.0),
             ("online", 62.0),
-            ("vertical", 88.0),
-            ("talking", 80.0),
-            ("variety", 82.0),
+            ("vertical", 62.0),
+            ("talking", 66.0),
+            ("variety", 68.0),
             ("course", 60.0),
             ("news", 58.0),
             ("vlog", 54.0),
-            ("karaoke", 76.0),
+            ("karaoke", 66.0),
         ];
         assert_eq!(
             PRESETS
@@ -2217,7 +2242,7 @@ mod tests {
             preset_by_id("vertical").unwrap().alignment,
             AssAlignment::BottomCenter
         );
-        assert!(preset_by_id("vertical").unwrap().margin_v >= 180.0);
+        assert_eq!(preset_by_id("vertical").unwrap().margin_v, 156.0);
         assert_eq!(preset_by_id("streaming").unwrap().font_name, "Noto Sans SC");
         assert_eq!(preset_by_id("cinema").unwrap().font_name, "Noto Serif SC");
         assert_eq!(
@@ -2351,10 +2376,13 @@ mod tests {
     }
 
     #[test]
-    fn safe_line_width_only_applies_to_portrait_video() {
+    fn safe_line_width_follows_video_aspect() {
         assert_eq!(safe_line_width(None), None);
-        assert_eq!(safe_line_width(Some((1920, 1080))), None);
-        assert_eq!(safe_line_width(Some((16, 9))), None);
+        assert_eq!(
+            safe_line_width(Some((1920, 1080))),
+            Some(1920. * SAFE_FRACTION)
+        );
+        assert_eq!(safe_line_width(Some((16, 9))), Some(1920. * SAFE_FRACTION));
         assert_eq!(
             safe_line_width(Some((1080, 1920))),
             Some(PLAY_RES_Y as f32 * 1080.0 / 1920.0 * 0.84)

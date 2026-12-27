@@ -1922,10 +1922,7 @@ fn scene_grid(app: &OneAsrApp, interactive: bool, cx: &mut Context<OneAsrApp>) -
     let ink = ink(cx);
     let state = app.style_state();
     let style = &state.style;
-    use oneasr_core::subtitle::{
-        styled::{self, PresetOrientation},
-        ui_prefs::PresetCategory as Cat,
-    };
+    use oneasr_core::subtitle::{styled, ui_prefs::PresetCategory as Cat};
     let current = styled::matched_preset_id(style);
     let expanded = state.gallery;
     let category = state.prefs.category();
@@ -1984,12 +1981,7 @@ fn scene_grid(app: &OneAsrApp, interactive: bool, cx: &mut Context<OneAsrApp>) -
     grid = grid.child(header);
     if expanded {
         let mut tabs = div().flex().items_center().gap(px(2.)).w_full();
-        for (cat, label) in [
-            (Cat::All, L::SCENE_ALL),
-            (Cat::Landscape, L::SCENE_WIDE),
-            (Cat::Vertical, L::SCENE_TALL),
-            (Cat::Mine, L::SCENE_MINE),
-        ] {
+        for (cat, label) in [(Cat::All, L::SCENE_ALL), (Cat::Mine, L::SCENE_MINE)] {
             tabs = tabs.child(
                 btn::ghost(ElementId::Name(format!("se-scenes-{}", cat.id()).into()))
                     .small()
@@ -2013,17 +2005,9 @@ fn scene_grid(app: &OneAsrApp, interactive: bool, cx: &mut Context<OneAsrApp>) -
         if english_subtitles(app) { "en" } else { "zh" },
     );
     if expanded {
-        ids.retain(|id| {
-            styled::PRESETS.iter().any(|p| {
-                p.id == *id
-                    && state.prefs.matches(
-                        category,
-                        id,
-                        true,
-                        p.orientation == PresetOrientation::Vertical,
-                    )
-            })
-        });
+        if category == Cat::Mine {
+            ids.retain(|id| state.prefs.is_favorite(id));
+        }
     } else {
         ids.sort_by_key(|id| !state.prefs.is_favorite(id));
         ids.truncate(4);
