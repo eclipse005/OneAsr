@@ -871,15 +871,24 @@ impl OneAsrApp {
             cx,
         );
 
-        subs.push(
-            cx.subscribe_in(&font_input, window, |this, input, event, _, cx| {
-                if let InputEvent::Change = event {
+        subs.push(cx.subscribe_in(
+            &font_input,
+            window,
+            |this, input, event, window, cx| match event {
+                InputEvent::Focus => input.update(cx, |state, cx| state.select_all(window, cx)),
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => {
                     let name = input.read(cx).value().to_string();
-                    this.style_font_typed(name, cx);
+                    this.set_style_font(name, window, cx);
                 }
-            }),
-        );
-
+                InputEvent::Blur => {
+                    let family = this.subtitle_style.style.font_name.clone();
+                    if input.read(cx).value().as_ref() != family {
+                        input.update(cx, |state, cx| state.set_value(family, window, cx));
+                    }
+                }
+            },
+        ));
         let preset_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(t(L::SE_PRESET_NAME_PH)));
         let preset_rename_input = cx.new(|cx| InputState::new(window, cx));
@@ -1188,17 +1197,8 @@ impl OneAsrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.mutate_style(|style| style.font_name = name) {
-            return;
-        }
+        self.mutate_style(|style| style.font_name = name);
         self.sync_style_controls(window, cx);
-        cx.notify();
-    }
-
-    fn style_font_typed(&mut self, name: String, cx: &mut Context<Self>) {
-        if !self.mutate_style(|style| style.font_name = name) {
-            return;
-        }
         cx.notify();
     }
 

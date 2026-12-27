@@ -1407,7 +1407,7 @@ fn history_srt_with_timeline_enables_karaoke_toggle(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn builtin_font_chip_sets_ass_family(cx: &mut TestAppContext) {
+fn builtin_font_menu_sets_ass_family(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
     let app = fresh_app(cx);
     let dir = pin_data_root();
@@ -1417,7 +1417,7 @@ fn builtin_font_chip_sets_ass_family(cx: &mut TestAppContext) {
     std::fs::write(fonts.join("SmileySans-Oblique.ttf"), b"not-a-font").unwrap();
     let srt = write_srt(
         &dir,
-        "字体芯片.srt",
+        "字体菜单.srt",
         "1\n00:00:00,020 --> 00:00:01,040\n你好。\n",
     );
     cx.update(|cx| {
@@ -1436,10 +1436,21 @@ fn builtin_font_chip_sets_ass_family(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.find("se-font-chip-smiley-sans");
+        assert!(window.try_find("se-font-chip-smiley-sans").is_none());
+        app.update(cx, |app, cx| {
+            app.set_ui_language("zh", cx);
+            app.set_style_font("Missing Family".into(), window, cx);
+        });
+        window.render_frame(cx);
         window.find("se-open-fonts-dir");
         window.find("se-refresh-fonts");
-        window.click("se-font-chip-smiley-sans", cx);
+        window.click("se-font-menu", cx);
+        window.render_frame(cx);
+        let menu = window.within("popup-menu");
+        let row = menu.try_find_by_label("得意黑").expect("内置字体");
+        assert_eq!(row.description(), Some("简中 · 英语 · 俄语 · 日文假名"));
+        window.press("home", cx);
+        window.press("enter", cx);
     })
     .unwrap();
     cx.run_until_parked();

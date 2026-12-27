@@ -31,6 +31,7 @@ pub struct OneAsrMenu {
 #[derive(Default)]
 pub struct OneAsrMenuItem {
     label: SharedString,
+    detail: Option<(SharedString, SharedString)>,
     shortcut: Option<SharedString>,
     chord: Option<crate::keymap::KeyChord>,
     icon: Option<Icon>,
@@ -67,6 +68,20 @@ impl OneAsrMenuItem {
         self.chord = Some(chord);
         self
     }
+    /// 字体菜单在名称下显示适用语言，只有名称采用预览字体。
+    pub fn font_preview(mut self, family: SharedString, languages: SharedString) -> Self {
+        self.detail = Some((family, languages));
+        self
+    }
+
+    fn row_height(&self) -> Pixels {
+        px(if self.detail.is_some() {
+            46.
+        } else {
+            MENU_ROW_H
+        })
+    }
+
     pub fn checked(mut self, value: bool) -> Self {
         self.checked = value;
         self
@@ -280,7 +295,7 @@ impl MenuPane {
                 if item.separator {
                     px(9.)
                 } else {
-                    px(MENU_ROW_H)
+                    item.row_height()
                 }
             })
             .fold(px(0.), |acc, h| acc + h);
@@ -316,7 +331,7 @@ impl MenuPane {
                 .flex_none()
                 .flex()
                 .items_center()
-                .h(px(MENU_ROW_H))
+                .h(item.row_height())
                 .px(px(8.))
                 .gap(px(8.))
                 .text_size(px(13.))
@@ -335,7 +350,35 @@ impl MenuPane {
                             .children(item.icon.clone().map(|i| i.size(px(16.)))),
                     )
                 })
-                .child(div().flex_1().truncate().child(item.label.clone()));
+                .map(|row| {
+                    if let Some((family, languages)) = &item.detail {
+                        row.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_family(family.clone())
+                                        .text_size(px(14.))
+                                        .line_height(px(19.))
+                                        .child(item.label.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .line_height(px(15.))
+                                        .text_color(palette.muted)
+                                        .child(languages.clone()),
+                                ),
+                        )
+                    } else {
+                        row.child(div().flex_1().truncate().child(item.label.clone()))
+                    }
+                });
             if let Some(shortcut) = &item.shortcut {
                 row = row.child(
                     div()
@@ -375,6 +418,9 @@ impl MenuPane {
                         .test_support()
                         .role(Role::MenuItem)
                         .aria_label(item.label.clone())
+                        .when_some(item.detail.as_ref(), |r, (_, languages)| {
+                            r.aria_description(languages.clone())
+                        })
                         .when(item.checked, |r| r.aria_toggled(accesskit::Toggled::True))
                         .when(!item.disabled, |r| {
                             r.on_mouse_move(move |_, w, cx| {

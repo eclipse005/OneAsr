@@ -383,7 +383,8 @@ fn preset_box() -> AssStyle {
 fn preset_gold() -> AssStyle {
     let mut style = preset_box();
     style.primary = [0xFF, 0xD9, 0x4D, 0xFF];
-    style.background.color = [0x00, 0x00, 0x00, 0x99];
+    // 金色正文与默认黄太接近，用浅青区分已唱部分，并沿用黑底的遮光度。
+    style.karaoke_color = [0x68, 0xF5, 0xFF, 0xFF];
     style.font_size = 72.0;
     style.bold = true;
     style
@@ -446,6 +447,7 @@ pub const PRESETS: &[AssPreset] = &[
             font_size: 82.0,
             bold: true,
             primary: [0xFF, 0xE6, 0x2B, 0xFF],
+            karaoke_color: [0x44, 0xF4, 0xFF, 0xFF],
             outline_color: [0x14, 0x18, 0x24, 0xFF],
             outline_width: 6.0,
             shadow: 3.0,
@@ -476,7 +478,7 @@ pub const PRESETS: &[AssPreset] = &[
             primary: WHITE,
             background: AssBackground {
                 enabled: true,
-                color: [0x10, 0x14, 0x18, 0x80],
+                color: [0x10, 0x14, 0x18, 0xAD],
                 padding_x: 22.,
                 padding_y: 10.,
                 radius: 6.,
@@ -1784,6 +1786,25 @@ mod tests {
             preset_by_id("top").unwrap().alignment,
             AssAlignment::TopCenter
         );
+    }
+
+    #[test]
+    fn preset_highlights_stand_apart_and_boxes_protect_light_text() {
+        for preset in PRESETS {
+            let style = (preset.style)();
+            let delta = (0..3)
+                .map(|i| style.primary[i].abs_diff(style.karaoke_color[i]))
+                .max()
+                .unwrap();
+            assert!(delta >= 100, "{} 高亮色与正文过近", preset.id);
+            if style.background_visible() {
+                assert!(
+                    style.background.color[3] >= 166,
+                    "{} 亮背景下遮罩不足",
+                    preset.id
+                );
+            }
+        }
     }
 
     #[test]

@@ -560,10 +560,9 @@ pub mod L {
     pub const SE_PRESET_TOP: Str = Str::new("顶部字幕", "Top subtitle");
     pub const SE_FONT: Str = Str::new("字体", "Font");
     pub const SE_FONT_HINT: Str = Str::new(
-        "内置字体可免费商用（SIL OFL 1.1）。也可选系统字体，或把 .ttf / .otf 放进 fonts 目录。",
-        "Built-in fonts are free for commercial use (SIL OFL 1.1). You can also pick a system font, or drop .ttf / .otf files into the fonts folder.",
+        "输入关键词后展开筛选，回车应用字体名。内置字体可商用（SIL OFL 1.1）。",
+        "Type to filter the list. Enter applies the name. Built-in fonts allow commercial use (SIL OFL 1.1).",
     );
-    pub const SE_FONT_BUILTIN: Str = Str::new("内置免费商用", "Built-in free commercial");
     pub const SE_FONT_OPEN_DIR: Str = Str::new("打开字体目录", "Open fonts folder");
     pub const SE_FONT_REFRESH: Str = Str::new("刷新", "Refresh");
     pub const SE_FONT_GROUP_BUILTIN: Str = Str::new("内置字体", "Built-in fonts");

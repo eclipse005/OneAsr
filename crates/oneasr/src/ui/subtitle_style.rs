@@ -2013,10 +2013,6 @@ fn style_card(
             .into_any_element()
     };
     let mut font_children: Vec<AnyElement> = Vec::new();
-    if has_builtin_fonts(app) {
-        font_children.push(hint_line(&ink, t(L::SE_FONT_BUILTIN)));
-        font_children.push(builtin_font_chips(app, &ink, cx, interactive));
-    }
     font_children.push(font_row);
     font_children.push(slider_row(
         app,
@@ -2433,13 +2429,6 @@ fn static_action_box(
         .into_any_element()
 }
 
-fn has_builtin_fonts(app: &OneAsrApp) -> bool {
-    app.style_state()
-        .loaded_fonts
-        .iter()
-        .any(|font| font.builtin_id.is_some())
-}
-
 fn font_hint(ink: &crate::design::Ink) -> AnyElement {
     div()
         .text_size(px(fs::META))
@@ -2449,142 +2438,8 @@ fn font_hint(ink: &crate::design::Ink) -> AnyElement {
         .into_any_element()
 }
 
-fn builtin_font_chips(
-    app: &OneAsrApp,
-    ink: &crate::design::Ink,
-    cx: &mut Context<OneAsrApp>,
-    interactive: bool,
-) -> AnyElement {
-    let loaded = app.style_state().loaded_fonts.clone();
-    let current = app.style_state().style.font_name.clone();
-    let zh = matches!(ui_lang(), UiLang::Zh);
-    let fonts: Vec<_> = loaded
-        .into_iter()
-        .filter(|font| font.builtin_id.is_some())
-        .filter_map(|font| {
-            let spec = font
-                .builtin_id
-                .and_then(oneasr_core::subtitle::fonts::builtin_by_id)?;
-            Some((font, spec))
-        })
-        .collect();
-    let mut grid = div().w_full().flex().flex_col().gap(px(6.));
-    for pair in fonts.chunks(2) {
-        let solo = pair.len() == 1;
-        let mut row = div().w_full().flex().gap(px(6.));
-        for (font, spec) in pair {
-            let name = if zh { spec.zh_name } else { spec.en_name };
-            let tag = if zh {
-                spec.lang_tag_zh
-            } else {
-                spec.lang_tag_en
-            };
-            let selected = font_is_current(&current, &font.ass_family, &font.preview_candidates);
-            let preview = oneasr_core::subtitle::fonts::resolve_preview_family(
-                &font.ass_family,
-                &app.style_state().loaded_fonts,
-                &app.style_state().system_fonts,
-            );
-            let ass = font.ass_family.clone();
-            let tag_color = if selected {
-                ink.accent_fg.alpha(0.78)
-            } else {
-                ink.muted
-            };
-            let content = if solo {
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(space::S2))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(preview)
-                            .text_size(px(fs::BODY))
-                            .line_height(px(18.))
-                            .child(name.to_owned()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(11.))
-                            .line_height(px(14.))
-                            .text_color(tag_color)
-                            .child(tag.to_owned()),
-                    )
-            } else {
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .justify_center()
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .text_left()
-                            .font_family(preview)
-                            .text_size(px(fs::BODY))
-                            .line_height(px(18.))
-                            .child(name.to_owned()),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .text_left()
-                            .text_size(px(10.5))
-                            .line_height(px(13.))
-                            .text_color(tag_color)
-                            .child(tag.to_owned()),
-                    )
-            };
-            let chip: AnyElement = if interactive {
-                btn::secondary(ElementId::Name(format!("se-font-chip-{}", spec.id).into()))
-                    .small()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(if solo { 38. } else { 50. }))
-                    .px(px(10.))
-                    .py(px(if solo { 6. } else { 7. }))
-                    .accessibility_label(name)
-                    .tooltip(name)
-                    .selected(selected)
-                    .toggled(selected)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.set_style_font(ass.clone(), window, cx);
-                    }))
-                    .child(content)
-                    .into_any_element()
-            } else {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(if solo { 38. } else { 50. }))
-                    .px(px(10.))
-                    .py(px(if solo { 6. } else { 7. }))
-                    .rounded(px(radius::CONTROL))
-                    .border_1()
-                    .border_color(ink.border)
-                    .bg(ink.raised)
-                    .child(content)
-                    .into_any_element()
-            };
-            row = row.child(chip);
-        }
-        grid = grid.child(row);
-    }
-    grid.into_any_element()
-}
-
 struct FontMenuChoice {
+    preview: Option<(String, &'static str)>,
     label: String,
     checked: bool,
     handler: MenuHandler,
@@ -2605,6 +2460,7 @@ fn font_choice(
         this.set_style_font(family.clone(), window, cx);
     }));
     FontMenuChoice {
+        preview: None,
         label,
         checked,
         handler,
@@ -2629,25 +2485,17 @@ fn matches_needle(needle: &str, parts: &[String]) -> bool {
 fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let state = app.style_state();
-    let raw_needle = state.style.font_name.trim().to_ascii_lowercase();
     let current = state.style.font_name.clone();
     let loaded = state.loaded_fonts.clone();
     let system = state.system_fonts.clone();
-    // 输入框里正好是某个已选定的完整字体名时，点下拉应展开完整分组列表而不是只剩它自己；
-    // 只有用户输入了搜索片段时才按关键词过滤。
-    let exact_selected = !raw_needle.is_empty()
-        && (loaded
-            .iter()
-            .any(|font| font_is_current(&current, &font.ass_family, &font.preview_candidates))
-            || system
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(&current)));
-    let needle = if exact_selected {
-        String::new()
-    } else {
-        raw_needle
-    };
-
+    // 输入中的草稿才是查询。文档字体可能是本机没有的字体或别名。
+    let needle = state
+        .controls()
+        .map(|controls| controls.font_input().read(cx).value().to_string())
+        .filter(|draft| draft != &current)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
     let mut taken = HashSet::new();
     for font in &loaded {
         taken.insert(font.ass_family.to_ascii_lowercase());
@@ -2661,6 +2509,7 @@ fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement 
     for font in &loaded {
         let mut parts = vec![font.ass_family.clone(), font.file_name.clone()];
         parts.extend(font.preview_candidates.iter().cloned());
+        let mut preview = None;
         let label = if let Some(spec) = font
             .builtin_id
             .and_then(oneasr_core::subtitle::fonts::builtin_by_id)
@@ -2670,7 +2519,13 @@ fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement 
             } else {
                 spec.en_name
             };
-            parts.push(friendly.to_string());
+            let languages = if matches!(ui_lang(), UiLang::Zh) {
+                spec.lang_tag_zh
+            } else {
+                spec.lang_tag_en
+            };
+            preview = Some((app.preview_font_family(&font.ass_family), languages));
+            parts.push(languages.to_owned());
             parts.push(spec.en_name.to_string());
             parts.push(spec.zh_name.to_string());
             friendly.to_string()
@@ -2683,13 +2538,14 @@ fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement 
         if !matches_needle(&needle, &parts) {
             continue;
         }
-        let choice = font_choice(
+        let mut choice = font_choice(
             cx,
             label,
             font.ass_family.clone(),
             font_is_current(&current, &font.ass_family, &font.preview_candidates),
         );
         if font.builtin_id.is_some() {
+            choice.preview = preview;
             builtin_items.push(choice);
         } else {
             custom_items.push(choice);
@@ -2729,7 +2585,7 @@ fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement 
         .tooltip(open_label);
     crate::ui::dropdown_button(&ink, button)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            let mut menu = menu.max_h(px(360.)).min_w(px(220.));
+            let mut menu = menu.max_h(px(360.)).min_w(px(250.));
             let mut any = false;
             for group in &groups {
                 if group.items.is_empty() {
@@ -2742,9 +2598,12 @@ fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement 
                 menu = menu.item(OneAsrMenuItem::new(group.title).disabled(true));
                 for choice in &group.items {
                     let handler = choice.handler.clone();
+                    let mut item = OneAsrMenuItem::new(choice.label.clone());
+                    if let Some((family, languages)) = &choice.preview {
+                        item = item.font_preview(family.clone().into(), (*languages).into());
+                    }
                     menu = menu.item(
-                        OneAsrMenuItem::new(choice.label.clone())
-                            .checked(choice.checked)
+                        item.checked(choice.checked)
                             .on_click(move |event, window, cx| (*handler)(event, window, cx)),
                     );
                 }

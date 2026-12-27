@@ -31,7 +31,7 @@ pub const BUILTIN_FONTS: &[BuiltinFontSpec] = &[
         typographic_family: "Noto Sans SC",
         zh_name: "思源黑体",
         en_name: "Noto Sans SC",
-        lang_tag_zh: "中 / 英 / 日 / 俄",
+        lang_tag_zh: "中文 · 英语 · 日语 · 俄语",
         lang_tag_en: "ZH · EN · JA · RU",
     },
     BuiltinFontSpec {
@@ -41,8 +41,8 @@ pub const BUILTIN_FONTS: &[BuiltinFontSpec] = &[
         typographic_family: "Smiley Sans",
         zh_name: "得意黑",
         en_name: "Smiley Sans",
-        lang_tag_zh: "简中 / 英 / 日 / 俄",
-        lang_tag_en: "ZH · EN · JA · RU",
+        lang_tag_zh: "简中 · 英语 · 俄语 · 日文假名",
+        lang_tag_en: "ZH (Hans) · EN · RU · Kana",
     },
     BuiltinFontSpec {
         id: "lxgw-wenkai",
@@ -51,8 +51,8 @@ pub const BUILTIN_FONTS: &[BuiltinFontSpec] = &[
         typographic_family: "LXGW WenKai Lite",
         zh_name: "霞鹜文楷",
         en_name: "LXGW WenKai",
-        lang_tag_zh: "简 / 繁 / 日 / 英",
-        lang_tag_en: "ZH · TC · JA · EN",
+        lang_tag_zh: "简繁中文 · 日语 · 英语 · 俄语",
+        lang_tag_en: "ZH (Hans/Hant) · JA · EN · RU",
     },
     BuiltinFontSpec {
         id: "noto-serif-sc",
@@ -61,7 +61,7 @@ pub const BUILTIN_FONTS: &[BuiltinFontSpec] = &[
         typographic_family: "Noto Serif SC",
         zh_name: "思源宋体",
         en_name: "Noto Serif SC",
-        lang_tag_zh: "中 / 英 / 日 / 俄",
+        lang_tag_zh: "中文 · 英语 · 日语 · 俄语",
         lang_tag_en: "ZH · EN · JA · RU",
     },
     BuiltinFontSpec {
@@ -71,7 +71,7 @@ pub const BUILTIN_FONTS: &[BuiltinFontSpec] = &[
         typographic_family: "Montserrat",
         zh_name: "Montserrat",
         en_name: "Montserrat",
-        lang_tag_zh: "英 / 欧洲多语",
+        lang_tag_zh: "英语 · 欧洲拉丁文字 · 俄语",
         lang_tag_en: "EN · Latin · RU",
     },
 ];
