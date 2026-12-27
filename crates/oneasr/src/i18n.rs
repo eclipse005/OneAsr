@@ -583,9 +583,9 @@ pub mod L {
     pub const SE_MARGIN_V: Str = Str::new("垂直边距", "Vertical margin");
     pub const SE_STYLE_RESET: Str = Str::new("恢复默认", "Reset");
     pub const SE_ITALIC: Str = Str::new("斜体", "Italic");
-    pub const SE_BG_ENABLE: Str = Str::new("背景盒", "Background box");
+    pub const SE_BG_ENABLE: Str = Str::new("字幕背景", "Subtitle background");
     pub const SE_BG_COLOR: Str = Str::new("背景颜色", "Background color");
-    pub const SE_BG_OPACITY: Str = Str::new("背景透明度", "Background opacity");
+    pub const SE_BG_OPACITY: Str = Str::new("背景不透明度", "Background opacity");
     pub const SE_PAD_X: Str = Str::new("左右内边距", "Horizontal padding");
     pub const SE_PAD_Y: Str = Str::new("上下内边距", "Vertical padding");
     pub const SE_KARAOKE_ENABLE: Str = Str::new("逐字高亮（卡拉OK）", "Word highlight (karaoke)");

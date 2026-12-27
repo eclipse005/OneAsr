@@ -666,6 +666,14 @@ fn nav_anim_spec(active: bool, nav_id: &str) -> Option<String> {
     active.then(|| format!("nav-{nav_id}-on"))
 }
 
+// 所有页面共用同一高度，切换到短标签、字幕选区或临时通知时不挤动主画布。
+fn fixed_status_bar() -> StatusBar {
+    StatusBar::new()
+        .flex_none()
+        .h(px(size::CONTROL_ROW + 2.0 * space::S1 + 1.0))
+        .py_0()
+}
+
 pub fn status_bar(window: &mut Window, app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     if app.screen == Screen::SubtitleEdit && app.subtitle_state().is_some() {
         return subtitle_status_bar(window, app, cx);
@@ -675,7 +683,7 @@ pub fn status_bar(window: &mut Window, app: &OneAsrApp, cx: &mut Context<OneAsrA
         layout::Width::from_px(f32::from(window.viewport_size().width)),
         layout::Width::Compact
     );
-    let mut bar = StatusBar::new().left(engines(app, &ink, compact, window, cx));
+    let mut bar = fixed_status_bar().left(engines(app, &ink, compact, window, cx));
 
     let last_message =
         window.use_keyed_state(ElementId::Name("status-presence".into()), cx, |_, _| {
@@ -1026,7 +1034,10 @@ fn subtitle_status_bar(
         })
         .when_some(message, |row, msg| row.child(msg));
     let _ = window;
-    StatusBar::new().left(left).right(right).into_any_element()
+    fixed_status_bar()
+        .left(left)
+        .right(right)
+        .into_any_element()
 }
 
 /// 未保存提示：它自己就是入口——点「去处理」跳到该保存的地方。
@@ -1175,22 +1186,35 @@ pub(crate) fn engines(
     if app.screen == Screen::Transcript {
         let state = engine_row_state(app, oneasr_core::plan::TRANSCRIPT_ALIGNER);
         let (status, color) = engine_state_display(state, ink);
-        let label = if matches!(state, EngineRowState::Absent) {
-            t(L::MATCH_CTC_MISSING).to_owned()
+        let missing = matches!(state, EngineRowState::Absent);
+        let color = if missing { ink.warn } else { color };
+        let role = t(L::MODELS_NATIVE_TS);
+        let label = format!("{role} CTC · {status}");
+        let hint = if missing {
+            L::MATCH_CTC_MISSING
         } else {
-            format!("CTC · {status}")
+            L::MATCH_CTC_OPEN
         };
         return div().min_w_0().overflow_hidden().child(
             btn::ghost("script-ctc-status")
                 .xsmall()
                 .compact()
-                .label(label)
-                .text_color(if matches!(state, EngineRowState::Absent) {
-                    ink.warn
-                } else {
-                    color
-                })
-                .tooltip(t(L::MATCH_CTC_OPEN))
+                .h(px(size::CONTROL_ROW))
+                .min_w_0()
+                .rounded(px(radius::CONTROL))
+                .accessibility_label(label)
+                .tooltip(t(hint))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_w_0()
+                        .gap(px(6.0))
+                        .child(div().flex_shrink_0().size(px(6.0)).rounded_full().bg(color))
+                        .child(chip_label(role, ink.faint, 400.0))
+                        .child(chip_label("CTC", ink.fg, 500.0))
+                        .child(chip_label(format!("· {status}"), color, 400.0)),
+                )
                 .on_click(cx.listener(|app, _, window, cx| {
                     app.go_screen(Screen::Models, window, cx);
                     app.models_scroll.scroll_to_bottom();

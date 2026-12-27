@@ -1212,6 +1212,7 @@ fn script_status_targets_ctc_and_dismisses_media_hint(cx: &mut TestAppContext) {
     let handle = open_sized_window(cx, &app, 1360., 760.);
     cx.update_window(handle, |_, w, cx| {
         w.render_frame(cx);
+        let canvas = w.find("canvas-wrap").bounds();
         w.click("nav-transcript", cx);
         w.render_frame(cx);
         assert!(
@@ -1223,6 +1224,16 @@ fn script_status_targets_ctc_and_dismisses_media_hint(cx: &mut TestAppContext) {
                 .notice
                 .as_ref()
                 .is_none_or(|n| n.text != crate::i18n::t(crate::i18n::L::QUEUE_MEDIA_ONLY_NOTICE))
+        );
+        assert_eq!(
+            w.find("canvas-wrap").bounds(),
+            canvas,
+            "切到文稿页时底栏不能跳动"
+        );
+        let label = w.find("script-ctc-status").label().unwrap().to_owned();
+        assert!(
+            label.starts_with(crate::i18n::t(crate::i18n::L::MODELS_NATIVE_TS))
+                && label.contains("CTC")
         );
         w.click("script-ctc-status", cx);
         w.render_frame(cx);
