@@ -23,8 +23,10 @@ use assembly::{
 };
 use preset::subtitle_length_preset_from_id;
 use semantic::{build_split_points_from_hard_boundaries, split_points_to_spans};
-use subtitle_layout::build_subtitle_layout_split_points;
-use types::{SourceSentenceStep2, SplitReason};
+use subtitle_layout::{
+    build_subtitle_layout_split_points, build_subtitle_layout_split_points_with_options,
+};
+use types::{BoundaryDiagRow, LayoutOptions, SourceSentenceStep2, SplitReason};
 use util::{from_core_words, to_core_words};
 use watchability_merge::merge_watchability_spans;
 
@@ -47,14 +49,38 @@ pub(crate) use util::is_no_space_script;
 
 /// VAD 精修的词间大停顿阈值（秒）：超过它就必须断句、不许合并回去。
 const VAD_REFINE_GAP_SPLIT_SEC: f64 = 2.0;
+const VAD_REFINE_GAP_SPLIT_US: i128 = 2_000_000;
 
-/// 精修开时在词间大停顿处产生硬切点（切在左词之后）。
+/// 精修开时在词间大停顿处产生硬切点（切在左词之后，冻结 P0 浮点比较口径）。
 fn vad_gap_split_points(words: &[WordTokenDto]) -> Vec<(usize, SplitReason)> {
     words
         .windows(2)
         .enumerate()
         .filter_map(|(i, pair)| {
             (pair[1].start - pair[0].end > VAD_REFINE_GAP_SPLIT_SEC)
+                .then_some((i, SplitReason::VadGap))
+        })
+        .collect()
+}
+
+/// 比较 `[left_end_sec, right_start_sec]` 是否严格大于 `threshold_us` 微秒。
+/// 两端先独立取整到微秒再相减，避免 `4.001 - 2.001 = 2.0000000000000004` 类浮点误差。
+fn is_gap_gt_us(left_end_sec: f64, right_start_sec: f64, threshold_us: i128) -> bool {
+    if !left_end_sec.is_finite() || !right_start_sec.is_finite() {
+        return false;
+    }
+    let left_us = (left_end_sec * 1_000_000.0).round() as i128;
+    let right_us = (right_start_sec * 1_000_000.0).round() as i128;
+    right_us - left_us > threshold_us
+}
+
+/// 精修开时的微秒精确版本（严格大于 2000 ms），仅在 `LayoutOptions::exact_vad_refine` 启用。
+fn vad_gap_split_points_exact(words: &[WordTokenDto]) -> Vec<(usize, SplitReason)> {
+    words
+        .windows(2)
+        .enumerate()
+        .filter_map(|(i, pair)| {
+            is_gap_gt_us(pair[0].end, pair[1].start, VAD_REFINE_GAP_SPLIT_US)
                 .then_some((i, SplitReason::VadGap))
         })
         .collect()
@@ -112,6 +138,15 @@ fn shift_trailing_opening_punctuation(words: &mut [WordTokenDto]) {
 pub fn build_source_sentences_from_words(
     request: SentenceBoundaryRequest,
 ) -> Result<SourceSentenceStep2, String> {
+    build_source_sentences_with_options(request, LayoutOptions::legacy_p0(), None, None)
+}
+
+fn build_source_sentences_with_options(
+    request: SentenceBoundaryRequest,
+    options: LayoutOptions,
+    soft_may_cuts: Option<&std::collections::HashMap<usize, f64>>,
+    mut diag_out: Option<&mut Vec<BoundaryDiagRow>>,
+) -> Result<SourceSentenceStep2, String> {
     if request.words.is_empty() {
         return Err("words is empty".to_string());
     }
@@ -121,9 +156,22 @@ pub fn build_source_sentences_from_words(
         return Err("words is empty".to_string());
     }
 
-    let vad_index = vad_align::SpeechSegmentIndex::new(request.vad_speech_segments.clone());
-    let rhythm =
-        vad_align::RhythmConfig::from_gaps(&request.vad_speech_segments, &normalized_words);
+    // R20 #2: P1 下 F1、实际交集索引和节奏统计共用 R3 清洗后的语音并集；P0 保留原输入。
+    let cleaned_vad = options
+        .use_f1_ownership
+        .then(|| vad_align::speech_segments_union_sec(&request.vad_speech_segments));
+    let vad_for_index = cleaned_vad
+        .as_deref()
+        .unwrap_or(&request.vad_speech_segments);
+    let vad_index = vad_align::SpeechSegmentIndex::new(vad_for_index.to_vec());
+    let ownership = (options.use_f1_ownership || diag_out.is_some()).then(|| {
+        vad_align::SilenceOwnership::compute(&normalized_words, &request.vad_speech_segments)
+    });
+    let ownership_for_layout = options
+        .use_f1_ownership
+        .then_some(ownership.as_ref())
+        .flatten();
+    let rhythm = vad_align::RhythmConfig::from_gaps(vad_for_index, &normalized_words);
     let profile = profile::profile_for_lang(&request.source_lang);
     let preset = subtitle_length_preset_from_id(&request.subtitle_length_preset);
 
@@ -135,24 +183,76 @@ pub fn build_source_sentences_from_words(
     let mut hard_split_points =
         build_split_points_from_hard_boundaries(&normalized_words[..], &*profile);
     if request.vad_refine {
-        hard_split_points.extend(vad_gap_split_points(&normalized_words));
-        hard_split_points.sort_by_key(|(index, _)| *index);
+        let refine_points = if options.exact_vad_refine {
+            vad_gap_split_points_exact(&normalized_words)
+        } else {
+            vad_gap_split_points(&normalized_words)
+        };
+        hard_split_points.extend(refine_points);
+        hard_split_points.sort_by_key(|(index, reason)| (*index, split_reason_priority(*reason)));
         hard_split_points.dedup_by_key(|(index, _)| *index);
     }
     let hard_indices: std::collections::HashSet<usize> =
         hard_split_points.iter().map(|(index, _)| *index).collect();
+    if let (Some(rows), Some(own)) = (diag_out.as_deref_mut(), ownership.as_ref()) {
+        rows.clear();
+        let mut hard_reason_by_idx = std::collections::HashMap::<usize, SplitReason>::new();
+        for &(idx, reason) in &hard_split_points {
+            hard_reason_by_idx.entry(idx).or_insert(reason);
+        }
+        for i in 0..normalized_words.len().saturating_sub(1) {
+            let b = own.by_boundary[i];
+            let lw = &normalized_words[i].word;
+            let rw = &normalized_words[i + 1].word;
+            let orig_hard_reason = hard_reason_by_idx.get(&i).copied();
+            rows.push(BoundaryDiagRow {
+                boundary_idx: i,
+                left_end_ms: b.left_end_ms,
+                right_start_ms: b.right_start_ms,
+                left_word: lw.clone(),
+                right_word: rw.clone(),
+                gap_ms: b.gap_ms,
+                full_ms: b.full_ms,
+                peak_ms: b.peak_ms,
+                sum_ms: b.sum_ms,
+                owned_silence_count: b.owned_count,
+                orig_hard_reason,
+                numeric_legacy: boundary_rules::is_numeric_continuation(lw, rw),
+                numeric_narrow: boundary_rules::is_numeric_continuation_narrow(lw, rw),
+                base_cost: None,
+                local_candidate_ok: orig_hard_reason.is_some(),
+                dp_path_reachable: orig_hard_reason.is_some(),
+                whole_span_reachable: orig_hard_reason.is_none(),
+                final_cut: false,
+            });
+        }
+    }
     let semantic_spans = split_points_to_spans(normalized_words.len(), &hard_split_points);
-    let split_points = merge_split_points(
-        hard_split_points.clone(),
-        build_subtitle_layout_split_points(
-            &normalized_words,
-            &semantic_spans,
-            &*profile,
-            preset,
-            &vad_index,
-            rhythm,
-        ),
-    );
+    let layout_points =
+        if options == LayoutOptions::legacy_p0() && soft_may_cuts.is_none() && diag_out.is_none() {
+            build_subtitle_layout_split_points(
+                &normalized_words,
+                &semantic_spans,
+                &*profile,
+                preset,
+                &vad_index,
+                rhythm,
+            )
+        } else {
+            build_subtitle_layout_split_points_with_options(
+                &normalized_words,
+                &semantic_spans,
+                &*profile,
+                preset,
+                &vad_index,
+                rhythm,
+                options,
+                ownership_for_layout,
+                soft_may_cuts,
+                diag_out.as_deref_mut(),
+            )
+        };
+    let split_points = merge_split_points(hard_split_points.clone(), layout_points);
     let spans = split_points_to_spans(normalized_words.len(), &split_points);
     if spans.is_empty() {
         return Err("failed to build sentence spans".to_string());
@@ -163,6 +263,16 @@ pub fn build_source_sentences_from_words(
         protected_cuts_preserved(&hard_indices, &spans, normalized_words.len()),
         "protected hard boundary missing from final spans"
     );
+    if let Some(rows) = diag_out {
+        let final_ends: std::collections::HashSet<usize> = spans
+            .iter()
+            .take(spans.len().saturating_sub(1))
+            .map(|(_, end)| *end)
+            .collect();
+        for row in rows.iter_mut() {
+            row.final_cut = final_ends.contains(&row.boundary_idx);
+        }
+    }
     let split_points = split_points_from_spans(&spans, &split_points, &hard_indices);
 
     let translation_sentences = build_sentences_from_word_spans(&normalized_words, &spans);

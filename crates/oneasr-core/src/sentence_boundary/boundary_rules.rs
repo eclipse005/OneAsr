@@ -1212,6 +1212,58 @@ pub(super) fn is_numeric_continuation(left: &str, right: &str) -> bool {
         || matches!(right_head, Some('%' | '.' | ',' | '$' | '¥' | '€' | '£'))
 }
 
+/// R4/R5 窄化的数字延续判据：仅在边界两侧接触处确实能组成同一数值时返回 true。
+/// - 小数：`left` 以数字结尾且 `right` 以 `.` + 数字开头（如 `3 | .14`），
+///   或 `left` 以数字 + `.` 结尾且 `right` 以数字开头（如 `3. | 14`，调用方保证句末优先）。
+/// - 千分位：`left` 以数字结尾且 `right` 以 `,` + 恰好 3 位数字开头（如 `1 | ,000`），
+///   或 `left` 以数字 + `,` 结尾且 `right` 以恰好 3 位数字开头（如 `1, | 000`）。
+///   排除：`1% | 2%`、`10 | $20`、`10, | 20`、`3. | .14`、`1, | 0000`、`1 | ,0000` 等。
+pub(super) fn is_numeric_continuation_narrow(left: &str, right: &str) -> bool {
+    let l = left.trim_end();
+    let r = right.trim_start();
+    if l.is_empty() || r.is_empty() {
+        return false;
+    }
+    let mut l_chars = l.chars().rev();
+    let Some(l_last) = l_chars.next() else {
+        return false;
+    };
+    let l_prev = l_chars.next();
+
+    let mut r_chars = r.chars();
+    let Some(r_first) = r_chars.next() else {
+        return false;
+    };
+
+    if is_decimal_digit(l_last) {
+        if r_first == '.' {
+            return r_chars.next().is_some_and(is_decimal_digit);
+        }
+        if r_first == ',' {
+            return starts_with_exact_three_digits(r_chars);
+        }
+        return false;
+    }
+
+    if l_last == '.' && l_prev.is_some_and(is_decimal_digit) {
+        return is_decimal_digit(r_first);
+    }
+
+    if l_last == ',' && l_prev.is_some_and(is_decimal_digit) {
+        return starts_with_exact_three_digits(r.chars());
+    }
+
+    false
+}
+
+fn starts_with_exact_three_digits(mut chars: std::str::Chars<'_>) -> bool {
+    let d1 = chars.next().is_some_and(is_decimal_digit);
+    let d2 = chars.next().is_some_and(is_decimal_digit);
+    let d3 = chars.next().is_some_and(is_decimal_digit);
+    let d4 = chars.next().is_some_and(is_decimal_digit);
+    d1 && d2 && d3 && !d4
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1480,6 +1532,31 @@ mod tests {
 
         assert!(!is_numeric_continuation("3", "14"));
         assert!(!is_numeric_continuation("hello", "world"));
+    }
+
+    #[test]
+    fn numeric_continuation_narrow_matches_r4_r5_contract() {
+        assert!(is_numeric_continuation_narrow("3", ".14"));
+        assert!(is_numeric_continuation_narrow("3.", "14"));
+        assert!(is_numeric_continuation_narrow("12", ".5%"));
+        assert!(is_numeric_continuation_narrow("1", ",000"));
+        assert!(is_numeric_continuation_narrow("1,", "000"));
+        assert!(is_numeric_continuation_narrow("1", ",000,000"));
+        assert!(is_numeric_continuation_narrow("1,", "000元"));
+        assert!(is_numeric_continuation_narrow("３", ".１４"));
+        assert!(is_numeric_continuation_narrow("１,", "０００"));
+
+        assert!(!is_numeric_continuation_narrow("1%", "2%"));
+        assert!(!is_numeric_continuation_narrow("10", "$20"));
+        assert!(!is_numeric_continuation_narrow("10,", "20"));
+        assert!(!is_numeric_continuation_narrow("3.", ".14"));
+        assert!(!is_numeric_continuation_narrow("1,", "0000"));
+        assert!(!is_numeric_continuation_narrow("1", ",0000"));
+        assert!(!is_numeric_continuation_narrow("1,", "00"));
+        assert!(!is_numeric_continuation_narrow("12.5", "%"));
+        assert!(!is_numeric_continuation_narrow("$", "10"));
+        assert!(!is_numeric_continuation_narrow("3", "14"));
+        assert!(!is_numeric_continuation_narrow("hello", "world"));
     }
 
     #[test]

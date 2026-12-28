@@ -3123,3 +3123,1127 @@ fn p0_r7_strong_pause_on_ineligible_boundary_does_not_combine_with_other_boundar
         "ineligible strong pause must not combine with separate ordinary pause: {texts:?}"
     );
 }
+
+#[test]
+fn p1_vad_refine_exact_matrix_fixes_4_001_minus_2_001_and_separates_legacy() {
+    use super::{
+        BoundaryDiagRow, LayoutOptions, SentenceBoundaryRequest, SplitReason,
+        build_source_sentences_with_options,
+    };
+
+    let make_req = |left_end_ms: u64, gap_ms: u64, vad_refine: bool| {
+        let left_end = (left_end_ms as f64) / 1000.0;
+        let right_start = ((left_end_ms + gap_ms) as f64) / 1000.0;
+        let words = vec![
+            WordTokenDto {
+                start: ((left_end_ms - 300) as f64) / 1000.0,
+                end: left_end,
+                word: "3".into(),
+            },
+            WordTokenDto {
+                start: right_start,
+                end: ((left_end_ms + gap_ms + 400) as f64) / 1000.0,
+                word: ".14".into(),
+            },
+        ];
+        SentenceBoundaryRequest {
+            task_id: "t".into(),
+            media_path: "m".into(),
+            source_lang: "zh".into(),
+            subtitle_length_preset: "standard".into(),
+            words,
+            vad_speech_segments: vec![(0.0, 5.0)],
+            vad_refine,
+        }
+    };
+
+    for vad_refine in [false, true] {
+        for left_end_ms in [2000_u64, 2001] {
+            for gap_ms in [1999_u64, 2000, 2001] {
+                let mut legacy_diag: Vec<BoundaryDiagRow> = Vec::new();
+                let legacy = build_source_sentences_with_options(
+                    make_req(left_end_ms, gap_ms, vad_refine),
+                    LayoutOptions::legacy_p0(),
+                    None,
+                    Some(&mut legacy_diag),
+                )
+                .expect("legacy");
+
+                let mut p1_diag: Vec<BoundaryDiagRow> = Vec::new();
+                let p1 = build_source_sentences_with_options(
+                    make_req(left_end_ms, gap_ms, vad_refine),
+                    LayoutOptions::p1(),
+                    None,
+                    Some(&mut p1_diag),
+                )
+                .expect("p1");
+
+                let expect_p1_split = vad_refine && gap_ms > 2000;
+                assert_eq!(
+                    p1.translation_sentences.len(),
+                    if expect_p1_split { 2 } else { 1 },
+                    "p1 refine={vad_refine} left_end_ms={left_end_ms} gap={gap_ms}"
+                );
+                assert_eq!(
+                    p1_diag[0].orig_hard_reason,
+                    expect_p1_split.then_some(SplitReason::VadGap),
+                    "p1 reason refine={vad_refine} left_end_ms={left_end_ms} gap={gap_ms}"
+                );
+
+                // 冻结 P0 在 (2001ms, 2000ms, refine=true) 下因 4.001 - 2.001 浮点抖动误切为 2 条。
+                let is_legacy_float_bug = vad_refine && left_end_ms == 2001 && gap_ms == 2000;
+                assert_eq!(
+                    legacy.translation_sentences.len(),
+                    if expect_p1_split || is_legacy_float_bug {
+                        2
+                    } else {
+                        1
+                    },
+                    "legacy refine={vad_refine} left_end_ms={left_end_ms} gap={gap_ms}"
+                );
+                assert_eq!(
+                    legacy_diag[0].orig_hard_reason,
+                    (expect_p1_split || is_legacy_float_bug).then_some(SplitReason::VadGap),
+                    "legacy reason refine={vad_refine} left_end_ms={left_end_ms} gap={gap_ms}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn p1_narrow_numeric_protects_decimals_thousands_and_releases_percent_currency_list() {
+    use super::{BoundaryDiagRow, LayoutOptions, SplitReason, build_source_sentences_with_options};
+
+    let pair_req = |left: &str, right: &str, gap_sec: f64| {
+        let words = vec![
+            WordTokenDto {
+                start: 0.0,
+                end: 0.3,
+                word: left.into(),
+            },
+            WordTokenDto {
+                start: 0.3 + gap_sec,
+                end: 0.7 + gap_sec,
+                word: right.into(),
+            },
+        ];
+        request_with_vad(words, "zh", "standard", vec![(0.0, 5.0)])
+    };
+
+    // 正例（紧邻 30 ms）：小数与严格三位千分位在 P1 下仍为 1 条且 base_cost = INFINITY。
+    for (l, r) in [("3", ".14"), ("1", ",000"), ("1,", "000")] {
+        let mut diag: Vec<BoundaryDiagRow> = Vec::new();
+        let out = build_source_sentences_with_options(
+            pair_req(l, r, 0.03),
+            LayoutOptions::p1(),
+            None,
+            Some(&mut diag),
+        )
+        .expect("numeric valid");
+        assert_eq!(out.translation_sentences.len(), 1, "{l}|{r}");
+        assert!(diag[0].numeric_narrow, "{l}|{r}");
+        assert_eq!(diag[0].base_cost, Some(f64::INFINITY), "{l}|{r}");
+    }
+
+    // 句末优先：3.|14 与 3.|.14 在中文下由句末硬切为 2 条。
+    for (l, r) in [("3.", "14"), ("3.", ".14")] {
+        let mut diag: Vec<BoundaryDiagRow> = Vec::new();
+        let out = build_source_sentences_with_options(
+            pair_req(l, r, 0.03),
+            LayoutOptions::p1(),
+            None,
+            Some(&mut diag),
+        )
+        .expect("terminal priority");
+        assert_eq!(out.translation_sentences.len(), 2, "{l}|{r}");
+        assert_eq!(
+            diag[0].orig_hard_reason,
+            Some(SplitReason::TerminalPunctuation),
+            "{l}|{r}"
+        );
+    }
+
+    // 反例（2400 ms，精修关闭）：旧判据误锁为 INFINITY，P1 窄化后恢复为有限代价候选。
+    for (l, r) in [
+        ("1%", "2%"),
+        ("10", "$20"),
+        ("10,", "20"),
+        ("1,", "0000"),
+        ("1", ",0000"),
+    ] {
+        let mut legacy_diag: Vec<BoundaryDiagRow> = Vec::new();
+        let _ = build_source_sentences_with_options(
+            pair_req(l, r, 2.4),
+            LayoutOptions::legacy_p0(),
+            None,
+            Some(&mut legacy_diag),
+        )
+        .expect("legacy");
+        assert!(legacy_diag[0].numeric_legacy, "legacy should hit {l}|{r}");
+        assert_eq!(
+            legacy_diag[0].base_cost,
+            Some(f64::INFINITY),
+            "legacy locked {l}|{r}"
+        );
+
+        let mut p1_diag: Vec<BoundaryDiagRow> = Vec::new();
+        let _ = build_source_sentences_with_options(
+            pair_req(l, r, 2.4),
+            LayoutOptions::p1(),
+            None,
+            Some(&mut p1_diag),
+        )
+        .expect("p1");
+        assert!(!p1_diag[0].numeric_narrow, "p1 should release {l}|{r}");
+        assert!(
+            p1_diag[0].base_cost.is_some_and(f64::is_finite),
+            "p1 base_cost must be finite for {l}|{r}: {:?}",
+            p1_diag[0].base_cost
+        );
+    }
+}
+
+#[test]
+fn p1_may_cut_two_way_reachability_on_xiaoyao_die_die() {
+    use super::{BoundaryDiagRow, LayoutOptions, build_source_sentences_with_options};
+
+    let make_req = || {
+        request_with_vad(
+            vec![
+                WordTokenDto {
+                    start: 954.920,
+                    end: 955.080,
+                    word: "爹".into(),
+                },
+                WordTokenDto {
+                    start: 956.680,
+                    end: 956.760,
+                    word: "爹。".into(),
+                },
+            ],
+            "zh",
+            "standard",
+            vec![(954.010, 954.790), (957.440, 958.640)],
+        )
+    };
+
+    // 冻结 P0：jieba 词内无穷大代价封锁候选；同时旧质量门因强停顿置 true 而删除整段保留方案。
+    // 因此若只把无穷大改成有限高代价而不拆质量门，就会被迫切开（R15 反例）。
+    let mut p0_diag: Vec<BoundaryDiagRow> = Vec::new();
+    let p0 = build_source_sentences_with_options(
+        make_req(),
+        LayoutOptions::legacy_p0(),
+        None,
+        Some(&mut p0_diag),
+    )
+    .expect("p0");
+    assert_eq!(p0.translation_sentences.len(), 1);
+    assert_eq!(p0_diag[0].base_cost, Some(f64::INFINITY));
+    assert!(!p0_diag[0].local_candidate_ok);
+    assert!(!p0_diag[0].dp_path_reachable);
+    assert!(!p0_diag[0].whole_span_reachable);
+
+    // P1 + 高代价软候选：双向都可达，不切（1 条）胜出。
+    let high = std::collections::HashMap::from([(0usize, 1_000_000.0)]);
+    let mut high_diag: Vec<BoundaryDiagRow> = Vec::new();
+    let high_out = build_source_sentences_with_options(
+        make_req(),
+        LayoutOptions::p1(),
+        Some(&high),
+        Some(&mut high_diag),
+    )
+    .expect("p1 high");
+    assert_eq!(high_out.translation_sentences.len(), 1);
+    assert!(high_diag[0].local_candidate_ok);
+    assert!(high_diag[0].dp_path_reachable);
+    assert!(high_diag[0].whole_span_reachable);
+    assert!(!high_diag[0].final_cut);
+
+    // P1 + 低代价软候选：双向都可达，切开（2 条）胜出。
+    let low = std::collections::HashMap::from([(0usize, 0.0)]);
+    let mut low_diag: Vec<BoundaryDiagRow> = Vec::new();
+    let low_out = build_source_sentences_with_options(
+        make_req(),
+        LayoutOptions::p1(),
+        Some(&low),
+        Some(&mut low_diag),
+    )
+    .expect("p1 low");
+    assert_eq!(low_out.translation_sentences.len(), 2);
+    assert!(low_diag[0].local_candidate_ok);
+    assert!(low_diag[0].dp_path_reachable);
+    assert!(low_diag[0].whole_span_reachable);
+    assert!(low_diag[0].final_cut);
+}
+
+#[test]
+fn p1_f1_ownership_prevents_double_counting_and_keeps_digit_overlap() {
+    use super::{BoundaryDiagRow, LayoutOptions, build_source_sentences_with_options};
+
+    // 单个 VAD 静音 [1.0, 2.0]：边界 0 ([1.0, 1.6]) 交叠 600ms，边界 1 ([1.6, 2.0]) 交叠 400ms。
+    // F1 应唯一归属给边界 0，边界 1 的 peak_ms / full_ms 为 0；数字粘着仍通过独立实际交集查询。
+    let words = vec![
+        WordTokenDto {
+            start: 0.5,
+            end: 1.0,
+            word: "21".into(),
+        },
+        WordTokenDto {
+            start: 1.6,
+            end: 1.6,
+            word: "歳".into(),
+        },
+        WordTokenDto {
+            start: 2.0,
+            end: 2.5,
+            word: "です。".into(),
+        },
+    ];
+    let vad = vec![(0.0, 1.0), (2.0, 3.0)];
+    let mut diag: Vec<BoundaryDiagRow> = Vec::new();
+    let _ = build_source_sentences_with_options(
+        request_with_vad(words, "ja", "standard", vad.clone()),
+        LayoutOptions::p1(),
+        None,
+        Some(&mut diag),
+    )
+    .expect("p1");
+    assert_eq!(diag[0].peak_ms, 600);
+    assert_eq!(diag[0].full_ms, 1000);
+    assert_eq!(diag[0].owned_silence_count, 1);
+    assert_eq!(diag[1].peak_ms, 0);
+    assert_eq!(diag[1].full_ms, 0);
+    assert_eq!(diag[1].owned_silence_count, 0);
+
+    // 实际交集查询保持独立：对边界 1 仍返回 0.4s，不被归属置零。
+    let idx = super::vad_align::SpeechSegmentIndex::new(vad);
+    assert!((idx.silence_overlap_sec(1.6, 2.0) - 0.4).abs() < 1e-9);
+}
+
+#[test]
+fn p1_diag_is_strictly_read_only_and_leaves_output_unchanged() {
+    use super::{BoundaryDiagRow, LayoutOptions, build_source_sentences_with_options};
+
+    let make_req = || {
+        request_with_vad(
+            vec![
+                WordTokenDto {
+                    start: 0.0,
+                    end: 0.4,
+                    word: "Hello,".into(),
+                },
+                WordTokenDto {
+                    start: 0.6,
+                    end: 1.0,
+                    word: "10".into(),
+                },
+                WordTokenDto {
+                    start: 3.4,
+                    end: 3.8,
+                    word: "$20".into(),
+                },
+                WordTokenDto {
+                    start: 3.8,
+                    end: 4.2,
+                    word: "today.".into(),
+                },
+            ],
+            "en",
+            "standard",
+            vec![(0.0, 1.1), (3.3, 4.3)],
+        )
+    };
+
+    for opts in [LayoutOptions::legacy_p0(), LayoutOptions::p1()] {
+        let mut diag: Vec<BoundaryDiagRow> = Vec::new();
+        let without = build_source_sentences_with_options(make_req(), opts, None, None)
+            .expect("without diag");
+        let with = build_source_sentences_with_options(make_req(), opts, None, Some(&mut diag))
+            .expect("with diag");
+        assert_eq!(diag.len(), 3);
+        let a_txt: Vec<_> = without
+            .translation_sentences
+            .iter()
+            .map(|s| (s.start_ms, s.end_ms, s.text.as_str()))
+            .collect();
+        let b_txt: Vec<_> = with
+            .translation_sentences
+            .iter()
+            .map(|s| (s.start_ms, s.end_ms, s.text.as_str()))
+            .collect();
+        assert_eq!(a_txt, b_txt);
+        assert_eq!(without.boundaries.len(), with.boundaries.len());
+    }
+}
+
+#[test]
+#[ignore]
+fn p1_eval_cohere_corpus() {
+    use super::{
+        BoundaryDiagRow, LayoutOptions, SentenceBoundaryRequest, SplitReason,
+        build_source_sentences_with_options,
+    };
+    use crate::timeline::Timeline;
+    use std::fmt::Write as _;
+
+    let seg_eval = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("tmp")
+        .join("seg_eval");
+    let cohere_dir = seg_eval.join("cohere");
+    let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(&cohere_dir)
+        .expect("read cohere dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".timeline.json") && n != "zh_zatan.timeline.json")
+        })
+        .collect();
+    paths.sort();
+    assert_eq!(paths.len(), 30, "expected 30 cohere assets excl zh_zatan");
+
+    let mut total_silences = 0usize;
+    let mut total_ov = 0usize;
+    let mut total_tol = 0usize;
+    let mut total_orphan = 0usize;
+    let mut peak_ge_1500 = 0usize;
+    let mut peak_hard = 0usize;
+    let mut peak_split_non_hard = 0usize;
+    let mut peak_merged = 0usize;
+    let mut peak_bound_non_hard_split = 0usize;
+    let mut peak_bound_merged = 0usize;
+    let mut gap_only_2000 = 0usize;
+    let mut p0_vs_p1_diff_files = 0usize;
+    let mut total_added_cuts = 0usize;
+    let mut total_removed_cuts = 0usize;
+    let mut cut_diff_tsv = String::from(
+        "cid\tlang\tkind\tidx\tleft_end_ms\tright_start_ms\tleft_word\tright_word\tg_ms\tfull_ms\tpeak_ms\tp0_hard\tp1_hard\tp0_cost\tp1_cost\tp0_num_narrow\tp1_cut\n",
+    );
+
+    let mut tsv = String::from(
+        "cid\tlang\tidx\tleft_end_ms\tright_start_ms\tleft_word\tright_word\tg_ms\tfull_ms\tpeak_ms\tsum_ms\towned\torig_hard\tnum_legacy\tnum_narrow\tbase_cost\tlocal_ok\tdp_ok\twhole_ok\tfinal_cut\teval_bound\n",
+    );
+
+    for path in &paths {
+        let cid = path
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .trim_end_matches(".timeline.json");
+        let raw = std::fs::read_to_string(path).expect("read timeline");
+        let tl: Timeline = serde_json::from_str(&raw).expect("parse timeline");
+        let req_for = || SentenceBoundaryRequest {
+            task_id: cid.to_string(),
+            media_path: tl.media.clone(),
+            source_lang: tl.lang.clone(),
+            subtitle_length_preset: tl.preset.clone(),
+            words: tl
+                .words
+                .iter()
+                .map(|w| WordTokenDto {
+                    start: w.start,
+                    end: w.end,
+                    word: w.text.clone(),
+                })
+                .collect(),
+            vad_speech_segments: tl.vad_speech_segments.clone(),
+            vad_refine: tl.vad_refine,
+        };
+
+        let p0_no_diag =
+            build_source_sentences_with_options(req_for(), LayoutOptions::legacy_p0(), None, None)
+                .expect("p0 no diag");
+        let mut p0_diag: Vec<BoundaryDiagRow> = Vec::new();
+        let p0_with_diag = build_source_sentences_with_options(
+            req_for(),
+            LayoutOptions::legacy_p0(),
+            None,
+            Some(&mut p0_diag),
+        )
+        .expect("p0 diag");
+        assert_eq!(
+            p0_no_diag.translation_sentences.len(),
+            p0_with_diag.translation_sentences.len(),
+            "diag changed count on {cid}"
+        );
+        for (a, b) in p0_no_diag
+            .translation_sentences
+            .iter()
+            .zip(&p0_with_diag.translation_sentences)
+        {
+            assert_eq!(
+                (a.start_ms, a.end_ms, &a.text),
+                (b.start_ms, b.end_ms, &b.text)
+            );
+        }
+
+        let p1_no_diag =
+            build_source_sentences_with_options(req_for(), LayoutOptions::p1(), None, None)
+                .expect("p1 no diag");
+        let mut p1_diag: Vec<BoundaryDiagRow> = Vec::new();
+        let p1 = build_source_sentences_with_options(
+            req_for(),
+            LayoutOptions::p1(),
+            None,
+            Some(&mut p1_diag),
+        )
+        .expect("p1 diag");
+        let p1_no_key: Vec<_> = p1_no_diag
+            .translation_sentences
+            .iter()
+            .map(|s| (s.start_ms, s.end_ms, s.text.as_str()))
+            .collect();
+        let p1_key: Vec<_> = p1
+            .translation_sentences
+            .iter()
+            .map(|s| (s.start_ms, s.end_ms, s.text.as_str()))
+            .collect();
+        assert_eq!(p1_no_key, p1_key, "p1 diag changed output on {cid}");
+        assert_eq!(
+            p0_diag.len(),
+            p1_diag.len(),
+            "aligned boundary count mismatch on {cid}"
+        );
+
+        let mut file_added = 0usize;
+        let mut file_removed = 0usize;
+        for (a, b) in p0_diag.iter().zip(&p1_diag) {
+            if a.final_cut != b.final_cut {
+                let kind = if b.final_cut {
+                    file_added += 1;
+                    total_added_cuts += 1;
+                    "added"
+                } else {
+                    file_removed += 1;
+                    total_removed_cuts += 1;
+                    "removed"
+                };
+                let fmt_cost = |c: Option<f64>| {
+                    c.map(|v| {
+                        if v.is_infinite() {
+                            "inf".to_string()
+                        } else {
+                            format!("{v:.3}")
+                        }
+                    })
+                    .unwrap_or_default()
+                };
+                let _ = writeln!(
+                    cut_diff_tsv,
+                    "{cid}\t{}\t{kind}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    tl.lang,
+                    a.boundary_idx,
+                    a.left_end_ms,
+                    a.right_start_ms,
+                    a.left_word.replace('\t', " "),
+                    a.right_word.replace('\t', " "),
+                    a.gap_ms,
+                    b.full_ms,
+                    b.peak_ms,
+                    a.orig_hard_reason
+                        .map(|h| format!("{h:?}"))
+                        .unwrap_or_default(),
+                    b.orig_hard_reason
+                        .map(|h| format!("{h:?}"))
+                        .unwrap_or_default(),
+                    fmt_cost(a.base_cost),
+                    fmt_cost(b.base_cost),
+                    b.numeric_narrow,
+                    b.final_cut,
+                );
+            }
+        }
+        let p0_key: Vec<_> = p0_no_diag
+            .translation_sentences
+            .iter()
+            .map(|s| (s.start_ms, s.end_ms, s.text.as_str()))
+            .collect();
+        if p0_key != p1_key || file_added > 0 || file_removed > 0 {
+            p0_vs_p1_diff_files += 1;
+            println!(
+                "DIFF {cid}: p0={} p1={} (delta={:+}, added={file_added}, removed={file_removed})",
+                p0_key.len(),
+                p1_key.len(),
+                p1_key.len() as isize - p0_key.len() as isize
+            );
+        }
+
+        let own = super::vad_align::SilenceOwnership::compute(
+            &p0_with_diag.words,
+            &tl.vad_speech_segments,
+        );
+        total_silences += own.silences_ms.len();
+        total_ov += own.overlap_owned_count;
+        total_tol += own.tol_only_count;
+        total_orphan += own.orphan_count;
+
+        // eval-only bound 信号（仅用于评测脚本复核 R18 的 178 vs 157，不进入产品规则）。
+        let profile = super::profile::profile_for_lang(&tl.lang);
+        let hard_ends: std::collections::HashSet<usize> = p0_diag
+            .iter()
+            .filter(|r| r.orig_hard_reason.is_some())
+            .map(|r| r.boundary_idx)
+            .collect();
+        let mut hard_pts: Vec<(usize, SplitReason)> = hard_ends
+            .iter()
+            .map(|&i| (i, SplitReason::TerminalPunctuation))
+            .collect();
+        hard_pts.sort_by_key(|(i, _)| *i);
+        let hard_spans =
+            super::semantic::split_points_to_spans(p0_with_diag.words.len(), &hard_pts);
+        let mut eval_bound = vec![false; p0_diag.len()];
+        for (s, e) in hard_spans {
+            if e <= s {
+                continue;
+            }
+            let span_text: String = p0_with_diag.words[s..=e]
+                .iter()
+                .map(|w| w.word.as_str())
+                .collect();
+            let advisor = profile.word_boundary_advisor(&span_text);
+            let mut off = 0usize;
+            for idx in s..e {
+                let lw = &p0_with_diag.words[idx].word;
+                let rw = &p0_with_diag.words[idx + 1].word;
+                off += lw.len();
+                let is_b = if tl.lang == "zh" {
+                    let core_end = super::boundary_rules::token_core_end_byte(lw);
+                    let ok = match advisor.is_word_boundary(off) {
+                        Some(true) => true,
+                        Some(false) => {
+                            if core_end > 0 {
+                                let co = off.saturating_sub(lw.len().saturating_sub(core_end));
+                                co != off && matches!(advisor.is_word_boundary(co), Some(true))
+                            } else {
+                                false
+                            }
+                        }
+                        None => true,
+                    };
+                    !ok
+                } else if tl.lang == "ja" {
+                    super::boundary_rules::is_japanese_lexical_bind(lw, rw)
+                } else {
+                    false
+                };
+                eval_bound[idx] = is_b;
+            }
+        }
+
+        for r in &p0_diag {
+            let eb = eval_bound[r.boundary_idx];
+            if r.peak_ms >= 1500 {
+                peak_ge_1500 += 1;
+                if r.orig_hard_reason.is_some() {
+                    peak_hard += 1;
+                } else if r.final_cut {
+                    peak_split_non_hard += 1;
+                    if eb {
+                        peak_bound_non_hard_split += 1;
+                    }
+                } else {
+                    peak_merged += 1;
+                    if eb {
+                        peak_bound_merged += 1;
+                    }
+                }
+            } else if r.gap_ms >= 2000 {
+                gap_only_2000 += 1;
+            }
+            if r.peak_ms >= 1500 || r.gap_ms >= 2000 || r.numeric_legacy != r.numeric_narrow {
+                let bc = r
+                    .base_cost
+                    .map(|v| {
+                        if v.is_infinite() {
+                            "inf".to_string()
+                        } else {
+                            format!("{v:.3}")
+                        }
+                    })
+                    .unwrap_or_default();
+                let oh = r
+                    .orig_hard_reason
+                    .map(|h| format!("{h:?}"))
+                    .unwrap_or_default();
+                let _ = writeln!(
+                    tsv,
+                    "{cid}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{oh}\t{}\t{}\t{bc}\t{}\t{}\t{}\t{}\t{eb}",
+                    tl.lang,
+                    r.boundary_idx,
+                    r.left_end_ms,
+                    r.right_start_ms,
+                    r.left_word.replace('\t', " "),
+                    r.right_word.replace('\t', " "),
+                    r.gap_ms,
+                    r.full_ms,
+                    r.peak_ms,
+                    r.sum_ms,
+                    r.owned_silence_count,
+                    r.numeric_legacy,
+                    r.numeric_narrow,
+                    r.local_candidate_ok,
+                    r.dp_path_reachable,
+                    r.whole_span_reachable,
+                    r.final_cut,
+                );
+            }
+        }
+    }
+
+    let out_tsv = seg_eval.join("p1_f1_diag.tsv");
+    std::fs::write(&out_tsv, tsv).expect("write diag tsv");
+    let diff_tsv = seg_eval.join("p1_vs_p0_cut_diff.tsv");
+    std::fs::write(&diff_tsv, cut_diff_tsv).expect("write cut diff tsv");
+
+    println!("F1: silences={total_silences} ov={total_ov} tol={total_tol} orphan={total_orphan}");
+    println!(
+        "PEAK>=1500: total={peak_ge_1500} hard={peak_hard} split_non_hard={peak_split_non_hard} merged={peak_merged}"
+    );
+    println!(
+        "R18_DIAG: peak_only_add={} ({peak_split_non_hard} split + {peak_merged} merged), minus_bound_add={} ({} split + {} merged), gap_only_2000={gap_only_2000}, p0_vs_p1_diff_files={p0_vs_p1_diff_files}, added_cuts={total_added_cuts}, removed_cuts={total_removed_cuts}",
+        peak_split_non_hard + peak_merged,
+        (peak_split_non_hard - peak_bound_non_hard_split) + (peak_merged - peak_bound_merged),
+        peak_split_non_hard - peak_bound_non_hard_split,
+        peak_merged - peak_bound_merged,
+    );
+    assert_eq!(total_silences, 14734);
+    assert_eq!(total_ov, 14463);
+    assert_eq!(total_tol, 109);
+    assert_eq!(total_orphan, 162);
+    assert_eq!(peak_ge_1500, 751);
+    assert_eq!(peak_hard, 573);
+    assert_eq!(peak_split_non_hard, 133);
+    assert_eq!(peak_merged, 45);
+    assert_eq!(gap_only_2000, 212);
+}
+
+#[test]
+fn p1_r20_vad_union_consistent_for_index_rhythm_and_f1() {
+    use super::{LayoutOptions, build_source_sentences_with_options, vad_align};
+
+    // R20 #2：嵌套/乱序/重复/接触/无效段应清洗出统一并集，避免索引把嵌套段间隙误作静音。
+    let messy = vec![
+        (f64::NAN, 1.0),
+        (5.0, 6.0),
+        (1.0, 2.0),
+        (0.0, 4.0),
+        (0.0, 4.0), // 重复
+        (3.0, 2.0), // 反向
+        (4.0, 4.0), // 空段
+    ];
+    let clean = vec![(0.0, 4.0), (5.0, 6.0)];
+    let union = vad_align::speech_segments_union_sec(&messy);
+    assert_eq!(union, clean);
+    let idx = vad_align::SpeechSegmentIndex::new(union);
+    assert_eq!(idx.silence_overlap_sec(2.5, 3.5), 0.0);
+
+    // 等价输入下 P1 的 micro_chunks、逐界 base_cost 和输出完全一致；正短静音 (2.0, 2.05) 不得被抹平。
+    // 若 mod.rs 误把未清洗原段交给 SpeechSegmentIndex，nested 段 (1,2) 会把 [2.5,3.5] 误判为 1s 静音，
+    // 导致 21|歳 的 base_cost 从 INFINITY 变成有限值且 hard_split_after 从 false 变成 true。
+    let words = vec![
+        WordTokenDto {
+            start: 2.0,
+            end: 2.5,
+            word: "21".into(),
+        },
+        WordTokenDto {
+            start: 3.5,
+            end: 4.0,
+            word: "歳".into(),
+        },
+        WordTokenDto {
+            start: 4.0,
+            end: 4.5,
+            word: "です。".into(),
+        },
+    ];
+    let mut diag_a = Vec::new();
+    let a = build_source_sentences_with_options(
+        request_with_vad(words.clone(), "ja", "standard", messy),
+        LayoutOptions::p1(),
+        None,
+        Some(&mut diag_a),
+    )
+    .expect("messy");
+    let mut diag_b = Vec::new();
+    let b = build_source_sentences_with_options(
+        request_with_vad(words, "ja", "standard", clean),
+        LayoutOptions::p1(),
+        None,
+        Some(&mut diag_b),
+    )
+    .expect("clean");
+    let key = |r: &super::SourceSentenceStep2| {
+        r.translation_sentences
+            .iter()
+            .map(|s| (s.start_ms, s.end_ms, s.text.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(key(&a), key(&b));
+    assert!(!a.micro_chunks[0].hard_split_after);
+    assert!(!b.micro_chunks[0].hard_split_after);
+    assert_eq!(diag_a[0].base_cost, Some(f64::INFINITY));
+    assert_eq!(diag_b[0].base_cost, Some(f64::INFINITY));
+    assert_eq!(
+        vad_align::preprocess_vad_silences_ms(&[(0.0, 2.0), (2.05, 4.0)]),
+        vec![(2000, 2050)]
+    );
+}
+
+#[test]
+fn p1_r20_force_subspan_enters_dp_for_legal_soft_may_cut() {
+    use super::{BoundaryDiagRow, LayoutOptions, build_source_sentences_with_options};
+
+    // R20 #3a：沿用 R7 英文 1149 ms 用例，仅在 delta|echo (idx=3) 注入软候选。
+    let make_req = || {
+        let raw_words = [
+            "Alpha",
+            "beta",
+            "gamma",
+            "delta",
+            "echo",
+            "foxtrot",
+            "golf",
+            "hotel,",
+            "india",
+            "kilo",
+            "mike",
+            "november.",
+        ];
+        let mut t = 0.0;
+        let mut words = Vec::with_capacity(raw_words.len());
+        for w in raw_words {
+            let start = t;
+            let end = start + 0.5;
+            words.push(WordTokenDto {
+                start,
+                end,
+                word: w.to_string(),
+            });
+            t = end
+                + if w == "delta" {
+                    1.149
+                } else if w == "hotel," {
+                    0.2
+                } else {
+                    0.0
+                };
+        }
+        request_with_vad(words, "en", "standard", vec![(0.0, t + 1.0)])
+    };
+
+    let ctrl = build_source_sentences_with_options(make_req(), LayoutOptions::p1(), None, None)
+        .expect("ctrl");
+    assert_eq!(ctrl.translation_sentences.len(), 2);
+
+    let high = std::collections::HashMap::from([(3usize, 1_000_000.0)]);
+    let mut high_diag: Vec<BoundaryDiagRow> = Vec::new();
+    let high_out = build_source_sentences_with_options(
+        make_req(),
+        LayoutOptions::p1(),
+        Some(&high),
+        Some(&mut high_diag),
+    )
+    .expect("high");
+    assert_eq!(high_out.translation_sentences.len(), 2);
+    assert!(high_diag[3].local_candidate_ok);
+    assert!(high_diag[3].dp_path_reachable);
+    assert!(high_diag[3].whole_span_reachable);
+    assert!(!high_diag[3].final_cut);
+    assert_eq!(
+        high_out.translation_sentences[1].text,
+        ctrl.translation_sentences[1].text
+    );
+
+    let low = std::collections::HashMap::from([(3usize, 0.0)]);
+    let mut low_diag: Vec<BoundaryDiagRow> = Vec::new();
+    let low_out = build_source_sentences_with_options(
+        make_req(),
+        LayoutOptions::p1(),
+        Some(&low),
+        Some(&mut low_diag),
+    )
+    .expect("low");
+    assert_eq!(low_out.translation_sentences.len(), 3);
+    assert!(low_diag[3].local_candidate_ok);
+    assert!(low_diag[3].dp_path_reachable);
+    assert!(low_diag[3].final_cut);
+    assert_eq!(
+        low_out.translation_sentences[2].text,
+        ctrl.translation_sentences[1].text
+    );
+}
+
+#[test]
+fn p1_r20_soft_may_cut_rejects_non_finite_and_must_join_structure() {
+    use super::{BoundaryDiagRow, LayoutOptions, build_source_sentences_with_options};
+
+    // R20 #3b：结构约束 (3|.14) 即使注入 cost=0.0 也不得被软化放行。
+    let num_req = || {
+        request_with_vad(
+            vec![
+                WordTokenDto {
+                    start: 0.0,
+                    end: 0.3,
+                    word: "3".into(),
+                },
+                WordTokenDto {
+                    start: 0.33,
+                    end: 0.73,
+                    word: ".14".into(),
+                },
+            ],
+            "zh",
+            "standard",
+            vec![(0.0, 5.0)],
+        )
+    };
+    let inject_zero = std::collections::HashMap::from([(0usize, 0.0)]);
+    let mut num_diag: Vec<BoundaryDiagRow> = Vec::new();
+    let num_out = build_source_sentences_with_options(
+        num_req(),
+        LayoutOptions::p1(),
+        Some(&inject_zero),
+        Some(&mut num_diag),
+    )
+    .expect("num");
+    assert_eq!(num_out.translation_sentences.len(), 1);
+    assert_eq!(num_diag[0].base_cost, Some(f64::INFINITY));
+    assert!(!num_diag[0].local_candidate_ok);
+    assert!(!num_diag[0].dp_path_reachable);
+
+    // 非有限代价 (NaN / +inf / -inf) 必须被拒绝。
+    let die_req = || {
+        request_with_vad(
+            vec![
+                WordTokenDto {
+                    start: 954.920,
+                    end: 955.080,
+                    word: "爹".into(),
+                },
+                WordTokenDto {
+                    start: 956.680,
+                    end: 956.760,
+                    word: "爹。".into(),
+                },
+            ],
+            "zh",
+            "standard",
+            vec![(954.010, 954.790), (957.440, 958.640)],
+        )
+    };
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let m = std::collections::HashMap::from([(0usize, bad)]);
+        let mut diag: Vec<BoundaryDiagRow> = Vec::new();
+        let out = build_source_sentences_with_options(
+            die_req(),
+            LayoutOptions::p1(),
+            Some(&m),
+            Some(&mut diag),
+        )
+        .expect("bad cost");
+        assert_eq!(out.translation_sentences.len(), 1, "bad={bad}");
+        assert_eq!(diag[0].base_cost, Some(f64::INFINITY), "bad={bad}");
+        assert!(!diag[0].local_candidate_ok, "bad={bad}");
+        assert!(!diag[0].dp_path_reachable, "bad={bad}");
+    }
+}
+
+#[test]
+fn p1_r20_diag_distinguishes_local_ok_from_full_dp_path_reachability() {
+    use super::{BoundaryDiagRow, LayoutOptions, build_source_sentences_with_options};
+
+    // R20 #4a：英文 standard 的 char_limit 处于宽限区（total_chars <= char_limit + 12），
+    // 使得进入 Quality 模式；逗号前两词总字符 > char_limit 且内部无质量切点，
+    // 因此逗号界局部合格（local_candidate_ok=true）但无完整 DP 路径经过（dp_path_reachable=false）。
+    let profile = super::profile::profile_for_lang("en");
+    let char_limit = profile.source_char_limit(super::SubtitleLengthPreset::Standard) as usize;
+    let half = char_limit / 2 + 1;
+    let w0 = "a".repeat(half);
+    let w1 = format!("{},", "b".repeat(half));
+    assert!(w0.len() + 1 + w1.len() > char_limit);
+    let words = vec![
+        WordTokenDto {
+            start: 0.0,
+            end: 0.5,
+            word: w0,
+        },
+        WordTokenDto {
+            start: 0.5,
+            end: 1.0,
+            word: w1,
+        },
+        WordTokenDto {
+            start: 1.1,
+            end: 1.5,
+            word: "ok.".into(),
+        },
+    ];
+    let mut diag: Vec<BoundaryDiagRow> = Vec::new();
+    let _ = build_source_sentences_with_options(
+        request_with_vad(words, "en", "standard", vec![(0.0, 2.0)]),
+        LayoutOptions::p1(),
+        None,
+        Some(&mut diag),
+    )
+    .expect("quality grace");
+    assert!(diag[1].local_candidate_ok, "{:?}", diag[1]);
+    assert!(
+        !diag[1].dp_path_reachable,
+        "prefix exceeds char_limit without interior cut, so no full DP path passes through idx=1: {:?}",
+        diag[1]
+    );
+}
+
+#[test]
+fn p1_r22_neighbor_forbidden_boundary_does_not_delete_whole_span() {
+    use super::{BoundaryDiagRow, LayoutOptions, build_source_sentences_with_options};
+
+    let run = |words: Vec<WordTokenDto>, speech: Vec<(f64, f64)>, soft: Option<(usize, f64)>| {
+        let map = soft.map(|(i, c)| std::collections::HashMap::from([(i, c)]));
+        let mut diag: Vec<BoundaryDiagRow> = Vec::new();
+        let out = build_source_sentences_with_options(
+            request_with_vad(words, "zh", "standard", speech),
+            LayoutOptions::p1(),
+            map.as_ref(),
+            Some(&mut diag),
+        )
+        .expect("r22");
+        (out, diag)
+    };
+
+    // Case 1: 爹 | 爹 | 走。 (1600 ms, 950 ms), soft = {1: price}
+    let case1_words = || {
+        vec![
+            WordTokenDto {
+                start: 0.0,
+                end: 0.2,
+                word: "爹".into(),
+            },
+            WordTokenDto {
+                start: 1.8,
+                end: 2.0,
+                word: "爹".into(),
+            },
+            WordTokenDto {
+                start: 2.95,
+                end: 3.15,
+                word: "走。".into(),
+            },
+        ]
+    };
+    let case1_vad = || vec![(0.0, 0.2), (1.8, 2.0), (2.95, 3.15)];
+
+    let (no_soft, no_soft_diag) = run(case1_words(), case1_vad(), None);
+    assert_eq!(no_soft.translation_sentences.len(), 1);
+    assert_eq!(no_soft_diag[0].base_cost, Some(f64::INFINITY));
+    assert!(!no_soft_diag[0].dp_path_reachable);
+    assert!(!no_soft_diag[0].whole_span_reachable);
+
+    let (high, high_diag) = run(case1_words(), case1_vad(), Some((1, 1_000_000.0)));
+    assert_eq!(
+        high.translation_sentences.len(),
+        1,
+        "high cost must keep whole"
+    );
+    assert!(high_diag[1].whole_span_reachable);
+    assert!(high_diag[1].dp_path_reachable);
+    assert!(!high_diag[1].final_cut);
+
+    let (low, low_diag) = run(case1_words(), case1_vad(), Some((1, -1_000_000.0)));
+    assert_eq!(
+        low.translation_sentences.len(),
+        2,
+        "low cost must split at idx=1"
+    );
+    assert!(low_diag[1].whole_span_reachable);
+    assert!(low_diag[1].dp_path_reachable);
+    assert!(low_diag[1].final_cut);
+
+    // Case 2 (镜像): 好 | 爹 | 爹。 (950 ms, 1600 ms), soft = {0: price}
+    let case2_words = || {
+        vec![
+            WordTokenDto {
+                start: 0.0,
+                end: 0.2,
+                word: "好".into(),
+            },
+            WordTokenDto {
+                start: 1.15,
+                end: 1.35,
+                word: "爹".into(),
+            },
+            WordTokenDto {
+                start: 2.95,
+                end: 3.15,
+                word: "爹。".into(),
+            },
+        ]
+    };
+    let case2_vad = || vec![(0.0, 0.2), (1.15, 1.35), (2.95, 3.15)];
+
+    let (m_high, m_high_diag) = run(case2_words(), case2_vad(), Some((0, 1_000_000.0)));
+    assert_eq!(m_high.translation_sentences.len(), 1);
+    assert!(m_high_diag[0].whole_span_reachable);
+    assert!(m_high_diag[0].dp_path_reachable);
+    assert!(!m_high_diag[0].final_cut);
+
+    let (m_low, m_low_diag) = run(case2_words(), case2_vad(), Some((0, -1_000_000.0)));
+    assert_eq!(m_low.translation_sentences.len(), 2);
+    assert!(m_low_diag[0].whole_span_reachable);
+    assert!(m_low_diag[0].dp_path_reachable);
+    assert!(m_low_diag[0].final_cut);
+
+    // Case 3 (正对照): 明天， | 大家 | 走。 (1600 ms, 950 ms), soft = {1: +1_000_000.0}
+    // 逗号界代价有限 (1.5) 且路径可达，整段仍受限，高价软候选不得挤掉逗号。
+    let case3_words = vec![
+        WordTokenDto {
+            start: 0.0,
+            end: 0.2,
+            word: "明天，".into(),
+        },
+        WordTokenDto {
+            start: 1.8,
+            end: 2.0,
+            word: "大家".into(),
+        },
+        WordTokenDto {
+            start: 2.95,
+            end: 3.15,
+            word: "走。".into(),
+        },
+    ];
+    let (ctrl, ctrl_diag) = run(case3_words, case1_vad(), Some((1, 1_000_000.0)));
+    assert_eq!(ctrl.translation_sentences.len(), 2);
+    assert_eq!(ctrl.translation_sentences[0].text, "明天，");
+    assert!(!ctrl_diag[0].whole_span_reachable);
+    assert!(ctrl_diag[0].dp_path_reachable);
+    assert!(ctrl_diag[0].final_cut);
+
+    // Case 4 (分段隔离): 同一请求内另一句不含合法软候选，其 whole_span_reachable 仍按原规则计算。
+    let mut iso_words = case1_words();
+    iso_words.extend([
+        WordTokenDto {
+            start: 5.0,
+            end: 5.2,
+            word: "爹".into(),
+        },
+        WordTokenDto {
+            start: 6.8,
+            end: 7.0,
+            word: "爹。".into(),
+        },
+    ]);
+    let iso_vad = vec![(0.0, 0.2), (1.8, 2.0), (2.95, 3.15), (5.0, 5.2), (6.8, 7.0)];
+    let (_, iso_diag) = run(iso_words, iso_vad, Some((1, 1_000_000.0)));
+    assert!(iso_diag[1].whole_span_reachable, "first span has soft cut");
+    assert!(
+        !iso_diag[3].whole_span_reachable,
+        "second span has no legal soft cut and must keep legacy forbid_whole behavior"
+    );
+}

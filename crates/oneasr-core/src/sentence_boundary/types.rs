@@ -88,3 +88,62 @@ pub(super) enum SplitReason {
     SubtitleLayout,
     VadGap,
 }
+
+/// P1 通用源头开关（默认全关以保持冻结 P0 `aa9798f` 行为）。
+/// 不包含任何用户设置或针对特定素材的启发式分支。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct LayoutOptions {
+    /// 使用 R3 语音并集预处理 + F1 静音唯一归属计算停顿证据（数字粘着仍保留实际交集查询）。
+    pub use_f1_ownership: bool,
+    /// `vad_refine` 大停顿比较改用两端独立微秒取整后相减，保持严格大于 2000 ms。
+    pub exact_vad_refine: bool,
+    /// 使用 R4/R5 窄化的数字延续判据（并保证句末终止标点优先）。
+    pub narrow_numeric: bool,
+    /// 拆分“可参与 DP 比较”与“触发删除整段保留方案”，保证新增软候选双向可达。
+    pub two_way_may_cut: bool,
+}
+
+impl LayoutOptions {
+    pub(super) const fn legacy_p0() -> Self {
+        Self {
+            use_f1_ownership: false,
+            exact_vad_refine: false,
+            narrow_numeric: false,
+            two_way_may_cut: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) const fn p1() -> Self {
+        Self {
+            use_f1_ownership: true,
+            exact_vad_refine: true,
+            narrow_numeric: true,
+            two_way_may_cut: true,
+        }
+    }
+}
+
+/// 仅供评测与单测使用的只读判定记录（开关不影响输出、不改 `timeline.json`）。
+#[derive(Debug, Clone)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct BoundaryDiagRow {
+    pub boundary_idx: usize,
+    pub left_end_ms: i64,
+    pub right_start_ms: i64,
+    pub left_word: String,
+    pub right_word: String,
+    pub gap_ms: i64,
+    pub full_ms: i64,
+    pub peak_ms: i64,
+    pub sum_ms: i64,
+    pub owned_silence_count: usize,
+    pub orig_hard_reason: Option<SplitReason>,
+    pub numeric_legacy: bool,
+    pub numeric_narrow: bool,
+    pub base_cost: Option<f64>,
+    pub local_candidate_ok: bool,
+    pub dp_path_reachable: bool,
+    pub whole_span_reachable: bool,
+    pub final_cut: bool,
+}

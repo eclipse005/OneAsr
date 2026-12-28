@@ -9,14 +9,14 @@ use super::boundary_rules::{
     is_closing_punctuation, is_connector_like, is_discourse_marker_comma, is_function_word_left,
     is_glued_cjk_bind, is_glued_cjk_core, is_glued_cjk_to_digit_bind, is_glued_digit_to_cjk_bind,
     is_japanese_lexical_bind, is_japanese_orthographic_bind, is_japanese_spoken_end,
-    is_line_start_bound_particle, is_numeric_continuation, is_open_genitive_link,
-    is_opening_punctuation, is_phrase_close_particle, is_soft_punctuation, is_split_connector_pair,
-    is_split_hai, is_time_glued_content, is_to_binding_left, is_weak_cue_ending, lexical_cut_cost,
-    strip_token,
+    is_line_start_bound_particle, is_numeric_continuation, is_numeric_continuation_narrow,
+    is_open_genitive_link, is_opening_punctuation, is_phrase_close_particle, is_soft_punctuation,
+    is_split_connector_pair, is_split_hai, is_time_glued_content, is_to_binding_left,
+    is_weak_cue_ending, lexical_cut_cost, strip_token,
 };
 use super::profile::{Advisor, LanguageProfile};
-use super::types::SplitReason;
-use super::vad_align::{RhythmConfig, SpeechSegmentIndex};
+use super::types::{BoundaryDiagRow, LayoutOptions, SplitReason};
+use super::vad_align::{RhythmConfig, SilenceOwnership, SpeechSegmentIndex};
 
 const LENGTH_PENALTY_WEIGHT: f64 = 0.3;
 const MIN_CUE_DURATION_SEC: f64 = 0.7;
@@ -71,6 +71,15 @@ fn is_strong_pause(pause_sec: f64, rhythm: RhythmConfig) -> bool {
     (pause_sec * 1_000_000.0).round() >= (rhythm.pause_strong * 1_000_000.0).round()
 }
 
+#[inline]
+fn numeric_continuation(left: &str, right: &str, narrow: bool) -> bool {
+    if narrow {
+        is_numeric_continuation_narrow(left, right)
+    } else {
+        is_numeric_continuation(left, right)
+    }
+}
+
 fn pause_at(words: &[WordTokenDto], i: usize, vad_index: &SpeechSegmentIndex) -> f64 {
     let gap = gap_at(words, i).unwrap_or(0.0);
     let sil = boundary_at(words, i)
@@ -83,6 +92,20 @@ fn pause_at(words: &[WordTokenDto], i: usize, vad_index: &SpeechSegmentIndex) ->
         })
         .unwrap_or(0.0);
     gap.max(sil)
+}
+
+#[inline]
+fn pause_at_with_ownership(
+    words: &[WordTokenDto],
+    i: usize,
+    vad_index: &SpeechSegmentIndex,
+    ownership: Option<&SilenceOwnership>,
+) -> f64 {
+    if let Some(own) = ownership {
+        own.pause_sec(i)
+    } else {
+        pause_at(words, i, vad_index)
+    }
 }
 
 fn acoustic_gap_at(
@@ -166,6 +189,7 @@ fn segment_rhythm_cost(
     cost
 }
 
+#[allow(clippy::too_many_arguments)]
 fn boundary_base_cost(
     words: &[WordTokenDto],
     i: usize,
@@ -173,6 +197,8 @@ fn boundary_base_cost(
     profile: &dyn LanguageProfile,
     advisor: &Advisor,
     byte_offset: usize,
+    options: LayoutOptions,
+    ownership: Option<&SilenceOwnership>,
 ) -> f64 {
     let Some(left) = words.get(i) else {
         return FORBIDDEN_COST;
@@ -184,7 +210,16 @@ fn boundary_base_cost(
     if ends_with_opening_punctuation(&left.word) || starts_with_closing_punctuation(&right.word) {
         return FORBIDDEN_COST;
     }
-    if is_numeric_continuation(&left.word, &right.word) {
+    if !options.narrow_numeric && numeric_continuation(&left.word, &right.word, false) {
+        return FORBIDDEN_COST;
+    }
+    let terminal_hit = has_break_terminal_punctuation(&left.word)
+        && !(profile.uses_punkt_sentence_boundary()
+            && super::semantic::should_suppress_question_bang_split(words, i));
+    if options.narrow_numeric && terminal_hit {
+        return TERMINAL_COST;
+    }
+    if options.narrow_numeric && numeric_continuation(&left.word, &right.word, true) {
         return FORBIDDEN_COST;
     }
     if is_japanese_lexical_bind(&left.word, &right.word) {
@@ -196,10 +231,7 @@ fn boundary_base_cost(
         return FORBIDDEN_COST;
     }
 
-    if has_break_terminal_punctuation(&left.word)
-        && !(profile.uses_punkt_sentence_boundary()
-            && super::semantic::should_suppress_question_bang_split(words, i))
-    {
+    if terminal_hit {
         return TERMINAL_COST;
     }
 
@@ -213,7 +245,8 @@ fn boundary_base_cost(
 
     if is_comma(&left.word) {
         if is_discourse_marker_comma(&left.word) {
-            if pause_at(words, i, vad_index) < DISCOURSE_MARKER_BREAK_SEC {
+            if pause_at_with_ownership(words, i, vad_index, ownership) < DISCOURSE_MARKER_BREAK_SEC
+            {
                 return WEAK_ENDING_COST;
             }
         } else {
@@ -295,7 +328,12 @@ fn boundary_base_cost(
     if is_time_glued_content(&left.word, &right.word, gap_at(words, i)) {
         return GLUED_WORD_COST;
     }
-    if let Some((l_end, r_start)) = boundary_at(words, i)
+    if let Some(own) = ownership {
+        let sil_sec = (own.by_boundary[i].full_ms as f64) / 1000.0;
+        if sil_sec > 0.0 {
+            return 2.0 - super::vad_align::vad_strength(sil_sec);
+        }
+    } else if let Some((l_end, r_start)) = boundary_at(words, i)
         && vad_index.crosses_silence(l_end, r_start)
     {
         let sil = vad_index.silence_duration_sec(l_end, r_start);
@@ -316,6 +354,8 @@ fn is_quality_cut_boundary(
     i: usize,
     profile: &dyn LanguageProfile,
     vad_index: &SpeechSegmentIndex,
+    options: LayoutOptions,
+    ownership: Option<&SilenceOwnership>,
 ) -> bool {
     let Some(left) = words.get(i) else {
         return false;
@@ -327,17 +367,23 @@ fn is_quality_cut_boundary(
     if ends_with_opening_punctuation(&left.word) || starts_with_closing_punctuation(&right.word) {
         return false;
     }
-    if is_numeric_continuation(&left.word, &right.word) {
+    if !options.narrow_numeric && numeric_continuation(&left.word, &right.word, false) {
+        return false;
+    }
+    let terminal_hit = has_break_terminal_punctuation(&left.word)
+        && !(profile.uses_punkt_sentence_boundary()
+            && super::semantic::should_suppress_question_bang_split(words, i));
+    if options.narrow_numeric && terminal_hit {
+        return true;
+    }
+    if options.narrow_numeric && numeric_continuation(&left.word, &right.word, true) {
         return false;
     }
     if is_japanese_lexical_bind(&left.word, &right.word) {
         return false;
     }
     let next2 = peek_word(words, i + 2);
-    if has_break_terminal_punctuation(&left.word)
-        && !(profile.uses_punkt_sentence_boundary()
-            && super::semantic::should_suppress_question_bang_split(words, i))
-    {
+    if terminal_hit {
         return true;
     }
     if spoken_end_at(words, i) {
@@ -385,7 +431,11 @@ fn is_quality_cut_boundary(
         return false;
     }
 
-    if let Some((l_end, r_start)) = boundary_at(words, i)
+    if let Some(own) = ownership {
+        if (own.by_boundary[i].full_ms as f64) / 1000.0 >= VAD_QUALITY_SILENCE_SEC {
+            return true;
+        }
+    } else if let Some((l_end, r_start)) = boundary_at(words, i)
         && vad_index.crosses_silence(l_end, r_start)
         && vad_index.silence_duration_sec(l_end, r_start) >= VAD_QUALITY_SILENCE_SEC
     {
@@ -399,6 +449,7 @@ fn is_quality_cut_boundary(
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn is_strong_silence_cut_boundary(
     words: &[WordTokenDto],
     i: usize,
@@ -407,6 +458,8 @@ fn is_strong_silence_cut_boundary(
     left_units: f64,
     right_units: f64,
     rhythm: RhythmConfig,
+    options: LayoutOptions,
+    ownership: Option<&SilenceOwnership>,
 ) -> bool {
     let Some(left) = words.get(i) else {
         return false;
@@ -415,7 +468,7 @@ fn is_strong_silence_cut_boundary(
         return false;
     };
 
-    let pause = pause_at(words, i, vad_index);
+    let pause = pause_at_with_ownership(words, i, vad_index, ownership);
     let strong_pause = is_strong_pause(pause, rhythm);
     let min_side = if profile.is_char_based() { 6.0 } else { 4.0 };
     if !strong_pause && (left_units < min_side || right_units < min_side) {
@@ -425,7 +478,7 @@ fn is_strong_silence_cut_boundary(
     if ends_with_opening_punctuation(&left.word) || starts_with_closing_punctuation(&right.word) {
         return false;
     }
-    if is_numeric_continuation(&left.word, &right.word) {
+    if numeric_continuation(&left.word, &right.word, options.narrow_numeric) {
         return false;
     }
     if is_japanese_lexical_bind(&left.word, &right.word) {
@@ -490,6 +543,7 @@ fn is_force_preferred_cut(
     i: usize,
     profile: &dyn LanguageProfile,
     _vad_index: &SpeechSegmentIndex,
+    options: LayoutOptions,
 ) -> bool {
     let Some(left) = words.get(i) else {
         return false;
@@ -501,7 +555,16 @@ fn is_force_preferred_cut(
     if ends_with_opening_punctuation(&left.word) || starts_with_closing_punctuation(&right.word) {
         return false;
     }
-    if is_numeric_continuation(&left.word, &right.word) {
+    if !options.narrow_numeric && numeric_continuation(&left.word, &right.word, false) {
+        return false;
+    }
+    let terminal_hit = has_break_terminal_punctuation(&left.word)
+        && !(profile.uses_punkt_sentence_boundary()
+            && super::semantic::should_suppress_question_bang_split(words, i));
+    if options.narrow_numeric && terminal_hit {
+        return true;
+    }
+    if options.narrow_numeric && numeric_continuation(&left.word, &right.word, true) {
         return false;
     }
     if is_japanese_lexical_bind(&left.word, &right.word) {
@@ -526,10 +589,7 @@ fn is_force_preferred_cut(
         return false;
     }
 
-    if has_break_terminal_punctuation(&left.word)
-        && !(profile.uses_punkt_sentence_boundary()
-            && super::semantic::should_suppress_question_bang_split(words, i))
-    {
+    if terminal_hit {
         return true;
     }
     if spoken_end_at(words, i) {
@@ -553,6 +613,33 @@ pub(super) fn build_subtitle_layout_split_points(
     vad_index: &SpeechSegmentIndex,
     rhythm: RhythmConfig,
 ) -> Vec<(usize, SplitReason)> {
+    build_subtitle_layout_split_points_with_options(
+        words,
+        semantic_spans,
+        profile,
+        preset,
+        vad_index,
+        rhythm,
+        LayoutOptions::legacy_p0(),
+        None,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_subtitle_layout_split_points_with_options(
+    words: &[WordTokenDto],
+    semantic_spans: &[(usize, usize)],
+    profile: &dyn LanguageProfile,
+    preset: SubtitleLengthPreset,
+    vad_index: &SpeechSegmentIndex,
+    rhythm: RhythmConfig,
+    options: LayoutOptions,
+    ownership: Option<&SilenceOwnership>,
+    soft_may_cuts: Option<&std::collections::HashMap<usize, f64>>,
+    diag: Option<&mut Vec<BoundaryDiagRow>>,
+) -> Vec<(usize, SplitReason)> {
     if words.len() < 2 {
         return Vec::new();
     }
@@ -560,9 +647,21 @@ pub(super) fn build_subtitle_layout_split_points(
         return Vec::new();
     };
 
-    split_with_budget(words, semantic_spans, profile, budget, vad_index, rhythm)
+    split_with_budget(
+        words,
+        semantic_spans,
+        profile,
+        budget,
+        vad_index,
+        rhythm,
+        options,
+        ownership,
+        soft_may_cuts,
+        diag,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn split_with_budget(
     words: &[WordTokenDto],
     semantic_spans: &[(usize, usize)],
@@ -570,6 +669,10 @@ fn split_with_budget(
     budget: SpanBudget,
     vad_index: &SpeechSegmentIndex,
     rhythm: RhythmConfig,
+    options: LayoutOptions,
+    ownership: Option<&SilenceOwnership>,
+    soft_may_cuts: Option<&std::collections::HashMap<usize, f64>>,
+    mut diag: Option<&mut Vec<BoundaryDiagRow>>,
 ) -> Vec<(usize, SplitReason)> {
     let mut out = Vec::<(usize, SplitReason)>::new();
     for &(span_start, span_end) in semantic_spans {
@@ -577,7 +680,17 @@ fn split_with_budget(
             continue;
         }
         if let Some(cuts) = dp_split_span(
-            words, span_start, span_end, profile, &budget, vad_index, rhythm,
+            words,
+            span_start,
+            span_end,
+            profile,
+            &budget,
+            vad_index,
+            rhythm,
+            options,
+            ownership,
+            soft_may_cuts,
+            diag.as_deref_mut(),
         ) {
             for cut in cuts {
                 out.push((cut.index, cut.reason));
@@ -625,6 +738,10 @@ pub(super) fn build_subtitle_layout_split_points_text_only_with_limit(
         budget,
         &no_vad,
         RhythmConfig::default(),
+        LayoutOptions::legacy_p0(),
+        None,
+        None,
+        None,
     )
 }
 
@@ -710,6 +827,7 @@ impl SpanBudget {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn subspan_has_strong_candidate(
     words: &[WordTokenDto],
     sub_start: usize,
@@ -718,6 +836,8 @@ fn subspan_has_strong_candidate(
     vad_index: &SpeechSegmentIndex,
     sub_prefix: &[f64],
     rhythm: RhythmConfig,
+    options: LayoutOptions,
+    ownership: Option<&SilenceOwnership>,
 ) -> bool {
     let sub_n = sub_end.saturating_sub(sub_start) + 1;
     if sub_n < 2 {
@@ -727,19 +847,102 @@ fn subspan_has_strong_candidate(
     (1..sub_n).any(|k| {
         let boundary_idx = sub_start + k - 1;
         // 要求同一边界同时达到强停顿且通过资格检查，避免普通停顿或逗号子段误进 Force DP。
-        is_strong_pause(pause_at(words, boundary_idx, vad_index), rhythm)
-            && is_strong_silence_cut_boundary(
-                words,
-                boundary_idx,
-                profile,
-                vad_index,
-                sub_prefix[k],
-                total - sub_prefix[k],
-                rhythm,
-            )
+        is_strong_pause(
+            pause_at_with_ownership(words, boundary_idx, vad_index, ownership),
+            rhythm,
+        ) && is_strong_silence_cut_boundary(
+            words,
+            boundary_idx,
+            profile,
+            vad_index,
+            sub_prefix[k],
+            total - sub_prefix[k],
+            rhythm,
+            options,
+            ownership,
+        )
     })
 }
 
+fn filter_legal_soft_may_cuts(
+    words: &[WordTokenDto],
+    profile: &dyn LanguageProfile,
+    options: LayoutOptions,
+    soft_may_cuts: Option<&std::collections::HashMap<usize, f64>>,
+) -> std::collections::HashMap<usize, f64> {
+    if !options.two_way_may_cut {
+        return std::collections::HashMap::new();
+    }
+    let Some(raw) = soft_may_cuts else {
+        return std::collections::HashMap::new();
+    };
+    raw.iter()
+        .filter(|&(&idx, &cost)| {
+            if !cost.is_finite() {
+                return false;
+            }
+            let (Some(left), Some(right)) = (words.get(idx), words.get(idx + 1)) else {
+                return false;
+            };
+            // R20 #3: 拒绝覆盖 Row 1 句末硬切或 Row 3 确定不可拆书写结构（开标点/闭标点/数字延续）。
+            let terminal_hit = has_break_terminal_punctuation(&left.word)
+                && !(profile.uses_punkt_sentence_boundary()
+                    && super::semantic::should_suppress_question_bang_split(words, idx));
+            if terminal_hit {
+                return false;
+            }
+            !(ends_with_opening_punctuation(&left.word)
+                || starts_with_closing_punctuation(&right.word)
+                || numeric_continuation(&left.word, &right.word, options.narrow_numeric))
+        })
+        .map(|(&idx, &cost)| (idx, cost))
+        .collect()
+}
+
+fn compute_backward_reachable(
+    n: usize,
+    prefix: &[f64],
+    char_of: &dyn Fn(usize, usize) -> f64,
+    hard: &HardLimits,
+    base_cost: &[f64],
+    quality_ok: Option<&[bool]>,
+    forbid_whole: bool,
+) -> Vec<bool> {
+    let mut bwd = vec![false; n + 1];
+    bwd[n] = true;
+    for j in (0..n).rev() {
+        if base_cost[j].is_infinite() {
+            continue;
+        }
+        if let Some(q) = quality_ok
+            && j > 0
+            && !q[j - 1]
+        {
+            continue;
+        }
+        for i in (j + 1)..=n {
+            let token_count = i - j;
+            let seg_units = prefix[i] - prefix[j];
+            if token_count > 1 && seg_units > hard.max_unit {
+                break;
+            }
+            if forbid_whole && j == 0 && i == n {
+                continue;
+            }
+            let seg_chars = char_of(j, i - 1);
+            if !hard.valid(token_count, seg_units, seg_chars) {
+                continue;
+            }
+            if bwd[i] {
+                bwd[j] = true;
+                break;
+            }
+        }
+    }
+    bwd
+}
+
+#[allow(clippy::too_many_arguments)]
 fn dp_split_span(
     words: &[WordTokenDto],
     start: usize,
@@ -748,11 +951,17 @@ fn dp_split_span(
     budget: &SpanBudget,
     vad_index: &SpeechSegmentIndex,
     rhythm: RhythmConfig,
+    options: LayoutOptions,
+    ownership: Option<&SilenceOwnership>,
+    soft_may_cuts: Option<&std::collections::HashMap<usize, f64>>,
+    mut diag: Option<&mut Vec<BoundaryDiagRow>>,
 ) -> Option<Vec<DpCut>> {
     let n = end - start + 1;
     if n < 2 {
         return Some(Vec::new());
     }
+    let legal_soft = filter_legal_soft_may_cuts(words, profile, options, soft_may_cuts);
+    let legal_soft_ref = (!legal_soft.is_empty()).then_some(&legal_soft);
 
     let span_text: String = words[start..=end].iter().map(|w| w.word.as_str()).collect();
     let advisor = profile.word_boundary_advisor(&span_text);
@@ -810,13 +1019,23 @@ fn dp_split_span(
                 let right_u = prefix[n] - prefix[k];
                 left_u >= min_side
                     && right_u >= min_side
-                    && is_force_preferred_cut(words, start + k - 1, profile, vad_index)
+                    && is_force_preferred_cut(words, start + k - 1, profile, vad_index, options)
             })
             .collect();
         if !preferred_rel.is_empty() {
             let mut bounds = vec![0usize];
             bounds.extend(preferred_rel.iter().copied());
             bounds.push(n);
+            if let Some(rows) = diag.as_deref_mut() {
+                for &k in &preferred_rel {
+                    if let Some(row) = rows.get_mut(start + k - 1) {
+                        row.base_cost = Some(0.0);
+                        row.local_candidate_ok = true;
+                        row.dp_path_reachable = true;
+                        row.whole_span_reachable = false;
+                    }
+                }
+            }
             let mut out: Vec<DpCut> = preferred_rel
                 .iter()
                 .map(|&k| DpCut {
@@ -849,8 +1068,22 @@ fn dp_split_span(
                     vad_index,
                     &sub_prefix,
                     rhythm,
+                    options,
+                    ownership,
                 );
-                if !(exceeds_budget || contains_strong_candidate) {
+                // R20 #3: Force 子段若含合法软候选，也必须进入 DP 比较而不是提前返回。
+                let contains_soft_candidate = legal_soft_ref
+                    .is_some_and(|m| (1..sub_n).any(|k| m.contains_key(&(start + a + k - 1))));
+                if !(exceeds_budget || contains_strong_candidate || contains_soft_candidate) {
+                    if let Some(rows) = diag.as_deref_mut() {
+                        for k in 1..sub_n {
+                            if let Some(row) = rows.get_mut(start + a + k - 1) {
+                                row.local_candidate_ok = false;
+                                row.dp_path_reachable = false;
+                                row.whole_span_reachable = true;
+                            }
+                        }
+                    }
                     continue;
                 }
                 let mut sub_byte = vec![0usize; sub_n + 1];
@@ -872,6 +1105,9 @@ fn dp_split_span(
                     profile,
                     &sub_advisor,
                     &sub_byte,
+                    options,
+                    ownership,
+                    legal_soft_ref,
                 );
                 if let Some(extra) = dp_split_span_ungated_force(
                     words,
@@ -889,6 +1125,9 @@ fn dp_split_span(
                     sub_n,
                     char_based,
                     rhythm,
+                    options,
+                    ownership,
+                    diag.as_deref_mut(),
                 ) {
                     out.extend(extra);
                 }
@@ -898,6 +1137,18 @@ fn dp_split_span(
             return Some(out);
         }
 
+        let force_base = compute_base_costs(
+            words,
+            start,
+            end,
+            vad_index,
+            profile,
+            &advisor,
+            &byte_offset,
+            options,
+            ownership,
+            legal_soft_ref,
+        );
         return dp_split_span_ungated_force(
             words,
             start,
@@ -908,20 +1159,15 @@ fn dp_split_span(
             &prefix,
             &*char_of,
             &hard,
-            &compute_base_costs(
-                words,
-                start,
-                end,
-                vad_index,
-                profile,
-                &advisor,
-                &byte_offset,
-            ),
+            &force_base,
             &advisor,
             &byte_offset,
             n,
             char_based,
             rhythm,
+            options,
+            ownership,
+            diag,
         );
     }
 
@@ -933,9 +1179,12 @@ fn dp_split_span(
         profile,
         &advisor,
         &byte_offset,
+        options,
+        ownership,
+        legal_soft_ref,
     );
 
-    let quality_ok: Vec<bool> = (1..n)
+    let mut quality_ok: Vec<bool> = (1..n)
         .map(|k| {
             let i = start + k - 1;
             match mode {
@@ -947,17 +1196,38 @@ fn dp_split_span(
                     prefix[k],
                     prefix[n] - prefix[k],
                     rhythm,
+                    options,
+                    ownership,
                 ),
                 DpMode::Quality | DpMode::Force => {
-                    is_quality_cut_boundary(words, i, profile, vad_index)
+                    is_quality_cut_boundary(words, i, profile, vad_index, options, ownership)
                 }
             }
         })
         .collect();
+    // P1: 拆分“可参与 DP 比较”（quality_ok）与“删除整段保留方案”（quality_forbid_whole）。
+    // R22: 仅当当前受质量门约束的分段内部含合法软候选时，其余词界必须同时通过原质量门且
+    // 基础代价有限才允许否决整段；无合法软候选的分段与 P0 行为保持完全一致。
+    let span_has_legal_soft =
+        legal_soft_ref.is_some_and(|m| (1..n).any(|k| m.contains_key(&(start + k - 1))));
+    let mut quality_forbid_whole = quality_ok.clone();
+    if span_has_legal_soft && let Some(overrides) = legal_soft_ref {
+        for k in 1..n {
+            if overrides.contains_key(&(start + k - 1)) {
+                quality_ok[k - 1] = true;
+                quality_forbid_whole[k - 1] = false;
+            } else if !base_cost[k].is_finite() {
+                quality_forbid_whole[k - 1] = false;
+            }
+        }
+    }
+
+    let forbid_whole = mode.quality_gated() && quality_forbid_whole.iter().any(|ok| *ok);
+    let whole_span_reachable = !forbid_whole && hard.valid(n, total_units, total_chars);
 
     let mut pause_prefix = vec![0.0_f64; n + 1];
     for k in 1..n {
-        let pause = pause_at(words, start + k - 1, vad_index);
+        let pause = pause_at_with_ownership(words, start + k - 1, vad_index, ownership);
         pause_prefix[k] = pause_prefix[k - 1] + pause_inside_weight(pause, rhythm);
     }
     if n > 0 {
@@ -986,7 +1256,8 @@ fn dp_split_span(
                 continue;
             }
 
-            if mode.quality_gated() && j == 0 && i == n && quality_ok.iter().any(|ok| *ok) {
+            if mode.quality_gated() && j == 0 && i == n && quality_forbid_whole.iter().any(|ok| *ok)
+            {
                 continue;
             }
             let length_penalty =
@@ -1021,6 +1292,27 @@ fn dp_split_span(
             if better {
                 dp[i] = cost;
                 prev[i] = j;
+            }
+        }
+    }
+
+    if let Some(rows) = diag {
+        let bwd = compute_backward_reachable(
+            n,
+            &prefix,
+            &*char_of,
+            &hard,
+            &base_cost,
+            mode.quality_gated().then_some(quality_ok.as_slice()),
+            forbid_whole,
+        );
+        for (k, &cost) in base_cost.iter().enumerate().take(n).skip(1) {
+            if let Some(row) = rows.get_mut(start + k - 1) {
+                let local_ok = cost.is_finite() && (!mode.quality_gated() || quality_ok[k - 1]);
+                row.base_cost = Some(cost);
+                row.local_candidate_ok = local_ok;
+                row.dp_path_reachable = local_ok && dp[k].is_finite() && bwd[k];
+                row.whole_span_reachable = whole_span_reachable;
             }
         }
     }
@@ -1062,6 +1354,8 @@ fn dp_split_span(
                     prefix[cut_k],
                     prefix[n] - prefix[cut_k],
                     rhythm,
+                    options,
+                    ownership,
                 )
         },
         &merge_ok,
@@ -1114,10 +1408,13 @@ fn dp_split_span_ungated_force(
     n: usize,
     char_based: bool,
     rhythm: RhythmConfig,
+    options: LayoutOptions,
+    ownership: Option<&SilenceOwnership>,
+    diag: Option<&mut Vec<BoundaryDiagRow>>,
 ) -> Option<Vec<DpCut>> {
     let mut pause_prefix = vec![0.0_f64; n + 1];
     for k in 1..n {
-        let pause = pause_at(words, start + k - 1, vad_index);
+        let pause = pause_at_with_ownership(words, start + k - 1, vad_index, ownership);
         pause_prefix[k] = pause_prefix[k - 1] + pause_inside_weight(pause, rhythm);
     }
     if n > 0 {
@@ -1176,6 +1473,20 @@ fn dp_split_span_ungated_force(
         }
     }
 
+    if let Some(rows) = diag {
+        let whole_ok = hard.valid(n, prefix[n], char_of(0, n - 1));
+        let bwd = compute_backward_reachable(n, prefix, char_of, hard, base_cost, None, false);
+        for (k, &cost) in base_cost.iter().enumerate().take(n).skip(1) {
+            if let Some(row) = rows.get_mut(start + k - 1) {
+                let local_ok = cost.is_finite();
+                row.base_cost = Some(cost);
+                row.local_candidate_ok = local_ok;
+                row.dp_path_reachable = local_ok && dp[k].is_finite() && bwd[k];
+                row.whole_span_reachable = whole_ok;
+            }
+        }
+    }
+
     if dp[n].is_infinite() {
         return Some(greedy_cuts_by_hard_limit(
             words, start, end, prefix, char_of, hard, profile,
@@ -1215,6 +1526,8 @@ fn dp_split_span_ungated_force(
                     prefix[cut_k],
                     prefix[n] - prefix[cut_k],
                     rhythm,
+                    options,
+                    ownership,
                 )
         },
         &merge_ok,
@@ -1231,6 +1544,7 @@ fn dp_split_span_ungated_force(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_base_costs(
     words: &[WordTokenDto],
     start: usize,
@@ -1239,19 +1553,31 @@ fn compute_base_costs(
     profile: &dyn LanguageProfile,
     advisor: &Advisor,
     byte_offset: &[usize],
+    options: LayoutOptions,
+    ownership: Option<&SilenceOwnership>,
+    soft_may_cuts: Option<&std::collections::HashMap<usize, f64>>,
 ) -> Vec<f64> {
     let n = end - start + 1;
     let mut base_cost = vec![FORBIDDEN_COST; n + 1];
     base_cost[0] = 0.0;
     for k in 1..n {
-        base_cost[k] = boundary_base_cost(
-            words,
-            start + k - 1,
-            vad_index,
-            profile,
-            advisor,
-            byte_offset[k],
-        );
+        let global_idx = start + k - 1;
+        base_cost[k] = if options.two_way_may_cut
+            && let Some(cost) = soft_may_cuts.and_then(|m| m.get(&global_idx)).copied()
+        {
+            cost
+        } else {
+            boundary_base_cost(
+                words,
+                global_idx,
+                vad_index,
+                profile,
+                advisor,
+                byte_offset[k],
+                options,
+                ownership,
+            )
+        };
     }
     base_cost[n] = 0.0;
     base_cost
@@ -1578,7 +1904,9 @@ mod tests {
                     &single_vad,
                     2.0,
                     1.0,
-                    rhythm
+                    rhythm,
+                    LayoutOptions::legacy_p0(),
+                    None,
                 ),
                 "punctuation boundary must stay eligible even before micro tail: {left_word}"
             );
@@ -1604,7 +1932,9 @@ mod tests {
             &single_vad,
             1.0,
             1.0,
-            rhythm
+            rhythm,
+            LayoutOptions::legacy_p0(),
+            None,
         ));
         let narrow_vad = SpeechSegmentIndex::new(vec![(0.0, 1.0), (1.2, 5.0)]);
         assert!(!is_strong_silence_cut_boundary(
@@ -1614,7 +1944,9 @@ mod tests {
             &narrow_vad,
             1.0,
             1.0,
-            rhythm
+            rhythm,
+            LayoutOptions::legacy_p0(),
+            None,
         ));
         let wide_vad = SpeechSegmentIndex::new(vec![(0.0, 0.6), (1.1, 5.0)]);
         assert!(is_strong_silence_cut_boundary(
@@ -1624,7 +1956,9 @@ mod tests {
             &wide_vad,
             1.0,
             1.0,
-            rhythm
+            rhythm,
+            LayoutOptions::legacy_p0(),
+            None,
         ));
     }
 
@@ -1652,7 +1986,9 @@ mod tests {
                 &vad,
                 ja_profile.as_ref(),
                 &ja_advisor,
-                "第".len()
+                "第".len(),
+                LayoutOptions::legacy_p0(),
+                None,
             ),
             GLUED_WORD_COST
         );
@@ -1669,6 +2005,8 @@ mod tests {
             zh_profile.as_ref(),
             &zh_advisor,
             "第".len(),
+            LayoutOptions::legacy_p0(),
+            None,
         );
         assert_eq!(zh_cost, FORBIDDEN_COST);
     }
@@ -1711,6 +2049,10 @@ mod tests {
             &budget,
             &vad,
             rhythm,
+            LayoutOptions::legacy_p0(),
+            None,
+            None,
+            None,
         )
         .expect("should split");
         let cut_indices: Vec<usize> = cuts.iter().map(|c| c.index).collect();
@@ -1749,6 +2091,8 @@ mod tests {
             1.0,
             1.0,
             rhythm,
+            LayoutOptions::legacy_p0(),
+            None,
         ));
         // 阈值 1155.2 ms（722 ms * 1.6）必须拒绝 1155 ms、接受 1156 ms。
         let frac_rhythm = RhythmConfig {
