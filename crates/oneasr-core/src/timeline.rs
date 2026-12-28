@@ -33,18 +33,36 @@ pub fn enforce_monotonic(cues: &mut [Cue]) {
 /// 不含单条字幕、尾条（无媒体总长上限）与零时长塌缩条目。
 pub const DEFAULT_MIN_CUE_DURATION_MS: u64 = 600;
 
+/// F2（全整数毫秒）：计算单条字幕在“仅向后借空白、不侵占下一条起点”规则下的可见结束时间。
+/// `raw == 0`、`next_start_ms == None` 或 `min_ms == 0` 时返回 `end_ms`；
+/// 若 `next_start_ms < end_ms`（时间重叠），`blank = 0`，绝不回缩 `end_ms`。
+pub(crate) fn visible_cue_end_ms(
+    start_ms: u64,
+    end_ms: u64,
+    next_start_ms: Option<u64>,
+    min_ms: u64,
+) -> u64 {
+    let raw = end_ms.saturating_sub(start_ms);
+    if raw == 0 || min_ms == 0 {
+        return end_ms;
+    }
+    let Some(next_start) = next_start_ms else {
+        return end_ms;
+    };
+    let blank = next_start.saturating_sub(end_ms);
+    let extend = min_ms.saturating_sub(raw).min(blank);
+    end_ms.saturating_add(extend)
+}
+
 pub(crate) fn apply_min_cue_duration(sentences: &mut SourceSentences, min_ms: u64) {
     if min_ms == 0 || sentences.translation_sentences.len() < 2 {
         return;
     }
     let cues = &mut sentences.translation_sentences;
     for i in 0..cues.len() - 1 {
-        let duration = cues[i].end_ms.saturating_sub(cues[i].start_ms);
-        if duration == 0 || duration >= min_ms {
-            continue;
-        }
-        let target = cues[i].start_ms.saturating_add(min_ms);
-        cues[i].end_ms = target.min(cues[i + 1].start_ms).max(cues[i].end_ms);
+        let next_start = cues[i + 1].start_ms;
+        cues[i].end_ms =
+            visible_cue_end_ms(cues[i].start_ms, cues[i].end_ms, Some(next_start), min_ms);
     }
 }
 

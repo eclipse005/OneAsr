@@ -158,6 +158,39 @@ fn words_duration(words: &[WordTokenDto], first: usize, last: usize) -> Option<f
     (a.start.is_finite() && b.end.is_finite()).then(|| (b.end - a.start).max(0.0))
 }
 
+fn segment_visible_duration_sec(
+    words: &[WordTokenDto],
+    first: usize,
+    last: usize,
+    min_cue_ms: u64,
+) -> Option<f64> {
+    let a = words.get(first)?;
+    let b = words.get(last)?;
+    if !a.start.is_finite() || !b.end.is_finite() {
+        return None;
+    }
+    let start_ms = (a.start * 1000.0).round() as i64;
+    let end_ms = (b.end * 1000.0).round() as i64;
+    if start_ms < 0 || end_ms < 0 {
+        return Some((b.end - a.start).max(0.0));
+    }
+    let next_start_ms = words.get(last + 1).and_then(|next| {
+        next.start
+            .is_finite()
+            .then(|| (next.start * 1000.0).round() as i64)
+            .filter(|&v| v >= 0)
+            .map(|v| v as u64)
+    });
+    let vis_end_ms = crate::timeline::visible_cue_end_ms(
+        start_ms as u64,
+        end_ms as u64,
+        next_start_ms,
+        min_cue_ms,
+    );
+    Some((vis_end_ms.saturating_sub(start_ms as u64) as f64) / 1000.0)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn segment_rhythm_cost(
     words: &[WordTokenDto],
     first: usize,
@@ -166,27 +199,119 @@ fn segment_rhythm_cost(
     char_based: bool,
     internal_pause: f64,
     max_duration: f64,
+    use_visible_duration: bool,
 ) -> f64 {
     if last < first {
         return 0.0;
     }
     let mut cost = PAUSE_INSIDE_WEIGHT * internal_pause;
-    if let Some(dur) = words_duration(words, first, last) {
-        if dur > max_duration {
-            cost += DURATION_OVER_WEIGHT * (dur - max_duration);
+    if let Some(raw_dur) = words_duration(words, first, last) {
+        if raw_dur > max_duration {
+            cost += DURATION_OVER_WEIGHT * (raw_dur - max_duration);
         }
-        if dur > 0.0 && dur < MIN_CUE_DURATION_SEC {
-            cost += DURATION_UNDER_WEIGHT * (MIN_CUE_DURATION_SEC - dur) / MIN_CUE_DURATION_SEC;
-        }
-        if dur > 0.05 && seg_units > 0.0 {
-            let cps = seg_units / dur;
-            let cps_bad = if char_based { 8.0 } else { 4.0 };
-            if cps > cps_bad {
-                cost += CPS_WEIGHT * (cps - cps_bad);
+        // P2 (Q4=A): 仅用固定 DEFAULT_MIN_CUE_DURATION_MS 预估阅读时长与 CPS，
+        // 原始跨度上限与停顿仍使用 raw_dur，切换渲染延展选项不改变切点。
+        let read_dur = if use_visible_duration {
+            segment_visible_duration_sec(
+                words,
+                first,
+                last,
+                crate::timeline::DEFAULT_MIN_CUE_DURATION_MS,
+            )
+            .unwrap_or(raw_dur)
+        } else {
+            raw_dur
+        };
+        if use_visible_duration {
+            // R26 §5: 统一无量纲阅读时间缺口模型（无 50 ms 除零补丁，不重复计费，有效零时长不免费）。
+            // 最短辨认时间 T 与阅读量时间 U/r 共享同一段可见展示时间 d，取 max(T, U/r) 衡量单一缺口。
+            // 缺失/非有限时间由 words_duration 返回 None 而跳过，与有效 d == 0 分开处理。
+            if seg_units > 0.0 {
+                let r = if char_based { 8.0 } else { 4.0 };
+                let required = MIN_CUE_DURATION_SEC.max(seg_units / r);
+                let shortfall = (required - read_dur).max(0.0) / MIN_CUE_DURATION_SEC;
+                cost += DURATION_UNDER_WEIGHT * shortfall;
+            }
+        } else {
+            if read_dur > 0.0 && read_dur < MIN_CUE_DURATION_SEC {
+                cost += DURATION_UNDER_WEIGHT * (MIN_CUE_DURATION_SEC - read_dur)
+                    / MIN_CUE_DURATION_SEC;
+            }
+            if read_dur > 0.05 && seg_units > 0.0 {
+                let cps = seg_units / read_dur;
+                let cps_bad = if char_based { 8.0 } else { 4.0 };
+                if cps > cps_bad {
+                    cost += CPS_WEIGHT * (cps - cps_bad);
+                }
             }
         }
     }
     cost
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn segment_rhythm_cost_for_test(
+    words: &[WordTokenDto],
+    first: usize,
+    last: usize,
+    seg_units: f64,
+    char_based: bool,
+    internal_pause: f64,
+    max_duration: f64,
+    use_visible_duration: bool,
+) -> f64 {
+    segment_rhythm_cost(
+        words,
+        first,
+        last,
+        seg_units,
+        char_based,
+        internal_pause,
+        max_duration,
+        use_visible_duration,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn candidate_transition_cost(
+    words: &[WordTokenDto],
+    start: usize,
+    j: usize,
+    i: usize,
+    seg_units: f64,
+    seg_chars: f64,
+    dp_j: f64,
+    base_cost_j: f64,
+    budget: &SpanBudget,
+    hard: &HardLimits,
+    char_based: bool,
+    pause_prefix: &[f64],
+    options: LayoutOptions,
+) -> f64 {
+    let length_penalty = LENGTH_PENALTY_WEIGHT * (seg_units - budget.limit).abs() / budget.limit;
+    let mut cost = dp_j + base_cost_j + length_penalty;
+    if hard.char_limited() && hard.char > 0.0 {
+        cost += LENGTH_PENALTY_WEIGHT * 0.5 * (seg_chars - hard.char).abs() / hard.char;
+    }
+    if seg_units > 0.0 && seg_units <= 2.0 {
+        cost += SHORT_SEGMENT_PENALTY;
+    }
+    let internal_pause = if i > j {
+        (pause_prefix[i - 1] - pause_prefix[j]).max(0.0)
+    } else {
+        0.0
+    };
+    cost + segment_rhythm_cost(
+        words,
+        start + j,
+        start + i - 1,
+        seg_units,
+        char_based,
+        internal_pause,
+        budget.max_duration,
+        options.use_visible_duration,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1222,7 +1347,9 @@ fn dp_split_span(
         }
     }
 
-    let forbid_whole = mode.quality_gated() && quality_forbid_whole.iter().any(|ok| *ok);
+    let forbid_whole = !options.disable_quality_forbid_whole
+        && mode.quality_gated()
+        && quality_forbid_whole.iter().any(|ok| *ok);
     let whole_span_reachable = !forbid_whole && hard.valid(n, total_units, total_chars);
 
     let mut pause_prefix = vec![0.0_f64; n + 1];
@@ -1256,32 +1383,23 @@ fn dp_split_span(
                 continue;
             }
 
-            if mode.quality_gated() && j == 0 && i == n && quality_forbid_whole.iter().any(|ok| *ok)
-            {
+            if forbid_whole && j == 0 && i == n {
                 continue;
             }
-            let length_penalty =
-                LENGTH_PENALTY_WEIGHT * (seg_units - budget.limit).abs() / budget.limit;
-            let mut cost = dp[j] + base_cost[j] + length_penalty;
-            if hard.char_limited() && hard.char > 0.0 {
-                cost += LENGTH_PENALTY_WEIGHT * 0.5 * (seg_chars - hard.char).abs() / hard.char;
-            }
-            if seg_units > 0.0 && seg_units <= 2.0 {
-                cost += SHORT_SEGMENT_PENALTY;
-            }
-            let internal_pause = if i > j {
-                (pause_prefix[i - 1] - pause_prefix[j]).max(0.0)
-            } else {
-                0.0
-            };
-            cost += segment_rhythm_cost(
+            let cost = candidate_transition_cost(
                 words,
-                start + j,
-                start + i - 1,
+                start,
+                j,
+                i,
                 seg_units,
+                seg_chars,
+                dp[j],
+                base_cost[j],
+                budget,
+                &hard,
                 char_based,
-                internal_pause,
-                budget.max_duration,
+                &pause_prefix,
+                options,
             );
 
             let better = if char_based {
@@ -1438,28 +1556,20 @@ fn dp_split_span_ungated_force(
             if base_cost[j].is_infinite() || dp[j].is_infinite() {
                 continue;
             }
-            let length_penalty =
-                LENGTH_PENALTY_WEIGHT * (seg_units - budget.limit).abs() / budget.limit;
-            let mut cost = dp[j] + base_cost[j] + length_penalty;
-            if hard.char_limited() && hard.char > 0.0 {
-                cost += LENGTH_PENALTY_WEIGHT * 0.5 * (seg_chars - hard.char).abs() / hard.char;
-            }
-            if seg_units > 0.0 && seg_units <= 2.0 {
-                cost += SHORT_SEGMENT_PENALTY;
-            }
-            let internal_pause = if i > j {
-                (pause_prefix[i - 1] - pause_prefix[j]).max(0.0)
-            } else {
-                0.0
-            };
-            cost += segment_rhythm_cost(
+            let cost = candidate_transition_cost(
                 words,
-                start + j,
-                start + i - 1,
+                start,
+                j,
+                i,
                 seg_units,
+                seg_chars,
+                dp[j],
+                base_cost[j],
+                budget,
+                hard,
                 char_based,
-                internal_pause,
-                budget.max_duration,
+                &pause_prefix,
+                options,
             );
             let better = if char_based {
                 cost < dp[i]

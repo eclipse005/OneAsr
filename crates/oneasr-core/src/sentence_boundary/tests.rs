@@ -4247,3 +4247,652 @@ fn p1_r22_neighbor_forbidden_boundary_does_not_delete_whole_span() {
         "second span has no legal soft cut and must keep legacy forbid_whole behavior"
     );
 }
+
+#[test]
+fn p2_f2_visible_cue_end_ms_handles_all_edge_cases() {
+    use crate::timeline::visible_cue_end_ms;
+    assert_eq!(visible_cue_end_ms(0, 80, Some(1500), 600), 600);
+    assert_eq!(visible_cue_end_ms(0, 80, Some(300), 600), 300);
+    // 重叠时间不得把 end_ms 往回缩（R1-R5 边界用例）。
+    assert_eq!(visible_cue_end_ms(0, 500, Some(450), 600), 500);
+    assert_eq!(visible_cue_end_ms(0, 700, Some(2000), 600), 700);
+    assert_eq!(visible_cue_end_ms(0, 0, Some(1000), 600), 0);
+    assert_eq!(visible_cue_end_ms(0, 80, None, 600), 80);
+    assert_eq!(visible_cue_end_ms(0, 80, Some(1500), 0), 80);
+}
+
+#[test]
+fn p2_visible_duration_removes_short_cue_double_penalty_before_blank() {
+    use super::subtitle_layout::segment_rhythm_cost_for_test;
+
+    let words = vec![
+        WordTokenDto {
+            start: 0.0,
+            end: 0.08,
+            word: "啊".into(),
+        },
+        WordTokenDto {
+            start: 1.58,
+            end: 1.66,
+            word: "嗯".into(),
+        },
+    ];
+    let raw_cost = segment_rhythm_cost_for_test(&words, 0, 0, 1.0, true, 0.0, 6.5, false);
+    let vis_cost = segment_rhythm_cost_for_test(&words, 0, 0, 1.0, true, 0.0, 6.5, true);
+    assert!(raw_cost > 10.0, "expected huge raw penalty: {raw_cost}");
+    assert!(
+        vis_cost < 0.5,
+        "expected visible 600ms cue to shed double penalty: {vis_cost}"
+    );
+    // 尾条（无下一词）不借空白：在缺口模型下仍按 80 ms 计算，明显高于可借空白至 600 ms 的首条。
+    let tail_vis = segment_rhythm_cost_for_test(&words, 1, 1, 1.0, true, 0.0, 6.5, true);
+    let expected_80ms = 2.0 * (0.7 - 0.08) / 0.7;
+    assert!(
+        (tail_vis - expected_80ms).abs() < 1e-9,
+        "tail must not borrow blank: {tail_vis} != {expected_80ms}"
+    );
+    assert!(tail_vis > vis_cost);
+
+    // 原始跨度超 max_duration 仍受 DURATION_OVER 惩罚。
+    let long_words = vec![WordTokenDto {
+        start: 0.0,
+        end: 7.5,
+        word: "long".into(),
+    }];
+    let long_raw = segment_rhythm_cost_for_test(&long_words, 0, 0, 1.0, false, 0.0, 6.5, false);
+    let long_vis = segment_rhythm_cost_for_test(&long_words, 0, 0, 1.0, false, 0.0, 6.5, true);
+    assert!(long_vis >= 6.0 && (long_raw - long_vis).abs() < 1e-9);
+}
+
+#[test]
+fn p2_q4a_render_min_cue_option_never_changes_cut_points() {
+    use crate::timeline::{RenderOptions, Timeline, TimelineWord, render};
+    let tl = Timeline {
+        version: 1,
+        media: "sample.wav".into(),
+        lang: "zh".into(),
+        preset: "standard".into(),
+        vad_speech_segments: vec![(0.0, 0.2), (1.2, 2.0)],
+        vad_refine: false,
+        words: vec![
+            TimelineWord {
+                text: "好。".into(),
+                start: 0.0,
+                end: 0.12,
+            },
+            TimelineWord {
+                text: "下一句。".into(),
+                start: 1.2,
+                end: 1.8,
+            },
+        ],
+    };
+    let mut base_cuts = None;
+    for min_ms in [None, Some(0), Some(400), Some(600), Some(1200)] {
+        let out = render(
+            &tl,
+            &RenderOptions {
+                preset: None,
+                script: crate::text_script::TextScript::Original,
+                srt: true,
+                vtt: false,
+                ass: false,
+                json: false,
+                beautify: false,
+                transcript: None,
+                min_cue_duration_ms: min_ms,
+            },
+        )
+        .expect("render");
+        let cuts: Vec<_> = out
+            .sentences
+            .translation_sentences
+            .iter()
+            .map(|s| (s.word_start, s.word_end, s.text.clone()))
+            .collect();
+        if let Some(ref b) = base_cuts {
+            assert_eq!(&cuts, b, "min_ms={min_ms:?} changed cuts");
+        } else {
+            base_cuts = Some(cuts);
+        }
+        let expected_end = match min_ms {
+            None | Some(0) => 120,
+            Some(400) => 400,
+            Some(600) => 600,
+            Some(1200) => 1200,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            out.sentences.translation_sentences[0].end_ms, expected_end,
+            "min_ms={min_ms:?}"
+        );
+    }
+}
+
+#[test]
+fn p2_disable_quality_forbid_whole_preserves_budget_vad_split_and_allows_unsplit() {
+    use super::{BoundaryDiagRow, LayoutOptions, build_source_sentences_with_options};
+
+    // 1. 保留现有回归：预算内两侧各 4 个英文词 + 0.8s VAD 静音，P2 仍靠代价切开且整段可达。
+    let left = ["These", "four", "solid", "words"];
+    let right = ["continue", "after", "long", "silence"];
+    let mut words = Vec::new();
+    let mut t = 0.0;
+    for w in left {
+        words.push(WordTokenDto {
+            start: t,
+            end: t + 0.2,
+            word: w.into(),
+        });
+        t += 0.25;
+    }
+    let sil_start = t;
+    t += 0.8;
+    let sil_end = t;
+    for w in right {
+        words.push(WordTokenDto {
+            start: t,
+            end: t + 0.2,
+            word: w.into(),
+        });
+        t += 0.25;
+    }
+    let mut diag_p2 = Vec::<BoundaryDiagRow>::new();
+    let p2 = build_source_sentences_with_options(
+        request_with_vad(words, "en", "short", vec![(0.0, sil_start), (sil_end, t)]),
+        LayoutOptions::p2(),
+        None,
+        Some(&mut diag_p2),
+    )
+    .expect("p2");
+    assert_eq!(p2.sentence_total, 2);
+    assert_eq!(p2.translation_sentences[0].text, "These four solid words");
+    assert_eq!(
+        p2.translation_sentences[1].text,
+        "continue after long silence"
+    );
+    assert!(
+        diag_p2[3].whole_span_reachable,
+        "P2 must decide by cost rather than forbidding whole span"
+    );
+
+    // 2. 预算内 2+2 词（VAD 静音 1150 ms，含前词尾空白后总词间隔 1200 ms，内部惩罚 6.45 < 双短段 7.0）：
+    // P1 因 quality_ok.any() 删除整段而强切 2 条；P2 保留整段候选，按代价胜出为 1 条。
+    let mut q_words = Vec::new();
+    let mut qt = 0.0;
+    for w in ["Alpha", "beta"] {
+        q_words.push(WordTokenDto {
+            start: qt,
+            end: qt + 0.3,
+            word: w.into(),
+        });
+        qt += 0.35;
+    }
+    let q_sil_s = qt;
+    qt += 1.15;
+    let q_sil_e = qt;
+    for w in ["gamma", "delta"] {
+        q_words.push(WordTokenDto {
+            start: qt,
+            end: qt + 0.3,
+            word: w.into(),
+        });
+        qt += 0.35;
+    }
+    let q_req = || {
+        request_with_vad(
+            q_words.clone(),
+            "en",
+            "short",
+            vec![(0.0, q_sil_s), (q_sil_e, qt)],
+        )
+    };
+    let mut q_p1_diag = Vec::<BoundaryDiagRow>::new();
+    let q_p1 = build_source_sentences_with_options(
+        q_req(),
+        LayoutOptions::p1(),
+        None,
+        Some(&mut q_p1_diag),
+    )
+    .expect("q p1");
+    let mut q_p2_diag = Vec::<BoundaryDiagRow>::new();
+    let q_p2 = build_source_sentences_with_options(
+        q_req(),
+        LayoutOptions::p2(),
+        None,
+        Some(&mut q_p2_diag),
+    )
+    .expect("q p2");
+    assert_eq!(q_p1.sentence_total, 2, "P1 quality gate forces split");
+    assert!(!q_p1_diag[1].whole_span_reachable);
+    assert_eq!(
+        q_p2.sentence_total, 1,
+        "P2 allows whole span to win by cost"
+    );
+    assert!(q_p2_diag[1].whole_span_reachable);
+}
+
+#[test]
+#[ignore]
+fn p2_eval_cohere_corpus() {
+    use super::{
+        BoundaryDiagRow, LayoutOptions, SentenceBoundaryRequest,
+        build_source_sentences_with_options,
+    };
+    use crate::timeline::Timeline;
+
+    let seg_eval = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("tmp")
+        .join("seg_eval");
+    let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(seg_eval.join("cohere"))
+        .expect("read cohere")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".timeline.json") && n != "zh_zatan.timeline.json")
+        })
+        .collect();
+    paths.sort();
+
+    let p2_vis_only = LayoutOptions {
+        use_visible_duration: true,
+        disable_quality_forbid_whole: false,
+        ..LayoutOptions::p1()
+    };
+    let configs = [
+        ("P1", LayoutOptions::p1()),
+        ("P2_vis", p2_vis_only),
+        (
+            "P2_gate",
+            LayoutOptions {
+                use_visible_duration: false,
+                disable_quality_forbid_whole: true,
+                ..LayoutOptions::p1()
+            },
+        ),
+        ("P2_full", LayoutOptions::p2()),
+    ];
+    for (name, opts) in configs {
+        let (
+            mut n,
+            mut lt400,
+            mut lt600,
+            mut ext400,
+            mut ext600,
+            mut gt6500,
+            mut gt8000,
+            mut soft800,
+        ) = (0, 0, 0, 0, 0, 0, 0, 0);
+        let (mut diff_files, mut added, mut removed) = (0usize, 0usize, 0usize);
+        for path in &paths {
+            let cid = path
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .trim_end_matches(".timeline.json");
+            let tl: Timeline =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let req = || SentenceBoundaryRequest {
+                task_id: cid.into(),
+                media_path: tl.media.clone(),
+                source_lang: tl.lang.clone(),
+                subtitle_length_preset: tl.preset.clone(),
+                words: tl
+                    .words
+                    .iter()
+                    .map(|w| WordTokenDto {
+                        start: w.start,
+                        end: w.end,
+                        word: w.text.clone(),
+                    })
+                    .collect(),
+                vad_speech_segments: tl.vad_speech_segments.clone(),
+                vad_refine: tl.vad_refine,
+            };
+            let mut diag = Vec::<BoundaryDiagRow>::new();
+            let mut out =
+                build_source_sentences_with_options(req(), opts, None, Some(&mut diag)).unwrap();
+            if name != "P1" {
+                let mut base_diag = Vec::<BoundaryDiagRow>::new();
+                let _ = build_source_sentences_with_options(
+                    req(),
+                    LayoutOptions::p1(),
+                    None,
+                    Some(&mut base_diag),
+                )
+                .unwrap();
+                let (mut fa, mut fr) = (0, 0);
+                for (b, c) in base_diag.iter().zip(&diag) {
+                    if b.final_cut != c.final_cut {
+                        if c.final_cut {
+                            fa += 1;
+                        } else {
+                            fr += 1;
+                        }
+                    }
+                }
+                if fa > 0 || fr > 0 {
+                    diff_files += 1;
+                    added += fa;
+                    removed += fr;
+                }
+            }
+            for s in &out.translation_sentences {
+                n += 1;
+                let dur = s.end_ms.saturating_sub(s.start_ms);
+                if dur < 400 {
+                    lt400 += 1;
+                }
+                if dur < 600 {
+                    lt600 += 1;
+                }
+                if dur > 6500 {
+                    gt6500 += 1;
+                }
+                if dur > 8000 {
+                    gt8000 += 1;
+                }
+                let t = s.text.trim_end();
+                if dur < 800
+                    && [",", "，", "、", ";", "；", ":", "："]
+                        .iter()
+                        .any(|p| t.ends_with(p))
+                {
+                    soft800 += 1;
+                }
+            }
+            crate::timeline::apply_min_cue_duration(
+                &mut out,
+                crate::timeline::DEFAULT_MIN_CUE_DURATION_MS,
+            );
+            for s in &out.translation_sentences {
+                let dur = s.end_ms.saturating_sub(s.start_ms);
+                if dur < 400 {
+                    ext400 += 1;
+                }
+                if dur < 600 {
+                    ext600 += 1;
+                }
+            }
+        }
+        println!(
+            "{name:8}: n={n} lt400={lt400} lt600={lt600} ext400={ext400} ext600={ext600} soft800={soft800} gt6500={gt6500} gt8000={gt8000} | vs_P1 files={diff_files} +{added}/-{removed}"
+        );
+    }
+
+    // Qwen3 beibei check
+    let bb: Timeline = serde_json::from_str(
+        &std::fs::read_to_string(seg_eval.join("e2e").join("beibei.timeline.json")).unwrap(),
+    )
+    .unwrap();
+    let bb_out = build_source_sentences_with_options(
+        SentenceBoundaryRequest {
+            task_id: "beibei".into(),
+            media_path: bb.media.clone(),
+            source_lang: bb.lang.clone(),
+            subtitle_length_preset: bb.preset.clone(),
+            words: bb
+                .words
+                .iter()
+                .map(|w| WordTokenDto {
+                    start: w.start,
+                    end: w.end,
+                    word: w.text.clone(),
+                })
+                .collect(),
+            vad_speech_segments: bb.vad_speech_segments.clone(),
+            vad_refine: bb.vad_refine,
+        },
+        LayoutOptions::p2(),
+        None,
+        None,
+    )
+    .unwrap();
+    let wa = bb_out
+        .translation_sentences
+        .iter()
+        .find(|s| s.text.contains("大董"))
+        .map(|s| format!("[{}-{}] {}", s.start_ms, s.end_ms, s.text));
+    println!("BEIBEI_P2: total={} wa={wa:?}", bb_out.sentence_total);
+}
+
+#[test]
+fn p2_r26_shortfall_reading_cost_satisfies_universal_properties() {
+    use super::subtitle_layout::segment_rhythm_cost_for_test;
+
+    // R26 §5 与素材无关的公理化性质测试（不依赖任何音视频样本或 50 ms 除零补丁）：
+    // 1. 固定 U，代价随可见时长 d >= 0 单调不增（含 0 -> 1 ms -> 50 -> 51 -> 8000 ms）；
+    // 2. 固定 d >= 0，代价随阅读量 U > 0 单调不减；
+    // 3. 有效零时长 (d = 0) 不免费，且严格不低于 d = 1 ms；
+    // 4. 缺失/非有限时间戳单独跳过（返回 0.0）；
+    // 5. 所有结果有限（无 NaN / inf）。
+    let durs_ms = [
+        0_u64, 1, 2, 40, 49, 50, 51, 52, 60, 100, 200, 250, 600, 700, 1000, 4000, 8000,
+    ];
+    let units_list = [0.25_f64, 1.0, 2.8, 5.6, 8.0, 16.0, 32.0];
+
+    for char_based in [false, true] {
+        // 性质 1、3、5：固定 U，对 d 单调不增，且 d=0 不免费。
+        for &u in &units_list {
+            let mut prev = f64::INFINITY;
+            let mut zero_cost = 0.0;
+            let mut one_ms_cost = 0.0;
+            for &d in &durs_ms {
+                let words = vec![WordTokenDto {
+                    start: 1.0,
+                    end: 1.0 + (d as f64) / 1000.0,
+                    word: "x".into(),
+                }];
+                let c = segment_rhythm_cost_for_test(&words, 0, 0, u, char_based, 0.0, 100.0, true);
+                assert!(
+                    c.is_finite(),
+                    "non-finite cost char={char_based} u={u} d={d}"
+                );
+                assert!(
+                    c <= prev + 1e-9,
+                    "cost increased with more visible time: char={char_based} u={u} d={d}ms {c} > {prev}"
+                );
+                if d == 0 {
+                    zero_cost = c;
+                } else if d == 1 {
+                    one_ms_cost = c;
+                }
+                prev = c;
+            }
+            assert!(
+                zero_cost >= 2.0 - 1e-9,
+                "valid zero duration must not be free: char={char_based} u={u} zero={zero_cost}"
+            );
+            assert!(
+                zero_cost > one_ms_cost,
+                "valid zero duration must exceed 1ms cost: char={char_based} u={u} {zero_cost} <= {one_ms_cost}"
+            );
+        }
+
+        // 性质 2：固定 d >= 0，对 U 单调不减。
+        for &d in &durs_ms {
+            let mut prev = -1.0_f64;
+            for &u in &units_list {
+                let words = vec![WordTokenDto {
+                    start: 1.0,
+                    end: 1.0 + (d as f64) / 1000.0,
+                    word: "x".into(),
+                }];
+                let c = segment_rhythm_cost_for_test(&words, 0, 0, u, char_based, 0.0, 100.0, true);
+                assert!(
+                    c + 1e-9 >= prev,
+                    "cost decreased with more units: char={char_based} d={d}ms u={u} {c} < {prev}"
+                );
+                prev = c;
+            }
+        }
+    }
+
+    // 性质 4：缺失/非有限时间单独处理，返回 0.0。
+    let missing = vec![WordTokenDto {
+        start: f64::NAN,
+        end: f64::NAN,
+        word: "x".into(),
+    }];
+    assert_eq!(
+        segment_rhythm_cost_for_test(&missing, 0, 0, 4.0, true, 0.0, 6.5, true),
+        0.0
+    );
+}
+
+#[test]
+fn p2_r26_dp_and_force_wire_visible_duration_and_respect_tail() {
+    use super::{LayoutOptions, build_source_sentences_with_options};
+
+    // 使用同一 P2 缺口公式，仅改变下一词留白（0 ms vs 800 ms）及是否存在尾条：
+    // 1180 ms 停顿下，0 ms 留白与全文件尾条保持合并，800 ms 留白（借满 600 ms）切开。
+    let make_case = |e_ms: u64, next_gap_ms: Option<u64>| {
+        let e = e_ms as f64 / 1000.0;
+        let s = (e_ms + 1180) as f64 / 1000.0;
+        let mut words = vec![
+            WordTokenDto {
+                start: 0.0,
+                end: 0.7,
+                word: "Ready.".into(),
+            },
+            WordTokenDto {
+                start: 1.0,
+                end: 1.3,
+                word: "Alpha".into(),
+            },
+            WordTokenDto {
+                start: 1.3,
+                end: 1.6,
+                word: "beta".into(),
+            },
+            WordTokenDto {
+                start: 1.6,
+                end: e,
+                word: "gamma".into(),
+            },
+            WordTokenDto {
+                start: s,
+                end: s + 0.08,
+                word: "delta.".into(),
+            },
+        ];
+        let mut speech = vec![(0.0, 0.7), (1.0, e), (s, s + 0.08)];
+        if let Some(gap_ms) = next_gap_ms {
+            let ns = s + 0.08 + (gap_ms as f64) / 1000.0;
+            words.push(WordTokenDto {
+                start: ns,
+                end: ns + 0.7,
+                word: "Next.".into(),
+            });
+            speech.push((ns, ns + 0.7));
+        }
+        request_with_vad(words, "en", "short", speech)
+    };
+
+    // 普通 DP (e=1900) 与 Force (e=6300, 跨度 6560 ms > 6500 ms)：
+    // 同一公式下 0 ms 留白为 [0,4,5]，800 ms 留白为 [0,3,4,5]。
+    for e_ms in [1900_u64, 6300] {
+        let tight = build_source_sentences_with_options(
+            make_case(e_ms, Some(0)),
+            LayoutOptions::p2(),
+            None,
+            None,
+        )
+        .expect("tight");
+        let blank = build_source_sentences_with_options(
+            make_case(e_ms, Some(800)),
+            LayoutOptions::p2(),
+            None,
+            None,
+        )
+        .expect("blank");
+        let tight_ends: Vec<usize> = tight
+            .translation_sentences
+            .iter()
+            .map(|s| s.word_end)
+            .collect();
+        let blank_ends: Vec<usize> = blank
+            .translation_sentences
+            .iter()
+            .map(|s| s.word_end)
+            .collect();
+        assert_eq!(tight_ends, vec![0, 4, 5], "e_ms={e_ms} tight");
+        assert_eq!(blank_ends, vec![0, 3, 4, 5], "e_ms={e_ms} blank");
+    }
+
+    // 去掉全文件末尾 Next. 后不借空白，输出 [0, 4]。
+    let tail =
+        build_source_sentences_with_options(make_case(1900, None), LayoutOptions::p2(), None, None)
+            .expect("tail");
+    let tail_ends: Vec<usize> = tail
+        .translation_sentences
+        .iter()
+        .map(|s| s.word_end)
+        .collect();
+    assert_eq!(tail_ends, vec![0, 4]);
+
+    // 对开启 F2 后的分句结果分别施加 None / 0 / 400 / 600 / 1200 ms：
+    // 词索引与起点不变，delta. 时长依次为 80 / 80 / 400 / 600 / 880 ms。
+    let base = build_source_sentences_with_options(
+        make_case(1900, Some(800)),
+        LayoutOptions::p2(),
+        None,
+        None,
+    )
+    .expect("base");
+    let base_idx: Vec<_> = base
+        .translation_sentences
+        .iter()
+        .map(|s| (s.word_start, s.word_end, s.start_ms))
+        .collect();
+    for (min_ms, expected_dur) in [
+        (None, 80_u64),
+        (Some(0), 80),
+        (Some(400), 400),
+        (Some(600), 600),
+        (Some(1200), 880),
+    ] {
+        let mut cur = base.clone();
+        if let Some(m) = min_ms {
+            crate::timeline::apply_min_cue_duration(&mut cur, m);
+        }
+        let cur_idx: Vec<_> = cur
+            .translation_sentences
+            .iter()
+            .map(|s| (s.word_start, s.word_end, s.start_ms))
+            .collect();
+        assert_eq!(cur_idx, base_idx, "min_ms={min_ms:?}");
+        let delta = &cur.translation_sentences[2];
+        assert_eq!(
+            delta.end_ms.saturating_sub(delta.start_ms),
+            expected_dur,
+            "min_ms={min_ms:?}"
+        );
+    }
+}
+
+#[test]
+fn p2_shortfall_accounts_for_reading_units_and_rate() {
+    use super::subtitle_layout::segment_rhythm_cost_for_test;
+
+    let words = [WordTokenDto {
+        start: 0.0,
+        end: 1.0,
+        word: "x".into(),
+    }];
+    for (char_based, rate) in [(false, 4.0), (true, 8.0)] {
+        let cost =
+            |units| segment_rhythm_cost_for_test(&words, 0, 0, units, char_based, 0.0, 6.5, true);
+        assert_eq!(cost(rate), 0.0, "char_based={char_based}");
+        let deficit = cost(2.0 * rate);
+        assert!(
+            (deficit - 2.0 / 0.7).abs() < 1e-9,
+            "char_based={char_based}, expected one second of missing reading time, got cost={deficit}"
+        );
+    }
+}

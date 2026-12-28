@@ -101,6 +101,11 @@ pub(super) struct LayoutOptions {
     pub narrow_numeric: bool,
     /// 拆分“可参与 DP 比较”与“触发删除整段保留方案”，保证新增软候选双向可达。
     pub two_way_may_cut: bool,
+    /// P2 (Q4=A)：DP 评价阅读速度与过短时长时，固定按 `DEFAULT_MIN_CUE_DURATION_MS` (600 ms)
+    /// 预估 F2 可见时长（不随渲染选项变化，不改变原始跨度与硬边界）。
+    pub use_visible_duration: bool,
+    /// P2：取消 `quality_ok.any()` 删除整段保留方案，使预算内质量候选与整段保留统一按代价竞争。
+    pub disable_quality_forbid_whole: bool,
 }
 
 impl LayoutOptions {
@@ -110,6 +115,8 @@ impl LayoutOptions {
             exact_vad_refine: false,
             narrow_numeric: false,
             two_way_may_cut: false,
+            use_visible_duration: false,
+            disable_quality_forbid_whole: false,
         }
     }
 
@@ -120,6 +127,20 @@ impl LayoutOptions {
             exact_vad_refine: true,
             narrow_numeric: true,
             two_way_may_cut: true,
+            use_visible_duration: false,
+            disable_quality_forbid_whole: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) const fn p2() -> Self {
+        Self {
+            use_f1_ownership: true,
+            exact_vad_refine: true,
+            narrow_numeric: true,
+            two_way_may_cut: true,
+            use_visible_duration: true,
+            disable_quality_forbid_whole: true,
         }
     }
 }
