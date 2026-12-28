@@ -109,9 +109,20 @@ pub(super) struct LayoutOptions {
     /// P3：使用 F3 局部对数停顿分布（`beta = 0`，词间 gap 与 VAD 静音分开建模、向全局收缩）
     /// 与 F4-v2 平滑门控 `softplus` 停顿奖励；按 F5 等价改写替代旧停顿计费且不重复计分。
     pub use_local_log_gap_rhythm: bool,
+    /// 生产默认：F1 唯一归属连续交叠静音 >= 1500 ms 时作为前置硬边界（不依赖 `vad_refine`），
+    /// 避免短词/应答词跨超长静音把两个说话人合进同一条字幕。
+    pub protect_long_owned_silence: bool,
 }
 
 impl LayoutOptions {
+    /// 默认产品配置：`P0` 断句引擎 + `1500 ms` 唯一归属连续静音硬保护（20 段新视频盲审胜出配置 `B`）。
+    pub(super) const fn default_product() -> Self {
+        Self {
+            protect_long_owned_silence: true,
+            ..Self::legacy_p0()
+        }
+    }
+
     pub(super) const fn legacy_p0() -> Self {
         Self {
             use_f1_ownership: false,
@@ -121,6 +132,7 @@ impl LayoutOptions {
             use_visible_duration: false,
             disable_quality_forbid_whole: false,
             use_local_log_gap_rhythm: false,
+            protect_long_owned_silence: false,
         }
     }
 
@@ -134,6 +146,7 @@ impl LayoutOptions {
             use_visible_duration: false,
             disable_quality_forbid_whole: false,
             use_local_log_gap_rhythm: false,
+            protect_long_owned_silence: false,
         }
     }
 
@@ -147,6 +160,7 @@ impl LayoutOptions {
             use_visible_duration: true,
             disable_quality_forbid_whole: true,
             use_local_log_gap_rhythm: false,
+            protect_long_owned_silence: false,
         }
     }
 
@@ -160,6 +174,7 @@ impl LayoutOptions {
             use_visible_duration: true,
             disable_quality_forbid_whole: true,
             use_local_log_gap_rhythm: true,
+            protect_long_owned_silence: false,
         }
     }
 }

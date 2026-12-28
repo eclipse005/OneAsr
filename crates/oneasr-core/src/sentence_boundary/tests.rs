@@ -5380,3 +5380,50 @@ fn p3_eval_cohere_corpus() {
         bb_d0.len()
     );
 }
+
+#[test]
+fn default_product_protects_long_owned_silence_without_splitting_short_vad_gap() {
+    // 1. 无标点短词后接真实 >=1500ms 连续 VAD 静音（如综艺掌声/BGM 换人空档），即使 vad_refine=false 也必须分开。
+    let words = vec![
+        WordTokenDto {
+            start: 0.0,
+            end: 0.64,
+            word: "すごい".into(),
+        },
+        WordTokenDto {
+            start: 7.60,
+            end: 8.10,
+            word: "これは".into(),
+        },
+        WordTokenDto {
+            start: 8.10,
+            end: 8.80,
+            word: "新作です".into(),
+        },
+    ];
+    let vad = vec![(0.0, 0.70), (3.30, 3.60), (7.50, 9.00)];
+    let out = build_source_sentences_from_words(request_with_vad(words, "ja", "standard", vad))
+        .expect("long owned silence split");
+    assert_eq!(out.sentence_total, 2);
+    assert_eq!(out.translation_sentences[0].text, "すごい");
+    assert_eq!(out.translation_sentences[1].text, "これは新作です");
+
+    // 2. 词间 gap=840ms 但连续 VAD 静音仅 110ms（远低于 1500ms）时，不应被硬保护拆开。
+    let soft_words = vec![
+        WordTokenDto {
+            start: 0.0,
+            end: 0.14,
+            word: "哇，".into(),
+        },
+        WordTokenDto {
+            start: 0.98,
+            end: 1.80,
+            word: "北京烤鸭真香！".into(),
+        },
+    ];
+    let soft_vad = vec![(0.0, 0.78), (0.89, 2.00)];
+    let soft_out =
+        build_source_sentences_from_words(request_with_vad(soft_words, "zh", "standard", soft_vad))
+            .expect("short vad silence stays merged");
+    assert_eq!(soft_out.sentence_total, 1);
+}

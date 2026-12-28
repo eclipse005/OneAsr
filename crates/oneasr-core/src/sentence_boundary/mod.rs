@@ -50,6 +50,8 @@ pub(crate) use util::is_no_space_script;
 /// VAD 精修的词间大停顿阈值（秒）：超过它就必须断句、不许合并回去。
 const VAD_REFINE_GAP_SPLIT_SEC: f64 = 2.0;
 const VAD_REFINE_GAP_SPLIT_US: i128 = 2_000_000;
+/// 唯一归属连续交叠静音硬保护阈值（毫秒）：即使关闭 `vad_refine` 也不跨此静音合并。
+const LONG_OWNED_SILENCE_HARD_SPLIT_MS: i64 = 1500;
 
 /// 精修开时在词间大停顿处产生硬切点（切在左词之后，冻结 P0 浮点比较口径）。
 fn vad_gap_split_points(words: &[WordTokenDto]) -> Vec<(usize, SplitReason)> {
@@ -138,7 +140,7 @@ fn shift_trailing_opening_punctuation(words: &mut [WordTokenDto]) {
 pub fn build_source_sentences_from_words(
     request: SentenceBoundaryRequest,
 ) -> Result<SourceSentenceStep2, String> {
-    build_source_sentences_with_options(request, LayoutOptions::legacy_p0(), None, None)
+    build_source_sentences_with_options(request, LayoutOptions::default_product(), None, None)
 }
 
 fn build_source_sentences_with_options(
@@ -166,6 +168,7 @@ fn build_source_sentences_with_options(
     let vad_index = vad_align::SpeechSegmentIndex::new(vad_for_index.to_vec());
     let ownership = (options.use_f1_ownership
         || options.use_local_log_gap_rhythm
+        || options.protect_long_owned_silence
         || diag_out.is_some())
     .then(|| vad_align::SilenceOwnership::compute(&normalized_words, &request.vad_speech_segments));
     let ownership_for_layout = options
@@ -200,6 +203,22 @@ fn build_source_sentences_with_options(
         hard_split_points.extend(refine_points);
         hard_split_points.sort_by_key(|(index, reason)| (*index, split_reason_priority(*reason)));
         hard_split_points.dedup_by_key(|(index, _)| *index);
+    }
+    if options.protect_long_owned_silence
+        && let Some(own) = ownership.as_ref()
+    {
+        let silence_hard: Vec<(usize, SplitReason)> = own
+            .by_boundary
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| {
+                (b.valid && b.peak_ms >= LONG_OWNED_SILENCE_HARD_SPLIT_MS)
+                    .then_some((i, SplitReason::VadGap))
+            })
+            .collect();
+        if !silence_hard.is_empty() {
+            hard_split_points = merge_split_points(hard_split_points, silence_hard);
+        }
     }
     let hard_indices: std::collections::HashSet<usize> =
         hard_split_points.iter().map(|(index, _)| *index).collect();
@@ -246,31 +265,39 @@ fn build_source_sentences_with_options(
         }
     }
     let semantic_spans = split_points_to_spans(normalized_words.len(), &hard_split_points);
-    let layout_points =
-        if options == LayoutOptions::legacy_p0() && soft_may_cuts.is_none() && diag_out.is_none() {
-            build_subtitle_layout_split_points(
-                &normalized_words,
-                &semantic_spans,
-                &*profile,
-                preset,
-                &vad_index,
-                rhythm,
-            )
-        } else {
-            build_subtitle_layout_split_points_with_options(
-                &normalized_words,
-                &semantic_spans,
-                &*profile,
-                preset,
-                &vad_index,
-                rhythm,
-                options,
-                ownership_for_layout,
-                local_rhythm.as_ref(),
-                soft_may_cuts,
-                diag_out.as_deref_mut(),
-            )
-        };
+    let layout_points = if !options.use_f1_ownership
+        && !options.exact_vad_refine
+        && !options.narrow_numeric
+        && !options.two_way_may_cut
+        && !options.use_visible_duration
+        && !options.disable_quality_forbid_whole
+        && !options.use_local_log_gap_rhythm
+        && soft_may_cuts.is_none()
+        && diag_out.is_none()
+    {
+        build_subtitle_layout_split_points(
+            &normalized_words,
+            &semantic_spans,
+            &*profile,
+            preset,
+            &vad_index,
+            rhythm,
+        )
+    } else {
+        build_subtitle_layout_split_points_with_options(
+            &normalized_words,
+            &semantic_spans,
+            &*profile,
+            preset,
+            &vad_index,
+            rhythm,
+            options,
+            ownership_for_layout,
+            local_rhythm.as_ref(),
+            soft_may_cuts,
+            diag_out.as_deref_mut(),
+        )
+    };
     let split_points = merge_split_points(hard_split_points.clone(), layout_points);
     let spans = split_points_to_spans(normalized_words.len(), &split_points);
     if spans.is_empty() {
