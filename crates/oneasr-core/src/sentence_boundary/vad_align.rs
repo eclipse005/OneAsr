@@ -243,6 +243,272 @@ impl SilenceOwnership {
     }
 }
 
+/// P3 局部对数停顿节奏场参数（F3，`beta = 0`；F4-v2 平滑门控 `softplus`）。
+/// 数值为脱离素材的通用初值：`T_floor/T_ramp` 取 R2/R3 候选区间中值，`alpha` 沿用既有 `PAUSE_INSIDE_WEIGHT = 3.0`。
+pub(super) const P3_LOCAL_POS_WINDOW: usize = 24;
+pub(super) const P3_SHRINK_KAPPA: f64 = 8.0;
+pub(super) const P3_MIN_GLOBAL_POS: usize = 8;
+pub(super) const P3_SCALE_FLOOR: f64 = 0.35;
+pub(super) const P3_WORD_FALLBACK_MEDIAN_SEC: f64 = 0.25;
+pub(super) const P3_VAD_FALLBACK_MEDIAN_SEC: f64 = 0.35;
+pub(super) const P3_FALLBACK_SCALE: f64 = 0.65;
+pub(super) const P3_T_FLOOR_SEC: f64 = 0.250;
+pub(super) const P3_T_RAMP_SEC: f64 = 0.100;
+pub(super) const P3_Z0: f64 = 0.0;
+pub(super) const P3_ALPHA: f64 = 3.0;
+const MAD_NORMAL_SCALE: f64 = 1.4826;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct BoundaryRhythmEvidence {
+    pub z_word: Option<f64>,
+    pub z_vad: Option<f64>,
+    pub reward_word: f64,
+    pub reward_vad: f64,
+    pub pause_reward: f64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct LocalRhythmField {
+    pub by_boundary: Vec<BoundaryRhythmEvidence>,
+}
+
+#[inline]
+pub(super) fn smoothstep_gate(pause_sec: f64, t_floor: f64, t_ramp: f64) -> f64 {
+    if !pause_sec.is_finite() || pause_sec <= t_floor {
+        return 0.0;
+    }
+    if t_ramp <= 0.0 || pause_sec >= t_floor + t_ramp {
+        return 1.0;
+    }
+    let u = ((pause_sec - t_floor) / t_ramp).clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
+}
+
+#[inline]
+pub(super) fn softplus(x: f64) -> f64 {
+    x.max(0.0) + (-x.abs()).exp().ln_1p()
+}
+
+#[inline]
+pub(super) fn f4_v2_pause_reward(
+    pause_sec: f64,
+    z: f64,
+    confidence: f64,
+    t_floor: f64,
+    t_ramp: f64,
+    z0: f64,
+    alpha: f64,
+) -> f64 {
+    if !pause_sec.is_finite() || !z.is_finite() || !confidence.is_finite() || confidence <= 0.0 {
+        return 0.0;
+    }
+    let g = smoothstep_gate(pause_sec, t_floor, t_ramp);
+    if g <= 0.0 {
+        return 0.0;
+    }
+    alpha * confidence * g * softplus(z - z0)
+}
+
+fn median_in_place(buf: &mut [f64]) -> f64 {
+    let n = buf.len();
+    debug_assert!(n > 0);
+    let mid = n / 2;
+    let (_, mid_val, _) = buf.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+    let hi = *mid_val;
+    if n % 2 == 1 {
+        hi
+    } else {
+        let lo = buf[..mid].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        0.5 * (lo + hi)
+    }
+}
+
+fn median_and_mad(values: &[f64]) -> Option<(f64, f64)> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut tmp: Vec<f64> = values.to_vec();
+    let m = median_in_place(&mut tmp);
+    for v in &mut tmp {
+        *v = (*v - m).abs();
+    }
+    let mad = median_in_place(&mut tmp);
+    Some((m, MAD_NORMAL_SCALE * mad))
+}
+
+fn shrink_side_z(x: f64, local_vals: &[f64], global_m: f64, global_s: f64) -> Option<f64> {
+    let n_eff = local_vals.len();
+    if n_eff == 0 {
+        return None;
+    }
+    let (m_l, s_l) = median_and_mad(local_vals)?;
+    let w = (n_eff as f64) / ((n_eff as f64) + P3_SHRINK_KAPPA);
+    let m_hat = w * m_l + (1.0 - w) * global_m;
+    let s_hat = (w * s_l + (1.0 - w) * global_s).max(P3_SCALE_FLOOR);
+    Some((x - m_hat) / s_hat)
+}
+
+/// 每个位置返回去掉该项后的中位数。只需找出原序列中央的两到三个值，
+/// 删除一项最多让中位数的秩移动一位。输入为有限的对数或绝对偏差。
+fn medians_excluding_each(values: &[f64]) -> Vec<f64> {
+    let n = values.len();
+    debug_assert!(n >= 2);
+    let mut tmp = values.to_vec();
+    let (left, middle, right) = tmp.select_nth_unstable_by(n / 2, f64::total_cmp);
+    let mid = *middle;
+    let lo = left.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if n.is_multiple_of(2) {
+        return values
+            .iter()
+            .map(|&x| if x <= lo { mid } else { lo })
+            .collect();
+    }
+    let hi = right.iter().copied().fold(f64::INFINITY, f64::min);
+    values
+        .iter()
+        .map(|&x| {
+            if x < mid {
+                0.5 * (mid + hi)
+            } else if x > mid {
+                0.5 * (lo + mid)
+            } else {
+                0.5 * (lo + hi)
+            }
+        })
+        .collect()
+}
+
+/// 按来源计算排除当前正样本的全局位置与尺度。去掉一项后至多有三种中心，
+/// 同一中心的各位置共享一轮绝对偏差选择，避免按边界反复扫描全文件。
+fn global_priors_excluding_each(logs: &[f64], fallback_median_sec: f64) -> Vec<(f64, f64)> {
+    if logs.len() <= P3_MIN_GLOBAL_POS {
+        return vec![(fallback_median_sec.ln(), P3_FALLBACK_SCALE); logs.len()];
+    }
+    let centers = medians_excluding_each(logs);
+    let mut distinct = Vec::with_capacity(3);
+    for &center in &centers {
+        if !distinct.contains(&center) {
+            distinct.push(center);
+        }
+    }
+    debug_assert!(distinct.len() <= 3);
+    let mut priors = vec![(0.0, 0.0); logs.len()];
+    for center in distinct {
+        let deviations: Vec<_> = logs.iter().map(|&x| (x - center).abs()).collect();
+        let mads = medians_excluding_each(&deviations);
+        for (i, &m) in centers.iter().enumerate() {
+            if m == center {
+                priors[i] = (m, (MAD_NORMAL_SCALE * mads[i]).max(P3_SCALE_FLOOR));
+            }
+        }
+    }
+    priors
+}
+
+/// F3：为单一正停顿来源（词间 gap 或 F1 归属 VAD 静音）计算每个边界的局部 z 分数。
+/// 左右窗口分别取最近 `<= P3_LOCAL_POS_WINDOW` 个严格正样本，绝不包含待判断边界自身。
+fn compute_source_z_scores(
+    samples_ms: &[i64],
+    valid: &[bool],
+    fallback_median_sec: f64,
+) -> Vec<Option<f64>> {
+    let n = samples_ms.len();
+    let mut out = vec![None; n];
+    let pos_indices: Vec<usize> = (0..n).filter(|&i| valid[i] && samples_ms[i] > 0).collect();
+    if pos_indices.is_empty() {
+        return out;
+    }
+    let pos_logs: Vec<f64> = pos_indices
+        .iter()
+        .map(|&i| ((samples_ms[i] as f64) / 1000.0).ln())
+        .collect();
+    let priors = global_priors_excluding_each(&pos_logs, fallback_median_sec);
+
+    for (pos_idx, (&bi, &x_i)) in pos_indices.iter().zip(&pos_logs).enumerate() {
+        let (global_m, global_s) = priors[pos_idx];
+        let left_lo = pos_idx.saturating_sub(P3_LOCAL_POS_WINDOW);
+        let left_vals = &pos_logs[left_lo..pos_idx];
+        let right_lo = pos_idx + 1;
+        let right_hi = (right_lo + P3_LOCAL_POS_WINDOW).min(pos_logs.len());
+        let right_vals = &pos_logs[right_lo..right_hi];
+
+        let z_l = shrink_side_z(x_i, left_vals, global_m, global_s);
+        let z_r = shrink_side_z(x_i, right_vals, global_m, global_s);
+        let z = match (z_l, z_r) {
+            (Some(l), Some(r)) => 0.5 * (l + r),
+            (Some(l), None) => l,
+            (None, Some(r)) => r,
+            (None, None) => (x_i - global_m) / global_s,
+        };
+        out[bi] = Some(z);
+    }
+    out
+}
+
+impl LocalRhythmField {
+    /// 从输入的 `SilenceOwnership` 一次性构建节奏场（不读取或依赖任何切点结果）。
+    pub(super) fn from_ownership(ownership: &SilenceOwnership) -> Self {
+        let n = ownership.by_boundary.len();
+        let valid: Vec<bool> = ownership.by_boundary.iter().map(|b| b.valid).collect();
+        let word_gaps_ms: Vec<i64> = ownership.by_boundary.iter().map(|b| b.gap_ms).collect();
+        let vad_full_ms: Vec<i64> = ownership.by_boundary.iter().map(|b| b.full_ms).collect();
+
+        let z_words = compute_source_z_scores(&word_gaps_ms, &valid, P3_WORD_FALLBACK_MEDIAN_SEC);
+        let z_vads = compute_source_z_scores(&vad_full_ms, &valid, P3_VAD_FALLBACK_MEDIAN_SEC);
+
+        let mut by_boundary = Vec::with_capacity(n);
+        for i in 0..n {
+            if !valid[i] {
+                by_boundary.push(BoundaryRhythmEvidence::default());
+                continue;
+            }
+            let reward_word = z_words[i]
+                .map(|z| {
+                    f4_v2_pause_reward(
+                        (word_gaps_ms[i] as f64) / 1000.0,
+                        z,
+                        1.0,
+                        P3_T_FLOOR_SEC,
+                        P3_T_RAMP_SEC,
+                        P3_Z0,
+                        P3_ALPHA,
+                    )
+                })
+                .unwrap_or(0.0);
+            let reward_vad = z_vads[i]
+                .map(|z| {
+                    f4_v2_pause_reward(
+                        (vad_full_ms[i] as f64) / 1000.0,
+                        z,
+                        1.0,
+                        P3_T_FLOOR_SEC,
+                        P3_T_RAMP_SEC,
+                        P3_Z0,
+                        P3_ALPHA,
+                    )
+                })
+                .unwrap_or(0.0);
+            // 同一边界仅取单一最强来源奖励，避免词间 gap 与 VAD 静音双重计分。
+            by_boundary.push(BoundaryRhythmEvidence {
+                z_word: z_words[i],
+                z_vad: z_vads[i],
+                reward_word,
+                reward_vad,
+                pause_reward: reward_word.max(reward_vad),
+            });
+        }
+        Self { by_boundary }
+    }
+
+    #[inline]
+    pub(super) fn pause_reward(&self, boundary_idx: usize) -> f64 {
+        self.by_boundary
+            .get(boundary_idx)
+            .map(|e| e.pause_reward)
+            .unwrap_or(0.0)
+    }
+}
+
 /// 每个文件自己的停顿节奏：从 VAD 间隙（不足 8 个时回退到词间 gap）的 p90 推出来。
 /// `pause_break` 是一口气的边界，`pause_strong` 是强停顿——即使一侧很短也要切。
 #[derive(Debug, Clone, Copy)]
@@ -783,6 +1049,183 @@ mod tests {
             );
             assert_eq!(fast.tol_only_count, slow.tol_only_count, "case {ci}");
             assert_eq!(fast.orphan_count, slow.orphan_count, "case {ci}");
+        }
+    }
+
+    #[test]
+    fn p3_f4_v2_gate_and_reward_properties() {
+        assert_eq!(smoothstep_gate(0.0, 0.25, 0.10), 0.0);
+        assert_eq!(smoothstep_gate(0.25, 0.25, 0.10), 0.0);
+        assert!((smoothstep_gate(0.30, 0.25, 0.10) - 0.5).abs() < 1e-12);
+        assert_eq!(smoothstep_gate(0.35, 0.25, 0.10), 1.0);
+        assert_eq!(smoothstep_gate(2.0, 0.25, 0.10), 1.0);
+        let mut prev = -1.0;
+        for ms in 0..=1000 {
+            let g = smoothstep_gate((ms as f64) / 1000.0, 0.25, 0.10);
+            assert!((0.0..=1.0).contains(&g), "ms={ms} g={g}");
+            assert!(g + 1e-12 >= prev, "non-monotonic at ms={ms}: {g} < {prev}");
+            prev = g;
+        }
+        assert_eq!(f4_v2_pause_reward(2.0, 3.0, 0.0, 0.25, 0.10, 0.0, 3.0), 0.0);
+        assert_eq!(
+            f4_v2_pause_reward(f64::NAN, 3.0, 1.0, 0.25, 0.10, 0.0, 3.0),
+            0.0
+        );
+        let r_lo = f4_v2_pause_reward(1.0, 0.5, 1.0, 0.25, 0.10, 0.0, 3.0);
+        let r_hi = f4_v2_pause_reward(1.0, 2.5, 1.0, 0.25, 0.10, 0.0, 3.0);
+        assert!(r_hi > r_lo && r_lo > 0.0);
+    }
+
+    #[test]
+    fn p3_f3_separates_sources_excludes_self_and_never_takes_log_zero() {
+        use super::super::WordTokenDto;
+        let mut words = Vec::new();
+        let mut vad = Vec::new();
+        let mut t = 0.0;
+        for k in 0..12 {
+            let dur = if k == 7 { 0.8 } else { 0.2 };
+            words.push(WordTokenDto {
+                start: t,
+                end: t + dur,
+                word: format!("w{k}"),
+            });
+            vad.push((t, t + dur));
+            let gap = if k == 5 {
+                5.0
+            } else if k == 6 {
+                0.0
+            } else {
+                0.2
+            };
+            t += dur + gap;
+        }
+        // 在第 6 个边界放一段仅归属 b6 的独立 VAD 静音（词间 gap = 0，不应进入 word_gap 分布；
+        // 静音两端留出距 b5/b7 足够距离，确保 F1 归属 b6）。
+        let b6_t = words[6].end;
+        vad.retain(|seg| !(seg.0 <= b6_t && seg.1 >= b6_t));
+        vad.push((b6_t - 0.55, b6_t - 0.45));
+        vad.push((b6_t + 0.45, b6_t + 0.55));
+        words[6].start = b6_t - 0.55;
+        words.push(WordTokenDto {
+            start: f64::NAN,
+            end: t + 0.2,
+            word: "bad".into(),
+        });
+
+        let own = SilenceOwnership::compute(&words, &vad);
+        let field = LocalRhythmField::from_ownership(&own);
+
+        let e5 = field.by_boundary[5];
+        let e4 = field.by_boundary[4];
+        assert!(e5.z_word.is_some_and(|z| z.is_finite() && z > 3.0));
+        assert!(e4.z_word.is_some_and(|z| z.is_finite() && z.abs() < 1.0));
+        let e6 = field.by_boundary[6];
+        assert_eq!(e6.z_word, None);
+        assert_eq!(e6.reward_word, 0.0);
+        assert!(e6.z_vad.is_some() && e6.reward_vad > 0.0);
+        assert_eq!(e6.pause_reward, e6.reward_vad);
+        let elast = *field.by_boundary.last().unwrap();
+        assert_eq!(elast.z_word, None);
+        assert_eq!(elast.z_vad, None);
+        assert_eq!(elast.pause_reward, 0.0);
+
+        // 显式检验排除自身（3 个正样本：[200, 5000, 200] ms；全局不足 8 走固定回退）。
+        let tiny_words = vec![
+            WordTokenDto {
+                start: 0.0,
+                end: 0.2,
+                word: "a".into(),
+            },
+            WordTokenDto {
+                start: 0.4,
+                end: 0.6,
+                word: "b".into(),
+            },
+            WordTokenDto {
+                start: 5.6,
+                end: 5.8,
+                word: "c".into(),
+            },
+            WordTokenDto {
+                start: 6.0,
+                end: 6.2,
+                word: "d".into(),
+            },
+        ];
+        let tiny_own = SilenceOwnership::compute(&tiny_words, &[]);
+        let tiny_field = LocalRhythmField::from_ownership(&tiny_own);
+        let w = 1.0 / (1.0 + P3_SHRINK_KAPPA);
+        let m_hat = w * 0.2_f64.ln() + (1.0 - w) * P3_WORD_FALLBACK_MEDIAN_SEC.ln();
+        let s_hat = ((1.0 - w) * P3_FALLBACK_SCALE).max(P3_SCALE_FLOOR);
+        let expected_z = (5.0_f64.ln() - m_hat) / s_hat;
+        let got_z = tiny_field.by_boundary[1].z_word.expect("z_word present");
+        assert!(
+            (got_z - expected_z).abs() < 1e-9,
+            "self must be excluded from local window: got={got_z} expected={expected_z}"
+        );
+    }
+
+    #[test]
+    fn p3_global_prior_matches_explicit_exclusion() {
+        // 对照逐项移除后重新计算的定义，覆盖回退门槛、奇偶、重复值和左右窗口截断。
+        let mut seed = 17_u32;
+        for n in 1..=79 {
+            let gaps: Vec<i64> = (0..n)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    100 * (1 + i64::from((seed >> 16) % 23))
+                })
+                .collect();
+            let xs: Vec<_> = gaps.iter().map(|&g| (g as f64 / 1000.0).ln()).collect();
+            for fallback in [P3_WORD_FALLBACK_MEDIAN_SEC, P3_VAD_FALLBACK_MEDIAN_SEC] {
+                let got = compute_source_z_scores(&gaps, &vec![true; n], fallback);
+                for (i, &x) in xs.iter().enumerate() {
+                    let mut other = xs.clone();
+                    other.remove(i);
+                    let (m, s) = if other.len() < P3_MIN_GLOBAL_POS {
+                        (fallback.ln(), P3_FALLBACK_SCALE)
+                    } else {
+                        let (m, s) = median_and_mad(&other).unwrap();
+                        (m, s.max(P3_SCALE_FLOOR))
+                    };
+                    let l = shrink_side_z(x, &xs[i.saturating_sub(P3_LOCAL_POS_WINDOW)..i], m, s);
+                    let r =
+                        shrink_side_z(x, &xs[i + 1..(i + 1 + P3_LOCAL_POS_WINDOW).min(n)], m, s);
+                    let expected = match (l, r) {
+                        (Some(a), Some(b)) => 0.5 * (a + b),
+                        (Some(z), None) | (None, Some(z)) => z,
+                        (None, None) => (x - m) / s,
+                    };
+                    assert!(
+                        (got[i].unwrap() - expected).abs() < 1e-10,
+                        "n={n} i={i} got={:?} expected={expected}",
+                        got[i]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn p3_reward_is_monotone_in_one_gap_with_fixed_context() {
+        // 只改变待判断项，背景分布、来源与归属均不变。
+        for fallback in [P3_WORD_FALLBACK_MEDIAN_SEC, P3_VAD_FALLBACK_MEDIAN_SEC] {
+            let mut prev = 0.0;
+            for x in (100..=3000).step_by(10) {
+                let gaps = [100, 100, 100, 100, 1000, x, 1500, 1500, 1500];
+                let z = compute_source_z_scores(&gaps, &[true; 9], fallback)[5].unwrap();
+                let reward = f4_v2_pause_reward(
+                    x as f64 / 1000.0,
+                    z,
+                    1.0,
+                    P3_T_FLOOR_SEC,
+                    P3_T_RAMP_SEC,
+                    P3_Z0,
+                    P3_ALPHA,
+                );
+                assert!(reward + 1e-10 >= prev, "x={x} reward={reward} prev={prev}");
+                prev = reward;
+            }
         }
     }
 }

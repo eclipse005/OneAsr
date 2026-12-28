@@ -16,7 +16,7 @@ use super::boundary_rules::{
 };
 use super::profile::{Advisor, LanguageProfile};
 use super::types::{BoundaryDiagRow, LayoutOptions, SplitReason};
-use super::vad_align::{RhythmConfig, SilenceOwnership, SpeechSegmentIndex};
+use super::vad_align::{LocalRhythmField, RhythmConfig, SilenceOwnership, SpeechSegmentIndex};
 
 const LENGTH_PENALTY_WEIGHT: f64 = 0.3;
 const MIN_CUE_DURATION_SEC: f64 = 0.7;
@@ -287,6 +287,7 @@ fn candidate_transition_cost(
     hard: &HardLimits,
     char_based: bool,
     pause_prefix: &[f64],
+    local_rhythm: Option<&LocalRhythmField>,
     options: LayoutOptions,
 ) -> f64 {
     let length_penalty = LENGTH_PENALTY_WEIGHT * (seg_units - budget.limit).abs() / budget.limit;
@@ -297,7 +298,16 @@ fn candidate_transition_cost(
     if seg_units > 0.0 && seg_units <= 2.0 {
         cost += SHORT_SEGMENT_PENALTY;
     }
-    let internal_pause = if i > j {
+    // F5 等价改写：P3 开启时不在内部惩罚项累加停顿，而是在实际切点 j > 0 扣除一次 F4-v2 奖励，
+    // 消除同一停顿证据在内部惩罚与切点奖励间的重复计分。
+    let internal_pause = if options.use_local_log_gap_rhythm {
+        if j > 0
+            && let Some(field) = local_rhythm
+        {
+            cost -= field.pause_reward(start + j - 1);
+        }
+        0.0
+    } else if i > j {
         (pause_prefix[i - 1] - pause_prefix[j]).max(0.0)
     } else {
         0.0
@@ -450,8 +460,25 @@ fn boundary_base_cost(
         return GLUED_WORD_COST;
     }
 
-    if is_time_glued_content(&left.word, &right.word, gap_at(words, i)) {
+    let has_vad_silence = options.use_local_log_gap_rhythm
+        && ownership
+            .and_then(|o| o.by_boundary.get(i))
+            .is_some_and(|b| b.full_ms > 0);
+    if !has_vad_silence && is_time_glued_content(&left.word, &right.word, gap_at(words, i)) {
         return GLUED_WORD_COST;
+    }
+    if options.use_local_log_gap_rhythm {
+        // P3 / R28 §3：基础代价只承载词法与粘着约束，剥离 vad_strength、GOOD_SILENCE_SEC
+        // 以及 > GLUE_GAP_SEC 的停顿折减，避免与 F4-v2 奖励重复计分。
+        // 若 VAD 已确认存在正静音，则不再按零间隙词间粘着加罚。
+        if !has_vad_silence
+            && let Some(gap) = gap_at(words, i)
+            && gap <= GLUE_GAP_SEC
+        {
+            let g = gap.max(0.0);
+            return GLUED_WORD_COST - ((GLUED_WORD_COST - WORD_COST) * g) / GLUE_GAP_SEC;
+        }
+        return WORD_COST;
     }
     if let Some(own) = ownership {
         let sil_sec = (own.by_boundary[i].full_ms as f64) / 1000.0;
@@ -730,6 +757,7 @@ fn is_force_preferred_cut(
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_subtitle_layout_split_points(
     words: &[WordTokenDto],
     semantic_spans: &[(usize, usize)],
@@ -749,6 +777,7 @@ pub(super) fn build_subtitle_layout_split_points(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -762,6 +791,7 @@ pub(super) fn build_subtitle_layout_split_points_with_options(
     rhythm: RhythmConfig,
     options: LayoutOptions,
     ownership: Option<&SilenceOwnership>,
+    local_rhythm: Option<&LocalRhythmField>,
     soft_may_cuts: Option<&std::collections::HashMap<usize, f64>>,
     diag: Option<&mut Vec<BoundaryDiagRow>>,
 ) -> Vec<(usize, SplitReason)> {
@@ -781,6 +811,7 @@ pub(super) fn build_subtitle_layout_split_points_with_options(
         rhythm,
         options,
         ownership,
+        local_rhythm,
         soft_may_cuts,
         diag,
     )
@@ -796,6 +827,7 @@ fn split_with_budget(
     rhythm: RhythmConfig,
     options: LayoutOptions,
     ownership: Option<&SilenceOwnership>,
+    local_rhythm: Option<&LocalRhythmField>,
     soft_may_cuts: Option<&std::collections::HashMap<usize, f64>>,
     mut diag: Option<&mut Vec<BoundaryDiagRow>>,
 ) -> Vec<(usize, SplitReason)> {
@@ -814,6 +846,7 @@ fn split_with_budget(
             rhythm,
             options,
             ownership,
+            local_rhythm,
             soft_may_cuts,
             diag.as_deref_mut(),
         ) {
@@ -864,6 +897,7 @@ pub(super) fn build_subtitle_layout_split_points_text_only_with_limit(
         &no_vad,
         RhythmConfig::default(),
         LayoutOptions::legacy_p0(),
+        None,
         None,
         None,
         None,
@@ -1024,17 +1058,25 @@ fn filter_legal_soft_may_cuts(
         .collect()
 }
 
-fn compute_backward_reachable(
+#[allow(clippy::too_many_arguments)]
+fn compute_backward_costs(
+    words: &[WordTokenDto],
+    start: usize,
     n: usize,
     prefix: &[f64],
     char_of: &dyn Fn(usize, usize) -> f64,
+    budget: &SpanBudget,
     hard: &HardLimits,
     base_cost: &[f64],
     quality_ok: Option<&[bool]>,
     forbid_whole: bool,
-) -> Vec<bool> {
-    let mut bwd = vec![false; n + 1];
-    bwd[n] = true;
+    char_based: bool,
+    pause_prefix: &[f64],
+    local_rhythm: Option<&LocalRhythmField>,
+    options: LayoutOptions,
+) -> Vec<f64> {
+    let mut bwd = vec![f64::INFINITY; n + 1];
+    bwd[n] = 0.0;
     for j in (0..n).rev() {
         if base_cost[j].is_infinite() {
             continue;
@@ -1055,16 +1097,196 @@ fn compute_backward_reachable(
                 continue;
             }
             let seg_chars = char_of(j, i - 1);
-            if !hard.valid(token_count, seg_units, seg_chars) {
+            if !hard.valid(token_count, seg_units, seg_chars) || bwd[i].is_infinite() {
                 continue;
             }
-            if bwd[i] {
-                bwd[j] = true;
-                break;
+            let seg_cost = candidate_transition_cost(
+                words,
+                start,
+                j,
+                i,
+                seg_units,
+                seg_chars,
+                0.0,
+                base_cost[j],
+                budget,
+                hard,
+                char_based,
+                pause_prefix,
+                local_rhythm,
+                options,
+            );
+            let total = seg_cost + bwd[i];
+            if total < bwd[j] {
+                bwd[j] = total;
             }
         }
     }
     bwd
+}
+
+#[allow(clippy::too_many_arguments)]
+fn best_bypass_cost(
+    words: &[WordTokenDto],
+    start: usize,
+    n: usize,
+    k: usize,
+    prefix: &[f64],
+    char_of: &dyn Fn(usize, usize) -> f64,
+    budget: &SpanBudget,
+    hard: &HardLimits,
+    base_cost: &[f64],
+    quality_ok: Option<&[bool]>,
+    forbid_whole: bool,
+    char_based: bool,
+    pause_prefix: &[f64],
+    local_rhythm: Option<&LocalRhythmField>,
+    options: LayoutOptions,
+    dp: &[f64],
+    bwd: &[f64],
+) -> Option<f64> {
+    let mut best = f64::INFINITY;
+    for j in (0..k).rev() {
+        if dp[j].is_infinite() || base_cost[j].is_infinite() {
+            continue;
+        }
+        if let Some(q) = quality_ok
+            && j > 0
+            && !q[j - 1]
+        {
+            continue;
+        }
+        if prefix[k + 1] - prefix[j] > hard.max_unit {
+            break;
+        }
+        for i in (k + 1)..=n {
+            let token_count = i - j;
+            let seg_units = prefix[i] - prefix[j];
+            if token_count > 1 && seg_units > hard.max_unit {
+                break;
+            }
+            if forbid_whole && j == 0 && i == n {
+                continue;
+            }
+            let seg_chars = char_of(j, i - 1);
+            if !hard.valid(token_count, seg_units, seg_chars) || bwd[i].is_infinite() {
+                continue;
+            }
+            let total = candidate_transition_cost(
+                words,
+                start,
+                j,
+                i,
+                seg_units,
+                seg_chars,
+                dp[j],
+                base_cost[j],
+                budget,
+                hard,
+                char_based,
+                pause_prefix,
+                local_rhythm,
+                options,
+            ) + bwd[i];
+            if total < best {
+                best = total;
+            }
+        }
+    }
+    best.is_finite().then_some(best)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_dp_diag(
+    rows: &mut [BoundaryDiagRow],
+    words: &[WordTokenDto],
+    start: usize,
+    n: usize,
+    prefix: &[f64],
+    char_of: &dyn Fn(usize, usize) -> f64,
+    budget: &SpanBudget,
+    hard: &HardLimits,
+    base_cost: &[f64],
+    quality_ok: Option<&[bool]>,
+    forbid_whole: bool,
+    whole_span_reachable: bool,
+    char_based: bool,
+    pause_prefix: &[f64],
+    local_rhythm: Option<&LocalRhythmField>,
+    options: LayoutOptions,
+    dp: &[f64],
+    cuts_rel: &[usize],
+) {
+    let bwd = compute_backward_costs(
+        words,
+        start,
+        n,
+        prefix,
+        char_of,
+        budget,
+        hard,
+        base_cost,
+        quality_ok,
+        forbid_whole,
+        char_based,
+        pause_prefix,
+        local_rhythm,
+        options,
+    );
+    let selected: std::collections::HashSet<usize> = cuts_rel.iter().copied().collect();
+    for (k, &cost) in base_cost.iter().enumerate().take(n).skip(1) {
+        let Some(row) = rows.get_mut(start + k - 1) else {
+            continue;
+        };
+        let q_ok = quality_ok.is_none_or(|q| q[k - 1]);
+        let local_ok = cost.is_finite() && q_ok;
+        let with_cut =
+            (local_ok && dp[k].is_finite() && bwd[k].is_finite()).then_some(dp[k] + bwd[k]);
+        let without_cut = best_bypass_cost(
+            words,
+            start,
+            n,
+            k,
+            prefix,
+            char_of,
+            budget,
+            hard,
+            base_cost,
+            quality_ok,
+            forbid_whole,
+            char_based,
+            pause_prefix,
+            local_rhythm,
+            options,
+            dp,
+            &bwd,
+        );
+        let reason = if with_cut.is_none() {
+            if !cost.is_finite() || !q_ok {
+                Some("not_candidate")
+            } else if !dp[k].is_finite() {
+                Some("no_fwd_path")
+            } else {
+                Some("no_bwd_path")
+            }
+        } else if without_cut.is_none() {
+            if forbid_whole {
+                Some("forbid_whole")
+            } else {
+                Some("no_bypass_segment")
+            }
+        } else {
+            None
+        };
+        row.base_cost = Some(cost);
+        row.local_candidate_ok = local_ok;
+        row.dp_path_reachable = with_cut.is_some();
+        row.whole_span_reachable = whole_span_reachable;
+        row.best_cost_with_cut = with_cut;
+        row.best_cost_without_cut = without_cut;
+        row.dp_selected = selected.contains(&k);
+        row.unreach_reason = reason;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1078,6 +1300,7 @@ fn dp_split_span(
     rhythm: RhythmConfig,
     options: LayoutOptions,
     ownership: Option<&SilenceOwnership>,
+    local_rhythm: Option<&LocalRhythmField>,
     soft_may_cuts: Option<&std::collections::HashMap<usize, f64>>,
     mut diag: Option<&mut Vec<BoundaryDiagRow>>,
 ) -> Option<Vec<DpCut>> {
@@ -1158,6 +1381,8 @@ fn dp_split_span(
                         row.local_candidate_ok = true;
                         row.dp_path_reachable = true;
                         row.whole_span_reachable = false;
+                        row.dp_selected = true;
+                        row.unreach_reason = Some("force_preferred");
                     }
                 }
             }
@@ -1206,6 +1431,7 @@ fn dp_split_span(
                                 row.local_candidate_ok = false;
                                 row.dp_path_reachable = false;
                                 row.whole_span_reachable = true;
+                                row.unreach_reason = Some("force_subspan_skipped");
                             }
                         }
                     }
@@ -1252,6 +1478,7 @@ fn dp_split_span(
                     rhythm,
                     options,
                     ownership,
+                    local_rhythm,
                     diag.as_deref_mut(),
                 ) {
                     out.extend(extra);
@@ -1292,6 +1519,7 @@ fn dp_split_span(
             rhythm,
             options,
             ownership,
+            local_rhythm,
             diag,
         );
     }
@@ -1399,6 +1627,7 @@ fn dp_split_span(
                 &hard,
                 char_based,
                 &pause_prefix,
+                local_rhythm,
                 options,
             );
 
@@ -1414,41 +1643,45 @@ fn dp_split_span(
         }
     }
 
+    let mut cuts_rel: Vec<usize> = Vec::new();
+    if dp[n].is_finite() {
+        let mut cur = n;
+        while cur > 0 {
+            let p = prev[cur];
+            if p > 0 {
+                cuts_rel.push(p);
+            }
+            cur = p;
+        }
+        cuts_rel.reverse();
+    }
+
     if let Some(rows) = diag {
-        let bwd = compute_backward_reachable(
+        record_dp_diag(
+            rows,
+            words,
+            start,
             n,
             &prefix,
             &*char_of,
+            budget,
             &hard,
             &base_cost,
             mode.quality_gated().then_some(quality_ok.as_slice()),
             forbid_whole,
+            whole_span_reachable,
+            char_based,
+            &pause_prefix,
+            local_rhythm,
+            options,
+            &dp,
+            &cuts_rel,
         );
-        for (k, &cost) in base_cost.iter().enumerate().take(n).skip(1) {
-            if let Some(row) = rows.get_mut(start + k - 1) {
-                let local_ok = cost.is_finite() && (!mode.quality_gated() || quality_ok[k - 1]);
-                row.base_cost = Some(cost);
-                row.local_candidate_ok = local_ok;
-                row.dp_path_reachable = local_ok && dp[k].is_finite() && bwd[k];
-                row.whole_span_reachable = whole_span_reachable;
-            }
-        }
     }
 
     if dp[n].is_infinite() {
         return Some(Vec::new());
     }
-
-    let mut cuts_rel: Vec<usize> = Vec::new();
-    let mut cur = n;
-    while cur > 0 {
-        let p = prev[cur];
-        if p > 0 {
-            cuts_rel.push(p);
-        }
-        cur = p;
-    }
-    cuts_rel.reverse();
 
     let merge_ok = |a: usize, b: usize| -> bool {
         hard.valid(b - a, prefix[b] - prefix[a], char_of(a, b - 1))
@@ -1528,6 +1761,7 @@ fn dp_split_span_ungated_force(
     rhythm: RhythmConfig,
     options: LayoutOptions,
     ownership: Option<&SilenceOwnership>,
+    local_rhythm: Option<&LocalRhythmField>,
     diag: Option<&mut Vec<BoundaryDiagRow>>,
 ) -> Option<Vec<DpCut>> {
     let mut pause_prefix = vec![0.0_f64; n + 1];
@@ -1569,6 +1803,7 @@ fn dp_split_span_ungated_force(
                 hard,
                 char_based,
                 &pause_prefix,
+                local_rhythm,
                 options,
             );
             let better = if char_based {
@@ -1583,18 +1818,41 @@ fn dp_split_span_ungated_force(
         }
     }
 
+    let mut cuts_rel: Vec<usize> = Vec::new();
+    if dp[n].is_finite() {
+        let mut cur = n;
+        while cur > 0 {
+            let p = prev[cur];
+            if p > 0 {
+                cuts_rel.push(p);
+            }
+            cur = p;
+        }
+        cuts_rel.reverse();
+    }
+
     if let Some(rows) = diag {
         let whole_ok = hard.valid(n, prefix[n], char_of(0, n - 1));
-        let bwd = compute_backward_reachable(n, prefix, char_of, hard, base_cost, None, false);
-        for (k, &cost) in base_cost.iter().enumerate().take(n).skip(1) {
-            if let Some(row) = rows.get_mut(start + k - 1) {
-                let local_ok = cost.is_finite();
-                row.base_cost = Some(cost);
-                row.local_candidate_ok = local_ok;
-                row.dp_path_reachable = local_ok && dp[k].is_finite() && bwd[k];
-                row.whole_span_reachable = whole_ok;
-            }
-        }
+        record_dp_diag(
+            rows,
+            words,
+            start,
+            n,
+            prefix,
+            char_of,
+            budget,
+            hard,
+            base_cost,
+            None,
+            false,
+            whole_ok,
+            char_based,
+            &pause_prefix,
+            local_rhythm,
+            options,
+            &dp,
+            &cuts_rel,
+        );
     }
 
     if dp[n].is_infinite() {
@@ -1602,17 +1860,6 @@ fn dp_split_span_ungated_force(
             words, start, end, prefix, char_of, hard, profile,
         ));
     }
-
-    let mut cuts_rel: Vec<usize> = Vec::new();
-    let mut cur = n;
-    while cur > 0 {
-        let p = prev[cur];
-        if p > 0 {
-            cuts_rel.push(p);
-        }
-        cur = p;
-    }
-    cuts_rel.reverse();
 
     let merge_ok = |a: usize, b: usize| -> bool {
         hard.valid(b - a, prefix[b] - prefix[a], char_of(a, b - 1))
@@ -2160,6 +2407,7 @@ mod tests {
             &vad,
             rhythm,
             LayoutOptions::legacy_p0(),
+            None,
             None,
             None,
             None,

@@ -164,12 +164,21 @@ fn build_source_sentences_with_options(
         .as_deref()
         .unwrap_or(&request.vad_speech_segments);
     let vad_index = vad_align::SpeechSegmentIndex::new(vad_for_index.to_vec());
-    let ownership = (options.use_f1_ownership || diag_out.is_some()).then(|| {
-        vad_align::SilenceOwnership::compute(&normalized_words, &request.vad_speech_segments)
-    });
+    let ownership = (options.use_f1_ownership
+        || options.use_local_log_gap_rhythm
+        || diag_out.is_some())
+    .then(|| vad_align::SilenceOwnership::compute(&normalized_words, &request.vad_speech_segments));
     let ownership_for_layout = options
         .use_f1_ownership
         .then_some(ownership.as_ref())
+        .flatten();
+    let local_rhythm = options
+        .use_local_log_gap_rhythm
+        .then(|| {
+            ownership
+                .as_ref()
+                .map(vad_align::LocalRhythmField::from_ownership)
+        })
         .flatten();
     let rhythm = vad_align::RhythmConfig::from_gaps(vad_for_index, &normalized_words);
     let profile = profile::profile_for_lang(&request.source_lang);
@@ -205,6 +214,7 @@ fn build_source_sentences_with_options(
             let lw = &normalized_words[i].word;
             let rw = &normalized_words[i + 1].word;
             let orig_hard_reason = hard_reason_by_idx.get(&i).copied();
+            let r_ev = local_rhythm.as_ref().and_then(|f| f.by_boundary.get(i));
             rows.push(BoundaryDiagRow {
                 boundary_idx: i,
                 left_end_ms: b.left_end_ms,
@@ -223,6 +233,14 @@ fn build_source_sentences_with_options(
                 local_candidate_ok: orig_hard_reason.is_some(),
                 dp_path_reachable: orig_hard_reason.is_some(),
                 whole_span_reachable: orig_hard_reason.is_none(),
+                pause_reward: r_ev.map(|e| e.pause_reward),
+                z_word: r_ev.and_then(|e| e.z_word),
+                z_vad: r_ev.and_then(|e| e.z_vad),
+                best_cost_with_cut: None,
+                best_cost_without_cut: None,
+                dp_selected: orig_hard_reason.is_some(),
+                reverted_by_postprocess: false,
+                unreach_reason: None,
                 final_cut: false,
             });
         }
@@ -248,6 +266,7 @@ fn build_source_sentences_with_options(
                 rhythm,
                 options,
                 ownership_for_layout,
+                local_rhythm.as_ref(),
                 soft_may_cuts,
                 diag_out.as_deref_mut(),
             )
@@ -271,6 +290,7 @@ fn build_source_sentences_with_options(
             .collect();
         for row in rows.iter_mut() {
             row.final_cut = final_ends.contains(&row.boundary_idx);
+            row.reverted_by_postprocess = row.dp_selected && !row.final_cut;
         }
     }
     let split_points = split_points_from_spans(&spans, &split_points, &hard_indices);

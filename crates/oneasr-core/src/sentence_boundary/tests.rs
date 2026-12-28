@@ -4896,3 +4896,487 @@ fn p2_shortfall_accounts_for_reading_units_and_rate() {
         );
     }
 }
+
+#[test]
+fn p3_no_double_counting_in_boundary_base_cost_and_f5_equivalence() {
+    use super::{BoundaryDiagRow, LayoutOptions, build_source_sentences_with_options};
+
+    // 1. P3 下 >80ms 词间停顿与有 VAD 静音的零间隙边界均应返回平直 WORD_COST (6.0)，不叠加停顿折减；
+    //    无 VAD 静音的 40ms 紧邻边界保留粘着加罚 (>6.0)。
+    let words = vec![
+        WordTokenDto {
+            start: 0.0,
+            end: 0.3,
+            word: "Alpha".into(),
+        },
+        WordTokenDto {
+            start: 0.34,
+            end: 0.64,
+            word: "beta".into(),
+        },
+        WordTokenDto {
+            start: 1.14,
+            end: 1.44,
+            word: "gamma".into(),
+        },
+        WordTokenDto {
+            start: 1.44,
+            end: 1.74,
+            word: "delta".into(),
+        },
+    ];
+    let vad = vec![(0.0, 0.7), (1.1, 1.38), (1.49, 1.8)];
+    let req = request_with_vad(words, "en", "short", vad);
+    let mut diag = Vec::<BoundaryDiagRow>::new();
+    let _ = build_source_sentences_with_options(req, LayoutOptions::p3(), None, Some(&mut diag))
+        .expect("p3");
+    assert!(
+        diag[0].base_cost.is_some_and(|c| c > 6.0 && c <= 8.5),
+        "40ms glued boundary should stay > WORD_COST: {:?}",
+        diag[0].base_cost
+    );
+    assert_eq!(
+        diag[1].base_cost,
+        Some(6.0),
+        "500ms gap must not double-discount"
+    );
+    assert_eq!(
+        diag[2].base_cost,
+        Some(6.0),
+        "0ms gap with VAD silence must stay flat WORD_COST"
+    );
+
+    // 2. F5 等价性：有正停顿奖励时，诊断路径代价 best_cost_with_cut 严格等于选中切点的最优总价，
+    //    且绕开切点代价 >= 选中代价；当且仅当 bypass < with_cut 时不选中。
+    let mut p_words = Vec::new();
+    let mut p_vad = Vec::new();
+    let mut t = 0.0;
+    for (idx, w) in ["Alpha", "beta", "gamma", "delta", "echo", "foxtrot."]
+        .iter()
+        .enumerate()
+    {
+        p_words.push(WordTokenDto {
+            start: t,
+            end: t + 0.35,
+            word: (*w).into(),
+        });
+        p_vad.push((t, t + 0.35));
+        t += 0.35 + if idx == 2 { 1.8 } else { 0.25 };
+    }
+    let mut p_diag = Vec::<BoundaryDiagRow>::new();
+    let _ = build_source_sentences_with_options(
+        request_with_vad(p_words, "en", "short", p_vad),
+        LayoutOptions::p3(),
+        None,
+        Some(&mut p_diag),
+    )
+    .expect("p3 equivalence");
+    let b2 = &p_diag[2];
+    assert!(b2.z_word.is_some() && b2.z_vad.is_some());
+    assert!(b2.pause_reward.is_some_and(|r| r > 0.0));
+    let wc = b2.best_cost_with_cut.expect("with_cut reachable");
+    let woc = b2.best_cost_without_cut.expect("without_cut reachable");
+    assert!(
+        wc <= woc + 1e-9 && b2.dp_selected,
+        "1.8s pause should win F5 comparison: with={wc} without={woc} selected={}",
+        b2.dp_selected
+    );
+}
+
+#[test]
+fn p3_diag_records_bypass_cost_and_postprocess_revert() {
+    use super::{BoundaryDiagRow, LayoutOptions, build_source_sentences_with_options};
+
+    // 单音节词 + 逗号在中间产生合法候选，构造绕开某边界仍可走另一切点的场景，
+    // 并验证不可达/被撤销字段语义一致（不混淆约束与权重）。
+    let words = vec![
+        WordTokenDto {
+            start: 0.0,
+            end: 0.35,
+            word: "One".into(),
+        },
+        WordTokenDto {
+            start: 0.35,
+            end: 0.7,
+            word: "two,".into(),
+        },
+        WordTokenDto {
+            start: 0.7,
+            end: 1.05,
+            word: "three,".into(),
+        },
+        WordTokenDto {
+            start: 1.05,
+            end: 1.4,
+            word: "four".into(),
+        },
+        WordTokenDto {
+            start: 1.4,
+            end: 1.75,
+            word: "five".into(),
+        },
+        WordTokenDto {
+            start: 1.75,
+            end: 2.1,
+            word: "six.".into(),
+        },
+    ];
+    let vad = vec![(0.0, 2.1)];
+    let mut diag = Vec::<BoundaryDiagRow>::new();
+    let _ = build_source_sentences_with_options(
+        request_with_vad(words, "en", "short", vad),
+        LayoutOptions::p3(),
+        None,
+        Some(&mut diag),
+    )
+    .expect("p3 diag");
+    for row in &diag {
+        if row.dp_selected && !row.final_cut {
+            assert!(row.reverted_by_postprocess);
+        } else {
+            assert!(!row.reverted_by_postprocess);
+        }
+        if let (Some(wc), Some(woc)) = (row.best_cost_with_cut, row.best_cost_without_cut) {
+            assert!(wc.is_finite() && woc.is_finite());
+        }
+    }
+    // 逗号边界 1 与 2 均具备绕开代价（并非整段不可达）。
+    assert!(diag[1].best_cost_without_cut.is_some());
+    assert!(diag[2].best_cost_without_cut.is_some());
+}
+
+#[test]
+fn p3_local_rhythm_stays_stable_when_appending_slow_speech() {
+    use super::{BoundaryDiagRow, LayoutOptions, build_source_sentences_with_options};
+
+    let mut base_words = Vec::new();
+    let mut base_vad = Vec::new();
+    let mut t = 0.0;
+    for s in 0..4 {
+        for (wi, w) in ["Alpha", "beta", "gamma,", "delta", "echo", "foxtrot."]
+            .iter()
+            .enumerate()
+        {
+            base_words.push(WordTokenDto {
+                start: t,
+                end: t + 0.3,
+                word: (*w).into(),
+            });
+            base_vad.push((t, t + 0.3));
+            t += 0.3
+                + if wi == 5 {
+                    0.8
+                } else if wi == 2 && s % 2 == 0 {
+                    0.75
+                } else {
+                    0.18
+                };
+        }
+    }
+    let mut ext_words = base_words.clone();
+    let mut ext_vad = base_vad.clone();
+    t += 1.0;
+    for _ in 0..20 {
+        for w in ["Slow", "speaker", "pauses", "often."] {
+            ext_words.push(WordTokenDto {
+                start: t,
+                end: t + 0.5,
+                word: w.into(),
+            });
+            ext_vad.push((t, t + 0.5));
+            t += 0.5 + 1.6;
+        }
+    }
+    let mut d_base = Vec::<BoundaryDiagRow>::new();
+    let mut d_ext = Vec::<BoundaryDiagRow>::new();
+    let _ = build_source_sentences_with_options(
+        request_with_vad(base_words, "en", "standard", base_vad),
+        LayoutOptions::p3(),
+        None,
+        Some(&mut d_base),
+    )
+    .expect("base");
+    let _ = build_source_sentences_with_options(
+        request_with_vad(ext_words, "en", "standard", ext_vad),
+        LayoutOptions::p3(),
+        None,
+        Some(&mut d_ext),
+    )
+    .expect("ext");
+    for i in 0..d_base.len() {
+        assert_eq!(d_base[i].orig_hard_reason, d_ext[i].orig_hard_reason);
+        if d_base[i].orig_hard_reason.is_some() {
+            assert!(d_ext[i].final_cut, "hard cut lost at {i}");
+        }
+    }
+    let soft_changes = d_base
+        .iter()
+        .zip(&d_ext)
+        .filter(|(a, b)| a.orig_hard_reason.is_none() && a.final_cut != b.final_cut)
+        .count();
+    assert_eq!(
+        soft_changes, 0,
+        "appending slow speech at tail must not perturb front cuts"
+    );
+}
+
+#[test]
+#[ignore]
+fn p3_eval_cohere_corpus() {
+    use super::{
+        BoundaryDiagRow, LayoutOptions, SentenceBoundaryRequest,
+        build_source_sentences_with_options,
+    };
+    use crate::timeline::Timeline;
+
+    let seg_eval = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("tmp")
+        .join("seg_eval");
+    let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(seg_eval.join("cohere"))
+        .expect("read cohere")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".timeline.json") && n != "zh_zatan.timeline.json")
+        })
+        .collect();
+    paths.sort();
+
+    let configs = [
+        ("P0", LayoutOptions::legacy_p0()),
+        ("P2_full", LayoutOptions::p2()),
+        ("P3", LayoutOptions::p3()),
+    ];
+    let mut by_lang: std::collections::BTreeMap<String, (usize, usize, usize, usize)> =
+        std::collections::BTreeMap::new();
+    for (name, opts) in configs {
+        let (
+            mut n,
+            mut lt400,
+            mut lt600,
+            mut ext400,
+            mut ext600,
+            mut gt6500,
+            mut gt8000,
+            mut soft800,
+        ) = (0, 0, 0, 0, 0, 0, 0, 0);
+        let (mut hard_pen, mut reverted) = (0usize, 0usize);
+        let (mut diff_files, mut added, mut removed) = (0usize, 0usize, 0usize);
+        for path in &paths {
+            let cid = path
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .trim_end_matches(".timeline.json");
+            let tl: Timeline =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let req = || SentenceBoundaryRequest {
+                task_id: cid.into(),
+                media_path: tl.media.clone(),
+                source_lang: tl.lang.clone(),
+                subtitle_length_preset: tl.preset.clone(),
+                words: tl
+                    .words
+                    .iter()
+                    .map(|w| WordTokenDto {
+                        start: w.start,
+                        end: w.end,
+                        word: w.text.clone(),
+                    })
+                    .collect(),
+                vad_speech_segments: tl.vad_speech_segments.clone(),
+                vad_refine: tl.vad_refine,
+            };
+            let mut diag = Vec::<BoundaryDiagRow>::new();
+            let mut out =
+                build_source_sentences_with_options(req(), opts, None, Some(&mut diag)).unwrap();
+            for row in &diag {
+                if row.orig_hard_reason.is_some() && !row.final_cut {
+                    hard_pen += 1;
+                }
+                if row.reverted_by_postprocess {
+                    reverted += 1;
+                }
+            }
+            if name == "P3" {
+                let mut p2_diag = Vec::<BoundaryDiagRow>::new();
+                let _ = build_source_sentences_with_options(
+                    req(),
+                    LayoutOptions::p2(),
+                    None,
+                    Some(&mut p2_diag),
+                )
+                .unwrap();
+                let (mut fa, mut fr) = (0, 0);
+                for (b, c) in p2_diag.iter().zip(&diag) {
+                    if b.final_cut != c.final_cut {
+                        if c.final_cut {
+                            fa += 1;
+                        } else {
+                            fr += 1;
+                        }
+                    }
+                }
+                let entry = by_lang.entry(tl.lang.clone()).or_default();
+                entry.0 += 1;
+                entry.1 += out.sentence_total;
+                entry.2 += fa;
+                entry.3 += fr;
+                if fa > 0 || fr > 0 {
+                    diff_files += 1;
+                    added += fa;
+                    removed += fr;
+                }
+                // R26 §4 观察点（仅供诊断观察，不据此改阈值或写规则）
+                for (watch_id, target_ms) in [
+                    ("en_crt_candle", 474_560_i64),
+                    ("ja_lc008", 3_508_320_i64),
+                    ("ja_host017", 264_870_i64),
+                ] {
+                    if cid == watch_id
+                        && let Some(r) = diag
+                            .iter()
+                            .find(|r| (r.left_end_ms - target_ms).abs() <= 500 && r.gap_ms >= 1000)
+                    {
+                        println!(
+                            "WATCH {cid} idx={} t={}ms gap={} full={} zw={:?} zv={:?} rew={:?} wc={:?} woc={:?} dp={} final={} rev={} reason={:?}",
+                            r.boundary_idx,
+                            r.left_end_ms,
+                            r.gap_ms,
+                            r.full_ms,
+                            r.z_word,
+                            r.z_vad,
+                            r.pause_reward,
+                            r.best_cost_with_cut,
+                            r.best_cost_without_cut,
+                            r.dp_selected,
+                            r.final_cut,
+                            r.reverted_by_postprocess,
+                            r.unreach_reason
+                        );
+                    }
+                }
+            }
+            for s in &out.translation_sentences {
+                n += 1;
+                let dur = s.end_ms.saturating_sub(s.start_ms);
+                if dur < 400 {
+                    lt400 += 1;
+                }
+                if dur < 600 {
+                    lt600 += 1;
+                }
+                if dur > 6500 {
+                    gt6500 += 1;
+                }
+                if dur > 8000 {
+                    gt8000 += 1;
+                }
+                let t = s.text.trim_end();
+                if dur < 800
+                    && [",", "，", "、", ";", "；", ":", "："]
+                        .iter()
+                        .any(|p| t.ends_with(p))
+                {
+                    soft800 += 1;
+                }
+            }
+            crate::timeline::apply_min_cue_duration(
+                &mut out,
+                crate::timeline::DEFAULT_MIN_CUE_DURATION_MS,
+            );
+            for s in &out.translation_sentences {
+                let dur = s.end_ms.saturating_sub(s.start_ms);
+                if dur < 400 {
+                    ext400 += 1;
+                }
+                if dur < 600 {
+                    ext600 += 1;
+                }
+            }
+        }
+        println!(
+            "{name:8}: n={n} lt400={lt400} lt600={lt600} ext400={ext400} ext600={ext600} soft800={soft800} gt6500={gt6500} gt8000={gt8000} hard_pen={hard_pen} reverted={reverted} | vs_P2_full files={diff_files} +{added}/-{removed}"
+        );
+    }
+    for (lang, (files, cues, add, rem)) in by_lang {
+        println!("LANG {lang}: files={files} cues={cues} P3_vs_P2=+{add}/-{rem}");
+    }
+
+    // Qwen3 beibei 检查
+    let bb: Timeline = serde_json::from_str(
+        &std::fs::read_to_string(seg_eval.join("e2e").join("beibei.timeline.json")).unwrap(),
+    )
+    .unwrap();
+    let bb_req = |extra_slow: bool| {
+        let mut words: Vec<WordTokenDto> = bb
+            .words
+            .iter()
+            .map(|w| WordTokenDto {
+                start: w.start,
+                end: w.end,
+                word: w.text.clone(),
+            })
+            .collect();
+        let mut vad = bb.vad_speech_segments.clone();
+        if extra_slow {
+            let mut t = words.last().map(|w| w.end + 5.0).unwrap_or(0.0);
+            for _ in 0..40 {
+                for w in ["慢", "速", "演", "讲。"] {
+                    words.push(WordTokenDto {
+                        start: t,
+                        end: t + 0.5,
+                        word: w.into(),
+                    });
+                    vad.push((t, t + 0.5));
+                    t += 2.3;
+                }
+            }
+        }
+        SentenceBoundaryRequest {
+            task_id: "beibei".into(),
+            media_path: bb.media.clone(),
+            source_lang: bb.lang.clone(),
+            subtitle_length_preset: bb.preset.clone(),
+            words,
+            vad_speech_segments: vad,
+            vad_refine: bb.vad_refine,
+        }
+    };
+    let mut bb_d0 = Vec::<BoundaryDiagRow>::new();
+    let bb_out = build_source_sentences_with_options(
+        bb_req(false),
+        LayoutOptions::p3(),
+        None,
+        Some(&mut bb_d0),
+    )
+    .unwrap();
+    let mut bb_d1 = Vec::<BoundaryDiagRow>::new();
+    let _ = build_source_sentences_with_options(
+        bb_req(true),
+        LayoutOptions::p3(),
+        None,
+        Some(&mut bb_d1),
+    )
+    .unwrap();
+    let front_diff = bb_d0
+        .iter()
+        .zip(&bb_d1)
+        .filter(|(a, b)| a.final_cut != b.final_cut)
+        .count();
+    let wa = bb_out
+        .translation_sentences
+        .iter()
+        .find(|s| s.text.contains("大董"))
+        .map(|s| format!("[{}-{}] {}", s.start_ms, s.end_ms, s.text));
+    println!(
+        "BEIBEI_P3: total={} wa={wa:?} tail_append_front_diff={front_diff}/{}",
+        bb_out.sentence_total,
+        bb_d0.len()
+    );
+}

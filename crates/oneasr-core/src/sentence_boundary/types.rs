@@ -106,6 +106,9 @@ pub(super) struct LayoutOptions {
     pub use_visible_duration: bool,
     /// P2：取消 `quality_ok.any()` 删除整段保留方案，使预算内质量候选与整段保留统一按代价竞争。
     pub disable_quality_forbid_whole: bool,
+    /// P3：使用 F3 局部对数停顿分布（`beta = 0`，词间 gap 与 VAD 静音分开建模、向全局收缩）
+    /// 与 F4-v2 平滑门控 `softplus` 停顿奖励；按 F5 等价改写替代旧停顿计费且不重复计分。
+    pub use_local_log_gap_rhythm: bool,
 }
 
 impl LayoutOptions {
@@ -117,6 +120,7 @@ impl LayoutOptions {
             two_way_may_cut: false,
             use_visible_duration: false,
             disable_quality_forbid_whole: false,
+            use_local_log_gap_rhythm: false,
         }
     }
 
@@ -129,6 +133,7 @@ impl LayoutOptions {
             two_way_may_cut: true,
             use_visible_duration: false,
             disable_quality_forbid_whole: false,
+            use_local_log_gap_rhythm: false,
         }
     }
 
@@ -141,6 +146,20 @@ impl LayoutOptions {
             two_way_may_cut: true,
             use_visible_duration: true,
             disable_quality_forbid_whole: true,
+            use_local_log_gap_rhythm: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) const fn p3() -> Self {
+        Self {
+            use_f1_ownership: true,
+            exact_vad_refine: true,
+            narrow_numeric: true,
+            two_way_may_cut: true,
+            use_visible_duration: true,
+            disable_quality_forbid_whole: true,
+            use_local_log_gap_rhythm: true,
         }
     }
 }
@@ -166,5 +185,13 @@ pub(super) struct BoundaryDiagRow {
     pub local_candidate_ok: bool,
     pub dp_path_reachable: bool,
     pub whole_span_reachable: bool,
+    pub pause_reward: Option<f64>,
+    pub z_word: Option<f64>,
+    pub z_vad: Option<f64>,
+    pub best_cost_with_cut: Option<f64>,
+    pub best_cost_without_cut: Option<f64>,
+    pub dp_selected: bool,
+    pub reverted_by_postprocess: bool,
+    pub unreach_reason: Option<&'static str>,
     pub final_cut: bool,
 }
