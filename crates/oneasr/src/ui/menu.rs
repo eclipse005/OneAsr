@@ -306,12 +306,23 @@ impl MenuPane {
             .flex()
             .flex_col()
             .when(scrollable, |d| d.pr(px(size::SCROLLBAR_GUTTER)))
-            // 用等高裁切层兜住高亮胶囊：弹簧滑向首尾项过冲时不会撑大滚动内容高度，
-            // 也不会让未溢出的短菜单闪出滚动条。
+            // 用完整内容高度的裁切层兜住高亮胶囊：弹簧滑向首尾项过冲时不会撑大滚动
+            // 内容高度，也不会让未溢出的短菜单闪出滚动条。不能用 `inset_0()`：
+            // 当 `list` 自身挂着 `.max_h(limit).overflow_y_scroll()` 时，`inset_0()`
+            // 只有视口那么高，滚到视口底沿以下的条目（如长字体列表）胶囊会被裁掉。
             .child(
                 div()
+                    .id(if is_submenu {
+                        "submenu-pill-clip"
+                    } else {
+                        "menu-pill-clip"
+                    })
+                    .test_support()
                     .absolute()
-                    .inset_0()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(estimated_h)
                     .overflow_hidden()
                     .children(self.highlight(active, w, cx)),
             );
@@ -1555,6 +1566,53 @@ mod tests {
             let s = current(w, cx).unwrap();
             assert!(s.root.scrollbar_mounted, "溢出的长菜单必须挂载滚动条");
             assert!(s.root.scroll.max_offset().y > px(0.));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn scrolling_menu_pill_clip_covers_items_below_viewport(cx: &mut TestAppContext) {
+        let h = fixture(cx);
+        cx.update_window(h.into(), |_, w, cx| {
+            w.click("drop", cx);
+            w.render_frame(cx);
+            w.within("popup-menu").press("up", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        advance(cx, h, Duration::from_secs(1));
+        cx.update_window(h.into(), |_, w, cx| {
+            let (top, height, _) = current(w, cx)
+                .unwrap()
+                .root
+                .pill
+                .expect("滚到底部后最后一项必须有高亮胶囊");
+            let clip = w.find("menu-pill-clip").bounds();
+            let last = w.within("popup-menu").find_by_label("23").bounds();
+            assert!(top > px(500.), "最后一项应在视口高度之外：top={top:?}");
+            assert!(
+                clip.size.height >= top + height,
+                "高亮裁切层必须覆盖完整内容高度，否则滚出初始视口后的条目没有动效：clip_h={:?}, need={:?}",
+                clip.size.height,
+                top + height
+            );
+            assert!(
+                clip.contains(&last.center()),
+                "滚动到底部后高亮裁切层应覆盖末项中心：clip={clip:?}, last={last:?}"
+            );
+            // 悬停倒数第二项，确保胶囊目标跟着移动且仍在裁切层内。
+            let prev = w.within("popup-menu").find_by_label("22").bounds();
+            w.pointer_move(prev.center(), None, cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        advance(cx, h, Duration::from_secs(1));
+        cx.update_window(h.into(), |_, w, cx| {
+            let (top, height, _) = current(w, cx).unwrap().root.pill.unwrap();
+            let clip = w.find("menu-pill-clip").bounds();
+            let prev = w.within("popup-menu").find_by_label("22").bounds();
+            assert!(clip.size.height >= top + height);
+            assert!(clip.contains(&prev.center()));
         })
         .unwrap();
     }
