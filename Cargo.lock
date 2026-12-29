@@ -1291,7 +1291,7 @@ dependencies = [
 [[package]]
 name = "cohere-transcribe-wgpu"
 version = "0.1.0"
-source = "git+https://github.com/eclipse005/cohere-transcribe-wgpu.git?rev=013593aeb5bda74d4ad4a1ec1d59303948c46750#013593aeb5bda74d4ad4a1ec1d59303948c46750"
+source = "git+https://github.com/eclipse005/cohere-transcribe-wgpu.git?rev=68403fe1052ad9f102433181e9949e47fbaa2b02#68403fe1052ad9f102433181e9949e47fbaa2b02"
 dependencies = [
  "anyhow",
  "bytemuck",
