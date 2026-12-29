@@ -55,16 +55,25 @@ pub fn filter_vad_with_aed(
     if vad_segments.is_empty() {
         return Vec::new();
     }
+    // AED 全程零检出或出现非有限/倒置区间时直接 fail-open，避免低声素材混有短段时
+    // 把主体长段全数误删。
+    if aed_speech.is_empty()
+        || aed_speech
+            .iter()
+            .any(|&(as_, ae)| !as_.is_finite() || !ae.is_finite() || ae < as_)
+    {
+        return vad_segments.to_vec();
+    }
     let kept: Vec<(f32, f32)> = vad_segments
         .iter()
         .copied()
         .filter(|&(s, e)| {
-            if e - s < AED_MIN_DROP_SEC {
+            if !s.is_finite() || !e.is_finite() || e - s < AED_MIN_DROP_SEC {
                 return true;
             }
             let lo = s - AED_SPEECH_PAD_SEC;
             let hi = e + AED_SPEECH_PAD_SEC;
-            aed_speech.iter().any(|&(as_, ae)| ae > lo && as_ < hi)
+            aed_speech.iter().any(|&(as_, ae)| ae >= lo && as_ <= hi)
         })
         .collect();
     if kept.is_empty() {
@@ -1175,5 +1184,33 @@ mod tests {
         let kept = filter_vad_with_aed(&vad, &[]);
         assert_eq!(kept, vad, "不得静默清空全部 VAD 候选");
         assert!(filter_vad_with_aed(&[], &[(0.0, 5.0)]).is_empty());
+    }
+
+    #[test]
+    fn aed_filter_fails_open_when_aed_speech_is_empty_even_with_mixed_lengths() {
+        let vad = vec![(0.0, 0.8), (10.0, 40.0)];
+        let kept = filter_vad_with_aed(&vad, &[]);
+        assert_eq!(kept, vad, "AED 全程零 speech 时不得误删混合候选中的长段");
+    }
+
+    #[test]
+    fn aed_filter_includes_exact_pad_boundary_and_fails_open_on_invalid_aed() {
+        let vad = vec![(10.0, 14.0), (20.0, 24.0), (30.0, 34.0)];
+        let boundary = vec![(9.0, 9.75), (34.25, 35.0)];
+        assert_eq!(
+            filter_vad_with_aed(&vad, &boundary),
+            vec![(10.0, 14.0), (30.0, 34.0)],
+            "恰好相距 0.25s 容差端点应判为重叠"
+        );
+        assert_eq!(
+            filter_vad_with_aed(&vad, &[(10.0, 11.0), (f32::NAN, 12.0)]),
+            vad,
+            "AED 含 NaN 区间应 fail-open"
+        );
+        assert_eq!(
+            filter_vad_with_aed(&vad, &[(15.0, 14.0)]),
+            vad,
+            "AED 含倒置区间应 fail-open"
+        );
     }
 }

@@ -49,6 +49,7 @@ pub struct FakeProvider {
 
     asr_degeneration: Option<FakeDegeneration>,
     asr_fail_chunk: Option<usize>,
+    asr_fail_transcribe_at: Option<(usize, String)>,
     asr_cancel_after: Option<(crate::asr::CancelToken, usize)>,
 
     native_words: Option<Vec<AlignedToken>>,
@@ -72,6 +73,7 @@ impl FakeProvider {
             align_wav_durations: Arc::new(Mutex::new(Vec::new())),
             asr_degeneration: None,
             asr_fail_chunk: None,
+            asr_fail_transcribe_at: None,
             asr_cancel_after: None,
             native_words: None,
             detected_language: None,
@@ -95,6 +97,15 @@ impl FakeProvider {
 
     pub fn with_failing_chunk(mut self, index: usize) -> Self {
         self.asr_fail_chunk = Some(index);
+        self
+    }
+
+    pub fn with_fail_transcribe_at(
+        mut self,
+        call_index: usize,
+        message: impl Into<String>,
+    ) -> Self {
+        self.asr_fail_transcribe_at = Some((call_index, message.into()));
         self
     }
 
@@ -155,10 +166,12 @@ impl EngineProvider for FakeProvider {
             wav_durations: self.asr_wav_durations.clone(),
             degeneration: self.asr_degeneration,
             fail_chunk: self.asr_fail_chunk,
+            fail_transcribe_at: self.asr_fail_transcribe_at.clone(),
             cancel_after: self.asr_cancel_after.clone(),
             native_words: self.native_words.clone(),
             detected_language: self.detected_language.clone(),
             seen: AtomicUsize::new(0),
+            transcribe_calls: AtomicUsize::new(0),
         }))
     }
 
@@ -220,16 +233,19 @@ struct FakeAsr {
     wav_durations: Arc<Mutex<Vec<f64>>>,
     degeneration: Option<FakeDegeneration>,
     fail_chunk: Option<usize>,
+    fail_transcribe_at: Option<(usize, String)>,
     cancel_after: Option<(crate::asr::CancelToken, usize)>,
     native_words: Option<Vec<AlignedToken>>,
     detected_language: Option<String>,
     seen: AtomicUsize,
+    transcribe_calls: AtomicUsize,
 }
 
 const FAKE_DEGENERATE_RAW: &str = "lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower ";
 
 impl AsrEngine for FakeAsr {
     fn transcribe(&self, req: TranscribeRequest<'_>) -> Result<Transcript, EngineError> {
+        let call = self.transcribe_calls.fetch_add(1, Ordering::Relaxed);
         self.log.push("asr.transcribe");
         self.wav_durations
             .lock()
@@ -239,6 +255,11 @@ impl AsrEngine for FakeAsr {
             .lock()
             .unwrap()
             .push(req.context.map(str::to_owned));
+        if let Some((target, msg)) = &self.fail_transcribe_at
+            && call == *target
+        {
+            return Err(EngineError::new(msg.clone()));
+        }
         let has_context = req.context.is_some_and(|c| !c.is_empty());
         let degenerate = match self.degeneration {
             None => false,

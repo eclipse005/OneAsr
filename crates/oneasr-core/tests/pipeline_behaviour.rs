@@ -963,6 +963,70 @@ fn a_degeneration_that_survives_the_retry_keeps_the_first_result() {
 }
 
 #[test]
+fn a_degenerate_hotword_retry_error_is_propagated_not_swallowed() {
+    let mut run = Run::new("hotword_retry_err", false);
+    run.settings.sensevoice_model_dir = install_fake_sensevoice(&run.app_root);
+    run.settings.hotword_run = Some(oneasr_core::HotwordRun {
+        group_id: "default".into(),
+        group_name: "测试".into(),
+        text: "窦神归来\n".into(),
+        top_k: 20,
+        threshold: 0.85,
+    });
+
+    let provider = FakeProvider::new("不会用到", tokens())
+        .with_rough_text("今天讲逗神归来的故事")
+        .with_degenerate_asr(FakeDegeneration::WithContext)
+        .with_fail_transcribe_at(1, "gpu device lost");
+    let (_stages, result) = run.run(&provider);
+    let err = result.expect_err("去热词重试遇到真实引擎错误必须上抛，不得静默提交退化结果");
+    assert!(err.contains("gpu device lost"), "{err}");
+    assert_eq!(provider.asr_contexts().len(), 2);
+}
+
+#[test]
+fn cancel_in_progress_callback_stops_degenerate_retry_before_transcribe() {
+    let mut run = Run::new("hotword_retry_cancel_cb", false);
+    run.settings.sensevoice_model_dir = install_fake_sensevoice(&run.app_root);
+    run.settings.hotword_run = Some(oneasr_core::HotwordRun {
+        group_id: "default".into(),
+        group_name: "测试".into(),
+        text: "窦神归来\n".into(),
+        top_k: 20,
+        threshold: 0.85,
+    });
+
+    let cancel = oneasr_core::asr::CancelToken::new();
+    let provider = FakeProvider::new("不会用到", tokens())
+        .with_rough_text("今天讲逗神归来的故事")
+        .with_degenerate_asr(FakeDegeneration::WithContext);
+    let result = oneasr_core::asr::process_media_file_with_provider_cancel(
+        &run.input,
+        "sample.wav",
+        &run.settings,
+        &run.app_root,
+        &provider,
+        |update: StageUpdate| {
+            if update.stage == oneasr_core::AsrStage::Transcribing
+                && !provider.asr_contexts().is_empty()
+            {
+                cancel.cancel();
+            }
+        },
+        ProcessExportOptions::default(),
+        &cancel,
+    )
+    .map_err(|e| e.to_string());
+    let err = result.expect_err("进度回调触发取消后必须立刻中止");
+    assert!(err.contains("cancel") || err.contains("取消"), "{err}");
+    assert_eq!(
+        provider.asr_contexts().len(),
+        1,
+        "进度回调取消后不得再启动去热词重试推理"
+    );
+}
+
+#[test]
 fn an_unsupported_language_never_runs_the_rough_pass() {
     let mut run = Run::new("hotword_ja", false);
     run.settings.language = "ja".into();

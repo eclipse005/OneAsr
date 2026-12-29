@@ -526,11 +526,7 @@ where
             return Ok(None);
         }
         *remaining_calls -= 1;
-        let report = match decode(lo, hi) {
-            Ok(report) => report,
-            Err(AsrError::Cancelled) => return Err(AsrError::Cancelled),
-            Err(_) => return Ok(None),
-        };
+        let report = decode(lo, hi)?;
         if is_cancelled() {
             return Err(AsrError::Cancelled);
         }
@@ -1910,6 +1906,7 @@ impl<'a> Pipeline<'a> {
                 audio_done,
                 total_audio,
             ));
+            self.cancel.check()?;
             match asr.transcribe(TranscribeRequest {
                 wav: chunk_path,
                 language: force_lang,
@@ -1924,11 +1921,10 @@ impl<'a> Pipeline<'a> {
                     "asr#{} still degenerate without context; keeping the hotword result",
                     i + 1
                 )),
-                Err(e) => trace_log(format!(
-                    "asr#{} retry failed ({}); keeping the hotword result",
-                    i + 1,
-                    e.message()
-                )),
+                Err(e) => {
+                    self.cancel.check()?;
+                    return Err(AsrError::TranscribeChunk(i + 1, e.message().to_string()));
+                }
             }
             self.cancel.check()?;
         }
@@ -1968,6 +1964,7 @@ impl<'a> Pipeline<'a> {
                     None => slice_wav(&conv.wav_path, lo, hi, &chunk_tmp).map(|_| ())?,
                 }
                 let cap = split_retry_max_tokens(self.settings.max_new_tokens, hi - lo);
+                self.cancel.check()?;
                 let res = asr
                     .transcribe(TranscribeRequest {
                         wav: chunk_tmp.as_path(),
@@ -3316,6 +3313,27 @@ mod tests {
         .unwrap();
         assert!(res.is_none());
         assert_eq!(calls.get(), 2, "预算用尽后必须立刻停止递归");
+    }
+
+    #[test]
+    fn recover_by_splitting_propagates_engine_and_io_errors() {
+        let calls = std::cell::Cell::new(0usize);
+        let mut decode = |_: f32, _: f32| -> Result<Transcript, AsrError> {
+            calls.set(calls.get() + 1);
+            Err(AsrError::Other("gpu device lost".into()))
+        };
+        let mut remaining = MAX_SPLIT_CALLS;
+        let res = recover_by_splitting(
+            &mut decode,
+            &|| false,
+            &mut remaining,
+            0.0,
+            60.0,
+            MAX_SPLIT_DEPTH,
+        );
+        let err = res.expect_err("真实引擎/I/O 错误必须透传，不得吞成 Ok(None)");
+        assert!(err.to_string().contains("gpu device lost"), "{err}");
+        assert_eq!(calls.get(), 1, "出错后不得继续解右半段");
     }
 
     #[test]
