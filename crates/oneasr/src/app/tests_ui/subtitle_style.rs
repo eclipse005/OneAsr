@@ -1477,6 +1477,238 @@ fn builtin_font_menu_sets_ass_family(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn font_input_live_search_filters_ranks_and_applies_via_keyboard_and_click(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{Focusable as _, MouseButton, test::TestWindowExt as _};
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "font-search.srt",
+        "1\n00:00:00,000 --> 00:00:02,000\nhello\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.set_ui_language("zh", cx);
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("se-style-toggle", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let mut fake_system: Vec<String> = (0..18).map(|i| format!("AlphaFont{i:02}")).collect();
+    fake_system.push("MyYaHei".into());
+    fake_system.push("Microsoft YaHei".into());
+    fake_system.push("YaHei UI".into());
+
+    // 1. 聚焦输入关键词：自动弹出、不抢焦点、按精确/前缀/词界/子串排序。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.subtitle_style.system_fonts = fake_system.clone();
+            app.set_style_font("InitialFont".into(), window, cx);
+        });
+        window.render_frame(cx);
+        let input = app
+            .read(cx)
+            .style_state()
+            .controls()
+            .unwrap()
+            .font_input()
+            .clone();
+        input.read(cx).focus_handle(cx).focus(window, cx);
+        window.render_frame(cx);
+        input.update(cx, |s, cx| s.select_all(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        for key in ["y", "a", "h", "e", "i"] {
+            window.press(key, cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        let input = app
+            .read(cx)
+            .style_state()
+            .controls()
+            .unwrap()
+            .font_input()
+            .clone();
+        window.render_frame(cx);
+        assert!(
+            input.read(cx).focus_handle(cx).is_focused(window),
+            "实时搜索弹层不得抢走输入框焦点"
+        );
+        assert_eq!(
+            input.read(cx).value().as_ref(),
+            "yahei",
+            "逐字按键应写入 font_input"
+        );
+        assert!(
+            app.read(cx).style_state().font_suggest.open,
+            "输入字符后 font_suggest.open 应为 true"
+        );
+        let popup = window.within("se-font-suggest-popup");
+        let y_prefix = popup
+            .try_find_by_label("YaHei UI")
+            .expect("前缀命中")
+            .bounds()
+            .origin
+            .y;
+        let y_boundary = popup
+            .try_find_by_label("Microsoft YaHei")
+            .expect("词界命中")
+            .bounds()
+            .origin
+            .y;
+        let y_sub = popup
+            .try_find_by_label("MyYaHei")
+            .expect("子串命中")
+            .bounds()
+            .origin
+            .y;
+        assert!(
+            y_prefix < y_boundary && y_boundary < y_sub,
+            "匹配排序应为 前缀 < 词界 < 子串"
+        );
+
+        // 2. Escape 收起弹层并恢复原字体名，且保持输入框焦点。
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("se-font-suggest-popup").is_none());
+        assert_eq!(input.read(cx).value().as_ref(), "InitialFont");
+        assert_eq!(app.read(cx).effective_style().font_name, "InitialFont");
+        assert!(input.read(cx).focus_handle(cx).is_focused(window));
+
+        // 3. 无匹配词：展示空态文案，回车仍可原样应用自定义字体名。
+        input.update(cx, |s, cx| s.select_all(window, cx));
+        for key in ["z", "z", "z", "n", "o", "m"] {
+            window.press(key, cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        let input = app
+            .read(cx)
+            .style_state()
+            .controls()
+            .unwrap()
+            .font_input()
+            .clone();
+        window.render_frame(cx);
+        assert_eq!(input.read(cx).value().as_ref(), "zzznom");
+        assert!(app.read(cx).style_state().font_suggest.open);
+        window.find("se-font-suggest-empty");
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        let input = app
+            .read(cx)
+            .style_state()
+            .controls()
+            .unwrap()
+            .font_input()
+            .clone();
+        window.render_frame(cx);
+        assert!(window.try_find("se-font-suggest-popup").is_none());
+        assert_eq!(app.read(cx).effective_style().font_name, "zzznom");
+        assert_eq!(input.read(cx).value().as_ref(), "zzznom");
+
+        // 4. 尚未改动当前字体名时按 ↓：展开完整列表，长列表高亮胶囊裁切层覆盖完整内容高度。
+        window.press("down", cx);
+        window.render_frame(cx);
+        let clip_h = f32::from(
+            window
+                .find("se-font-suggest-pill-clip")
+                .bounds()
+                .size
+                .height,
+        );
+        assert!(
+            clip_h > 320.0,
+            "长候选列表高亮胶囊裁切层必须覆盖超出视口的内容高度，当前 {clip_h}"
+        );
+        for _ in 0..10 {
+            window.press("down", cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).style_state().font_suggest.selected, Some(10));
+
+        // 5. 键入关键词后左键点击候选：在 Blur 重置之前应用选中字体，并收起不重开。
+        input.read(cx).focus_handle(cx).focus(window, cx);
+        input.update(cx, |s, cx| s.select_all(window, cx));
+        for key in ["y", "a", "h", "e", "i"] {
+            window.press(key, cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let row_pos = window
+            .within("se-font-suggest-popup")
+            .try_find_by_label("Microsoft YaHei")
+            .expect("Microsoft YaHei 候选")
+            .bounds()
+            .center();
+        window.pointer_down(row_pos, MouseButton::Left, cx);
+        window.pointer_up(row_pos, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        let input = app
+            .read(cx)
+            .style_state()
+            .controls()
+            .unwrap()
+            .font_input()
+            .clone();
+        window.render_frame(cx);
+        assert!(window.try_find("se-font-suggest-popup").is_none());
+        assert_eq!(app.read(cx).effective_style().font_name, "Microsoft YaHei");
+        assert_eq!(input.read(cx).value().as_ref(), "Microsoft YaHei");
+
+        // 6. 键入草稿后点右侧下拉按钮：实时弹层收起，下拉菜单沿用同一筛选词。
+        input.update(cx, |s, cx| s.select_all(window, cx));
+        for key in ["y", "a", "h", "e", "i"] {
+            window.press(key, cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("se-font-suggest-popup").is_some());
+        window.click("se-font-menu", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("se-font-suggest-popup").is_none());
+        let menu = window.within("popup-menu");
+        menu.try_find_by_label("Microsoft YaHei")
+            .expect("下拉菜单应沿用关键词筛选");
+        assert!(
+            menu.try_find_by_label("AlphaFont00").is_none(),
+            "下拉菜单应过滤不匹配字体"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn hud_cannot_auto_hide_while_speed_popover_open(cx: &mut TestAppContext) {
     let app = fresh_app(cx);
     cx.update(|cx| {

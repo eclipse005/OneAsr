@@ -6,7 +6,6 @@
 //! 调状态层的方法，不在这里复制规则。
 
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use crate::ui::menu::{DropdownMenuExt, OneAsrMenuItem};
@@ -32,7 +31,7 @@ use crate::i18n::{self, L, t};
 use crate::keymap;
 use crate::ui::MenuHandler;
 use crate::ui::btn;
-use oneasr_core::i18n::{UiLang, ui_lang};
+use oneasr_core::i18n::ui_lang;
 
 pub(crate) const PANEL_W: f32 = 300.0;
 /// 全屏预览底部进度条行高（倍速浮层要避开它）。
@@ -2170,17 +2169,57 @@ fn style_card(
         )
         .into_any_element();
     let font_row: AnyElement = if interactive {
+        let row_bounds = state.font_suggest.row_bounds.clone();
+        let input_bounds = state.font_suggest.input_bounds.clone();
+        let suggest_open = state.font_suggest.open;
+        let suggest = font_suggest_popup(app, window, cx);
         div()
+            .relative()
             .flex()
             .items_center()
             .gap(px(space::S2))
+            .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                let mods = &ev.keystroke.modifiers;
+                if mods.control || mods.platform || mods.alt || mods.shift {
+                    return;
+                }
+                match ev.keystroke.key.as_str() {
+                    "down" | "arrowdown" => {
+                        this.step_font_suggest(true, window, cx);
+                        cx.stop_propagation();
+                    }
+                    "up" | "arrowup" if suggest_open => {
+                        this.step_font_suggest(false, window, cx);
+                        cx.stop_propagation();
+                    }
+                    "escape" if suggest_open => {
+                        this.close_font_suggest(true, window, cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }))
+            .child(
+                canvas(move |b, _, _| row_bounds.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+            )
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
+                    .child(
+                        canvas(move |b, _, _| input_bounds.set(b), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0()
+                            .size_full(),
+                    )
                     .child(Input::new(controls.font_input())),
             )
             .child(font_menu_button(app, cx))
+            .children(suggest)
             .into_any_element()
     } else {
         div()
@@ -2654,27 +2693,10 @@ fn font_choice(
     }
 }
 
-fn font_is_current(current: &str, ass_family: &str, candidates: &[String]) -> bool {
-    !current.is_empty()
-        && (current.eq_ignore_ascii_case(ass_family)
-            || candidates
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(current)))
-}
-
-fn matches_needle(needle: &str, parts: &[String]) -> bool {
-    needle.is_empty()
-        || parts
-            .iter()
-            .any(|part| part.to_ascii_lowercase().contains(needle))
-}
-
 fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let state = app.style_state();
     let current = state.style.font_name.clone();
-    let loaded = state.loaded_fonts.clone();
-    let system = state.system_fonts.clone();
     // 输入中的草稿才是查询。文档字体可能是本机没有的字体或别名。
     let needle = state
         .controls()
@@ -2683,87 +2705,22 @@ fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement 
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    let mut taken = HashSet::new();
-    for font in &loaded {
-        taken.insert(font.ass_family.to_ascii_lowercase());
-        for name in &font.preview_candidates {
-            taken.insert(name.to_ascii_lowercase());
-        }
-    }
-
-    let mut builtin_items = Vec::new();
-    let mut custom_items = Vec::new();
-    for font in &loaded {
-        let mut parts = vec![font.ass_family.clone(), font.file_name.clone()];
-        parts.extend(font.preview_candidates.iter().cloned());
-        let mut preview = None;
-        let label = if let Some(spec) = font
-            .builtin_id
-            .and_then(oneasr_core::subtitle::fonts::builtin_by_id)
-        {
-            let friendly = if matches!(ui_lang(), UiLang::Zh) {
-                spec.zh_name
-            } else {
-                spec.en_name
-            };
-            let languages = if matches!(ui_lang(), UiLang::Zh) {
-                spec.lang_tag_zh
-            } else {
-                spec.lang_tag_en
-            };
-            preview = Some((app.preview_font_family(&font.ass_family), languages));
-            parts.push(languages.to_owned());
-            parts.push(spec.en_name.to_string());
-            parts.push(spec.zh_name.to_string());
-            friendly.to_string()
-        } else {
-            font.preview_candidates
-                .first()
-                .cloned()
-                .unwrap_or_else(|| font.ass_family.clone())
-        };
-        if !matches_needle(&needle, &parts) {
-            continue;
-        }
-        let mut choice = font_choice(
-            cx,
-            label,
-            font.ass_family.clone(),
-            font_is_current(&current, &font.ass_family, &font.preview_candidates),
-        );
-        if font.builtin_id.is_some() {
-            choice.preview = preview;
-            builtin_items.push(choice);
-        } else {
-            custom_items.push(choice);
-        }
-    }
-    let mut system_items = Vec::new();
-    for name in system {
-        if taken.contains(&name.to_ascii_lowercase()) {
-            continue;
-        }
-        if !matches_needle(&needle, std::slice::from_ref(&name)) {
-            continue;
-        }
-        let checked = current.eq_ignore_ascii_case(&name);
-        system_items.push(font_choice(cx, name.clone(), name, checked));
-    }
-
-    let groups = [
-        FontMenuGroup {
-            title: t(L::SE_FONT_GROUP_BUILTIN),
-            items: builtin_items,
-        },
-        FontMenuGroup {
-            title: t(L::SE_FONT_GROUP_CUSTOM),
-            items: custom_items,
-        },
-        FontMenuGroup {
-            title: t(L::SE_FONT_GROUP_SYSTEM),
-            items: system_items,
-        },
-    ];
+    let raw_groups = app.font_groups_for(&needle);
+    let groups: Vec<FontMenuGroup> = raw_groups
+        .into_iter()
+        .map(|group| FontMenuGroup {
+            title: group.title,
+            items: group
+                .items
+                .into_iter()
+                .map(|entry| {
+                    let mut choice = font_choice(cx, entry.label, entry.family, entry.checked);
+                    choice.preview = entry.preview;
+                    choice
+                })
+                .collect(),
+        })
+        .collect();
     let open_label = t(L::SE_OPEN_FONTS);
     let empty_label = t(L::SE_FONT_NONE);
     let button = btn::secondary("se-font-menu")
@@ -2801,6 +2758,251 @@ fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement 
             menu
         })
         .into_any_element()
+}
+
+fn font_suggest_popup(
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> Option<AnyElement> {
+    let state = app.style_state();
+    if !state.font_suggest.open || crate::ui::menu::is_open(window, cx) {
+        return None;
+    }
+    let ink = ink(cx);
+    let needle = app.font_suggest_query(cx);
+    let groups = app.font_groups_for(&needle);
+    let row_bounds = state.font_suggest.row_bounds.get();
+    let input_bounds = state.font_suggest.input_bounds.clone();
+    let scroll = state.font_suggest.scroll.clone();
+    let selected = state.font_suggest.selected;
+    let panel_w = row_bounds.size.width.max(px(250.));
+    let limit = px(320.);
+
+    let mut total_h = 0.0_f32;
+    let mut flat_ix = 0usize;
+    let mut selected_geom: Option<(f32, f32)> = None;
+    let mut items_ui: Vec<AnyElement> = Vec::new();
+    let mut any = false;
+    for group in &groups {
+        if group.items.is_empty() {
+            continue;
+        }
+        if any {
+            items_ui.push(
+                div()
+                    .flex_none()
+                    .h(px(9.))
+                    .flex()
+                    .items_center()
+                    .child(div().h(px(1.)).w_full().bg(ink.border))
+                    .into_any_element(),
+            );
+            total_h += 9.0;
+        }
+        any = true;
+        items_ui.push(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(size::CONTROL_FIELD))
+                .px(px(space::S2))
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(group.title.to_owned())
+                .into_any_element(),
+        );
+        total_h += size::CONTROL_FIELD;
+        for entry in &group.items {
+            let h = if entry.preview.is_some() {
+                46.0
+            } else {
+                size::CONTROL_FIELD
+            };
+            let ix = flat_ix;
+            if selected == Some(ix) {
+                selected_geom = Some((total_h, h));
+            }
+            let family_click = entry.family.clone();
+            let mut row = div()
+                .id(("se-font-suggest-row", ix))
+                .test_support()
+                .role(Role::MenuItem)
+                .aria_label(entry.label.clone())
+                .when_some(entry.preview.as_ref(), |r, (_, langs)| {
+                    r.aria_description((*langs).to_owned())
+                })
+                .when(entry.checked, |r| r.aria_toggled(accesskit::Toggled::True))
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(h))
+                .px(px(space::S2))
+                .gap(px(space::S2))
+                .text_size(px(fs::BODY))
+                .text_color(ink.fg)
+                .cursor_pointer()
+                .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                    if this.subtitle_style.font_suggest.selected != Some(ix) {
+                        this.subtitle_style.font_suggest.selected = Some(ix);
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        // 必须抢在输入框 Blur 重置草稿之前应用选中字体。
+                        cx.stop_propagation();
+                        this.set_style_font(family_click.clone(), window, cx);
+                    }),
+                );
+            if let Some((preview_family, languages)) = &entry.preview {
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_family(preview_family.clone())
+                                .text_size(px(fs::BODY + 1.))
+                                .line_height(px(19.))
+                                .child(entry.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(fs::META - 1.))
+                                .line_height(px(15.))
+                                .text_color(ink.muted)
+                                .child((*languages).to_owned()),
+                        ),
+                );
+            } else {
+                row = row.child(div().flex_1().truncate().child(entry.label.clone()));
+            }
+            if entry.checked {
+                row = row.child(Icon::new(IconName::Check).size(px(14.)));
+            }
+            items_ui.push(row.into_any_element());
+            total_h += h;
+            flat_ix += 1;
+        }
+    }
+    if !any {
+        let empty_label = t(L::SE_FONT_NONE);
+        items_ui.push(
+            div()
+                .id("se-font-suggest-empty")
+                .test_support()
+                .aria_label(empty_label.to_owned())
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(size::CONTROL_FIELD))
+                .px(px(space::S2))
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(empty_label.to_owned())
+                .into_any_element(),
+        );
+        total_h += size::CONTROL_FIELD;
+    }
+
+    let scrollable = px(total_h) > limit;
+    let pill = selected_geom.map(|(y, h)| {
+        let top = spring(
+            "se-font-suggest-pill-y",
+            px(y),
+            motion::spring_snappy_px(),
+            window,
+            cx,
+        );
+        let height = spring(
+            "se-font-suggest-pill-h",
+            px(h),
+            motion::spring_snappy_px(),
+            window,
+            cx,
+        );
+        div()
+            .absolute()
+            .top(top)
+            .left_0()
+            .right_0()
+            .h(height)
+            .rounded(px(radius::CONTROL))
+            .bg(ink.hover)
+    });
+
+    let list = div()
+        .id("se-font-suggest-scroll")
+        .test_support()
+        .relative()
+        .flex()
+        .flex_col()
+        .max_h(limit)
+        .overflow_y_scroll()
+        .track_scroll(&scroll)
+        .when(scrollable, |d| d.pr(px(size::SCROLLBAR_GUTTER)))
+        .child(
+            div()
+                .id("se-font-suggest-pill-clip")
+                .test_support()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(total_h))
+                .overflow_hidden()
+                .children(pill),
+        )
+        .children(items_ui);
+
+    let panel = div()
+        .id("se-font-suggest-popup")
+        .test_support()
+        .role(Role::Menu)
+        .w(panel_w)
+        .p(px(4.))
+        .rounded(px(radius::CARD))
+        .bg(ink.surface)
+        .border_1()
+        .border_color(ink.border)
+        .shadow_lg()
+        .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+            if !input_bounds.get().contains(&e.position) {
+                // 不清空草稿，方便紧接着点右侧 `⌄` 菜单时延续同一个筛选词。
+                this.close_font_suggest(false, window, cx);
+            }
+        }))
+        .child(div().relative().child(list).when(scrollable, |d| {
+            d.child(
+                Scrollbar::vertical(&scroll)
+                    .id("se-font-suggest-scrollbar")
+                    .mode(ScrollbarMode::Always),
+            )
+        }));
+
+    let attach = Bounds::new(
+        point(row_bounds.left(), row_bounds.bottom()),
+        gpui_kit::size(px(0.), px(0.)),
+    );
+    Some(
+        deferred(
+            anchored()
+                .anchor(Anchor::TopLeft)
+                .attach(attach, Anchor::TopLeft)
+                .offset(point(px(0.), px(space::S1)))
+                .snap_to_window()
+                .child(panel),
+        )
+        .with_priority(1000)
+        .into_any_element(),
+    )
 }
 
 fn field_label(ink: &crate::design::Ink, text: &'static str) -> AnyElement {

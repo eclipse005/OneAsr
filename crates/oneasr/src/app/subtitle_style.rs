@@ -36,6 +36,7 @@ use crate::app::subtitle_timeline::{
 use crate::app::{AppEffects, Msg, Notice, OneAsrApp};
 use crate::i18n::{self, L, ShortcutPlatform, t};
 use crate::keymap::{self, ShortcutHandler, ShortcutScope};
+use oneasr_core::i18n::{UiLang, ui_lang};
 
 /// 预览帧防抖：拖滑块时每次变化都重编号，停手 250ms 才真的抽一次帧。
 const FRAME_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -120,6 +121,116 @@ pub(crate) struct BurnRun {
     pub(crate) cancel: Arc<AtomicBool>,
 }
 
+pub(crate) struct FontSuggestState {
+    pub(crate) open: bool,
+    pub(crate) show_all: bool,
+    pub(crate) selected: Option<usize>,
+    pub(crate) scroll: ScrollHandle,
+    pub(crate) row_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    pub(crate) input_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    syncing: bool,
+}
+
+impl Default for FontSuggestState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            show_all: false,
+            selected: None,
+            scroll: ScrollHandle::new(),
+            row_bounds: Default::default(),
+            input_bounds: Default::default(),
+            syncing: false,
+        }
+    }
+}
+
+impl FontSuggestState {
+    pub(crate) fn close(&mut self) {
+        self.open = false;
+        self.show_all = false;
+        self.selected = None;
+    }
+}
+
+pub(crate) struct FontGroupEntry {
+    pub(crate) label: String,
+    pub(crate) family: String,
+    pub(crate) preview: Option<(String, &'static str)>,
+    pub(crate) checked: bool,
+}
+
+pub(crate) struct FontGroup {
+    pub(crate) title: &'static str,
+    pub(crate) items: Vec<FontGroupEntry>,
+}
+
+pub(crate) fn font_is_current(current: &str, ass_family: &str, candidates: &[String]) -> bool {
+    !current.is_empty()
+        && (current.eq_ignore_ascii_case(ass_family)
+            || candidates
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(current)))
+}
+
+/// 字体搜索评分：0 精确 / 1 前缀 / 2 词界命中 / 3 子串命中。
+pub(crate) fn font_match_score(needle: &str, parts: &[String]) -> Option<u8> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    let mut best: Option<u8> = None;
+    for part in parts {
+        let lower = part.to_ascii_lowercase();
+        let score = if lower == needle {
+            0
+        } else if lower.starts_with(needle) {
+            1
+        } else if let Some(pos) = lower.find(needle) {
+            let at_boundary = lower[..pos]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| matches!(ch, ' ' | '-' | '_' | '·' | '/'));
+            if at_boundary { 2 } else { 3 }
+        } else {
+            continue;
+        };
+        best = Some(best.map_or(score, |prev| prev.min(score)));
+        if best == Some(0) {
+            break;
+        }
+    }
+    best
+}
+
+fn font_child_index_for_flat(groups: &[FontGroup; 3], target_flat: usize) -> Option<usize> {
+    // 子项 0 是高亮胶囊裁切层，组标题/分隔线/选项从 1 开始依次编号。
+    let mut child_ix = 1usize;
+    let mut flat_ix = 0usize;
+    let mut any = false;
+    for group in groups {
+        if group.items.is_empty() {
+            continue;
+        }
+        if any {
+            child_ix += 1; // 分隔线
+        }
+        any = true;
+        child_ix += 1; // 组标题
+        for _ in &group.items {
+            if flat_ix == target_flat {
+                return Some(child_ix);
+            }
+            flat_ix += 1;
+            child_ix += 1;
+        }
+    }
+    None
+}
+
+fn font_flat_entries(groups: &[FontGroup; 3]) -> Vec<&FontGroupEntry> {
+    groups.iter().flat_map(|g| g.items.iter()).collect()
+}
+
 impl SubtitleStyleState {
     pub(crate) fn dimensions(&self) -> Option<(u32, u32)> {
         self.video.as_ref()?.dimensions
@@ -128,6 +239,7 @@ impl SubtitleStyleState {
         self.gallery = false;
         self.renaming_preset_id = None;
         self.hover_scene = None;
+        self.font_suggest.close();
     }
 }
 pub(crate) struct SubtitleStyleState {
@@ -146,6 +258,7 @@ pub(crate) struct SubtitleStyleState {
     pub(crate) inspector_open: bool,
     pub(crate) scroll: ScrollHandle,
     pub(crate) controls: Option<StyleControls>,
+    pub(crate) font_suggest: FontSuggestState,
     /// 系统字体表（打开检查器时枚举；枚举失败就只剩手输）。
     pub(crate) system_fonts: Vec<String>,
     /// `fonts/` 里扫到的内置字体和用户丢进来的 `.ttf` / `.otf`。
@@ -225,6 +338,7 @@ impl Default for SubtitleStyleState {
             inspector_open: false,
             scroll: ScrollHandle::new(),
             controls: None,
+            font_suggest: Default::default(),
             system_fonts: Vec::new(),
             loaded_fonts: Vec::new(),
             fonts_dir: PathBuf::new(),
@@ -888,16 +1002,22 @@ impl OneAsrApp {
             window,
             |this, input, event, window, cx| match event {
                 InputEvent::Focus => input.update(cx, |state, cx| state.select_all(window, cx)),
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    if !this.subtitle_style.font_suggest.syncing
+                        && input.read(cx).focus_handle(cx).is_focused(window)
+                    {
+                        let value = input.read(cx).value().to_string();
+                        this.open_font_suggest(&value, true, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
                 InputEvent::PressEnter { .. } => {
-                    let name = input.read(cx).value().to_string();
-                    this.set_style_font(name, window, cx);
+                    let fallback = input.read(cx).value().to_string();
+                    this.apply_font_suggest_enter(fallback, window, cx);
                 }
                 InputEvent::Blur => {
-                    let family = this.subtitle_style.style.font_name.clone();
-                    if input.read(cx).value().as_ref() != family {
-                        input.update(cx, |state, cx| state.set_value(family, window, cx));
-                    }
+                    this.close_font_suggest(true, window, cx);
                 }
             },
         ));
@@ -981,9 +1101,11 @@ impl OneAsrApp {
             hsla_of(style.background.color),
             cx,
         );
+        self.subtitle_style.font_suggest.syncing = true;
         controls.font_input.update(cx, |state, cx| {
             state.set_value(style.font_name.clone(), window, cx)
         });
+        self.subtitle_style.font_suggest.syncing = false;
         self.subtitle_style.style_controls_stale = false;
     }
 
@@ -1225,12 +1347,240 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    pub(crate) fn font_groups_for(&self, needle: &str) -> [FontGroup; 3] {
+        let state = &self.subtitle_style;
+        let current = &state.style.font_name;
+        let mut taken = HashSet::new();
+        for font in &state.loaded_fonts {
+            taken.insert(font.ass_family.to_ascii_lowercase());
+            for name in &font.preview_candidates {
+                taken.insert(name.to_ascii_lowercase());
+            }
+        }
+
+        let mut builtin: Vec<(u8, usize, FontGroupEntry)> = Vec::new();
+        let mut custom: Vec<(u8, usize, FontGroupEntry)> = Vec::new();
+        for (ord, font) in state.loaded_fonts.iter().enumerate() {
+            let mut parts = vec![font.ass_family.clone(), font.file_name.clone()];
+            parts.extend(font.preview_candidates.iter().cloned());
+            let mut preview = None;
+            let label = if let Some(spec) = font
+                .builtin_id
+                .and_then(oneasr_core::subtitle::fonts::builtin_by_id)
+            {
+                let friendly = if matches!(ui_lang(), UiLang::Zh) {
+                    spec.zh_name
+                } else {
+                    spec.en_name
+                };
+                let languages = if matches!(ui_lang(), UiLang::Zh) {
+                    spec.lang_tag_zh
+                } else {
+                    spec.lang_tag_en
+                };
+                preview = Some((self.preview_font_family(&font.ass_family), languages));
+                parts.push(languages.to_owned());
+                parts.push(spec.en_name.to_string());
+                parts.push(spec.zh_name.to_string());
+                friendly.to_string()
+            } else {
+                font.preview_candidates
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| font.ass_family.clone())
+            };
+            let Some(score) = font_match_score(needle, &parts) else {
+                continue;
+            };
+            let entry = FontGroupEntry {
+                label,
+                family: font.ass_family.clone(),
+                preview,
+                checked: font_is_current(current, &font.ass_family, &font.preview_candidates),
+            };
+            if font.builtin_id.is_some() {
+                builtin.push((score, ord, entry));
+            } else {
+                custom.push((score, ord, entry));
+            }
+        }
+        let mut system: Vec<(u8, usize, FontGroupEntry)> = Vec::new();
+        for (ord, name) in state.system_fonts.iter().enumerate() {
+            if taken.contains(&name.to_ascii_lowercase()) {
+                continue;
+            }
+            let Some(score) = font_match_score(needle, std::slice::from_ref(name)) else {
+                continue;
+            };
+            let checked = current.eq_ignore_ascii_case(name);
+            system.push((
+                score,
+                ord,
+                FontGroupEntry {
+                    label: name.clone(),
+                    family: name.clone(),
+                    preview: None,
+                    checked,
+                },
+            ));
+        }
+        if !needle.is_empty() {
+            builtin.sort_by_key(|(s, o, _)| (*s, *o));
+            custom.sort_by_key(|(s, o, _)| (*s, *o));
+            system.sort_by_key(|(s, o, _)| (*s, *o));
+        }
+        [
+            FontGroup {
+                title: t(L::SE_FONT_GROUP_BUILTIN),
+                items: builtin.into_iter().map(|(_, _, e)| e).collect(),
+            },
+            FontGroup {
+                title: t(L::SE_FONT_GROUP_CUSTOM),
+                items: custom.into_iter().map(|(_, _, e)| e).collect(),
+            },
+            FontGroup {
+                title: t(L::SE_FONT_GROUP_SYSTEM),
+                items: system.into_iter().map(|(_, _, e)| e).collect(),
+            },
+        ]
+    }
+
+    pub(crate) fn font_suggest_query(&self, cx: &App) -> String {
+        if self.subtitle_style.font_suggest.show_all {
+            return String::new();
+        }
+        self.subtitle_style
+            .controls()
+            .map(|c| c.font_input().read(cx).value().to_string())
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+    }
+
+    pub(crate) fn open_font_suggest(
+        &mut self,
+        raw_value: &str,
+        select_first_on_query: bool,
+        cx: &mut Context<Self>,
+    ) {
+        crate::ui::menu::close_all(cx);
+        let needle = raw_value.trim().to_ascii_lowercase();
+        let groups = self.font_groups_for(&needle);
+        let count = font_flat_entries(&groups).len();
+        self.subtitle_style.font_suggest.open = true;
+        self.subtitle_style.font_suggest.show_all = false;
+        self.subtitle_style.font_suggest.selected = if count == 0 {
+            None
+        } else if select_first_on_query && !needle.is_empty() {
+            Some(0)
+        } else {
+            None
+        };
+        self.subtitle_style
+            .font_suggest
+            .scroll
+            .set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    pub(crate) fn close_font_suggest(
+        &mut self,
+        restore_input: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let was_open = self.subtitle_style.font_suggest.open;
+        self.subtitle_style.font_suggest.close();
+        if restore_input && let Some(controls) = self.subtitle_style.controls() {
+            let family = self.subtitle_style.style.font_name.clone();
+            if controls.font_input().read(cx).value().as_ref() != family {
+                let font_input = controls.font_input().clone();
+                self.subtitle_style.font_suggest.syncing = true;
+                font_input.update(cx, |state, cx| state.set_value(family, window, cx));
+                self.subtitle_style.font_suggest.syncing = false;
+            }
+        }
+        if was_open || restore_input {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn step_font_suggest(
+        &mut self,
+        down: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opening = !self.subtitle_style.font_suggest.open;
+        if opening {
+            crate::ui::menu::close_all(cx);
+            let raw = self
+                .subtitle_style
+                .controls()
+                .map(|c| c.font_input().read(cx).value().to_string())
+                .unwrap_or_default();
+            // 刚聚焦且尚未改动当前字体名时，方向键展开完整列表方便浏览，而不是只筛出自己。
+            self.subtitle_style.font_suggest.show_all = raw == self.subtitle_style.style.font_name;
+            self.subtitle_style.font_suggest.open = true;
+        }
+        let needle = self.font_suggest_query(cx);
+        let groups = self.font_groups_for(&needle);
+        let flat = font_flat_entries(&groups);
+        let count = flat.len();
+        if count == 0 {
+            self.subtitle_style.font_suggest.selected = None;
+            cx.notify();
+            return;
+        }
+        let checked_ix = if opening && self.subtitle_style.font_suggest.show_all {
+            flat.iter().position(|entry| entry.checked)
+        } else {
+            None
+        };
+        let next = match (self.subtitle_style.font_suggest.selected, down) {
+            (None, true) => checked_ix.unwrap_or(0),
+            (None, false) => checked_ix.unwrap_or(count - 1),
+            (Some(ix), true) => (ix + 1) % count,
+            (Some(ix), false) => (ix + count - 1) % count,
+        };
+        self.subtitle_style.font_suggest.selected = Some(next);
+        if let Some(child_ix) = font_child_index_for_flat(&groups, next) {
+            self.subtitle_style
+                .font_suggest
+                .scroll
+                .scroll_to_item(child_ix);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn apply_font_suggest_enter(
+        &mut self,
+        fallback: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = if self.subtitle_style.font_suggest.open
+            && let Some(ix) = self.subtitle_style.font_suggest.selected
+        {
+            let needle = self.font_suggest_query(cx);
+            let groups = self.font_groups_for(&needle);
+            font_flat_entries(&groups)
+                .get(ix)
+                .map(|entry| entry.family.clone())
+        } else {
+            None
+        };
+        self.subtitle_style.font_suggest.close();
+        self.set_style_font(picked.unwrap_or(fallback), window, cx);
+    }
+
     pub(crate) fn set_style_font(
         &mut self,
         name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.subtitle_style.font_suggest.close();
         self.mutate_style(|style| style.font_name = name);
         self.sync_style_controls(window, cx);
         cx.notify();
@@ -3089,9 +3439,9 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        alpha_of_pct, burn_output_name, clamp_position, cue_ix_at, format_clock,
-        format_transport_clock, fullscreen_scrub_ms, hsla_of, neighbor_cue_start, opacity_pct,
-        rgba_of,
+        FontGroup, FontGroupEntry, alpha_of_pct, burn_output_name, clamp_position, cue_ix_at,
+        font_child_index_for_flat, font_match_score, format_clock, format_transport_clock,
+        fullscreen_scrub_ms, hsla_of, neighbor_cue_start, opacity_pct, rgba_of,
     };
     use oneasr_core::subtitle::styled::Rgba8;
 
@@ -3232,5 +3582,51 @@ mod tests {
         assert_eq!(format_clock(5_000), "0:05");
         assert_eq!(format_clock(65_000), "1:05");
         assert_eq!(format_clock(3_600_000), "60:00");
+    }
+
+    #[test]
+    fn font_match_score_ranks_exact_prefix_boundary_then_substring() {
+        let s = |v: &str| vec![v.to_string()];
+        assert_eq!(font_match_score("", &s("Arial")), Some(0));
+        assert_eq!(font_match_score("yahei", &s("YaHei")), Some(0));
+        assert_eq!(font_match_score("yahei", &s("YaHei UI")), Some(1));
+        assert_eq!(font_match_score("yahei", &s("Microsoft YaHei")), Some(2));
+        assert_eq!(font_match_score("yahei", &s("Noto-YaHei")), Some(2));
+        assert_eq!(font_match_score("yahei", &s("MyYaHei")), Some(3));
+        assert_eq!(font_match_score("yahei", &s("Consolas")), None);
+        assert_eq!(
+            font_match_score("source", &["MySource".into(), "Source Han Sans".into()]),
+            Some(1),
+            "多别名取最佳命中分数"
+        );
+    }
+
+    #[test]
+    fn font_child_index_skips_pill_clip_headers_and_separators() {
+        let entry = |label: &str| FontGroupEntry {
+            label: label.into(),
+            family: label.into(),
+            preview: None,
+            checked: false,
+        };
+        let groups = [
+            FontGroup {
+                title: "Builtin",
+                items: vec![entry("B0"), entry("B1")],
+            },
+            FontGroup {
+                title: "Custom",
+                items: Vec::new(),
+            },
+            FontGroup {
+                title: "System",
+                items: vec![entry("S0")],
+            },
+        ];
+        // child 0 = pill clip, 1 = Builtin hdr, 2 = B0, 3 = B1, 4 = sep, 5 = System hdr, 6 = S0
+        assert_eq!(font_child_index_for_flat(&groups, 0), Some(2));
+        assert_eq!(font_child_index_for_flat(&groups, 1), Some(3));
+        assert_eq!(font_child_index_for_flat(&groups, 2), Some(6));
+        assert_eq!(font_child_index_for_flat(&groups, 3), None);
     }
 }
