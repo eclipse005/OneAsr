@@ -482,24 +482,65 @@ const MIN_SPLIT_SEC: f32 = 6.0;
 
 const MAX_SPLIT_DEPTH: u32 = 3;
 
-fn recover_by_splitting<F>(
-    decode: &F,
+const MAX_SPLIT_CALLS: usize = 14;
+
+/// 递归切半重试时按子段时长收紧 `max_new_tokens`，避免 7.5–30s 退化段仍傻跑满 2048。
+/// 首轮转写与去热词重试保持原始上限，不截断正常长句。
+fn split_retry_max_tokens(base_max: usize, duration_sec: f32) -> usize {
+    let dur = if duration_sec.is_finite() {
+        f64::from(duration_sec.max(0.0))
+    } else {
+        0.0
+    };
+    let scaled = 256usize.max(128usize.saturating_add((24.0 * dur).ceil() as usize));
+    base_max.min(scaled)
+}
+
+type SplitPiece = (f32, f32, String);
+
+fn recover_by_splitting<F, C>(
+    decode: &mut F,
+    is_cancelled: &C,
+    remaining_calls: &mut usize,
     start: f32,
     end: f32,
     depth: u32,
-) -> Option<Vec<(f32, f32, String)>>
+) -> Result<Option<Vec<SplitPiece>>, AsrError>
 where
-    F: Fn(f32, f32) -> Result<Transcript, AsrError>,
+    F: FnMut(f32, f32) -> Result<Transcript, AsrError>,
+    C: Fn() -> bool,
 {
+    if is_cancelled() {
+        return Err(AsrError::Cancelled);
+    }
     if depth == 0 || end - start < MIN_SPLIT_SEC {
-        return None;
+        return Ok(None);
     }
     let mid = 0.5 * (start + end);
     let mut out = Vec::new();
     for (lo, hi) in [(start, mid), (mid, end)] {
-        let report = decode(lo, hi).ok()?;
+        if is_cancelled() {
+            return Err(AsrError::Cancelled);
+        }
+        if *remaining_calls == 0 {
+            return Ok(None);
+        }
+        *remaining_calls -= 1;
+        let report = match decode(lo, hi) {
+            Ok(report) => report,
+            Err(AsrError::Cancelled) => return Err(AsrError::Cancelled),
+            Err(_) => return Ok(None),
+        };
+        if is_cancelled() {
+            return Err(AsrError::Cancelled);
+        }
         if degenerate_transcript(&report) {
-            out.extend(recover_by_splitting(decode, lo, hi, depth - 1)?);
+            let Some(children) =
+                recover_by_splitting(decode, is_cancelled, remaining_calls, lo, hi, depth - 1)?
+            else {
+                return Ok(None);
+            };
+            out.extend(children);
         } else {
             let text = clean_asr_text(&report.text);
             if !text.is_empty() {
@@ -507,7 +548,7 @@ where
             }
         }
     }
-    Some(out)
+    Ok(Some(out))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1300,8 +1341,26 @@ impl<'a> Pipeline<'a> {
 
         let refine = self.settings.vad_refine;
         let (chunks, speech_segments) = if conv.duration > conv.chunk_sec || refine {
-            match vad::run_vad(&conv.wav_path) {
-                Ok(speech) => {
+            let vad_res = if refine {
+                vad::run_vad_with_aed(&conv.wav_path)
+            } else {
+                vad::run_vad(&conv.wav_path).map(|segments| vad::VadAedOutput {
+                    segments,
+                    dropped: 0,
+                    dropped_sec: 0.0,
+                })
+            };
+            match vad_res {
+                Ok(vad::VadAedOutput {
+                    segments: speech,
+                    dropped: aed_dropped,
+                    dropped_sec: aed_dropped_sec,
+                }) => {
+                    if refine {
+                        trace_log(format!(
+                            "aed refine: dropped={aed_dropped} ({aed_dropped_sec:.1}s)"
+                        ));
+                    }
                     let silences =
                         vad::speech_to_silences(&speech, conv.duration, vad::MIN_SILENCE_MICRO);
                     let planned = if refine {
@@ -1594,19 +1653,30 @@ impl<'a> Pipeline<'a> {
                         if segments.is_empty() {
                             empty_chunks.push(i);
                         }
+                        settled += 1;
+                        audio_done += (chunk.end - chunk.start) as f64;
+                        self.emit(StageUpdate::with_chunk_and_audio(
+                            AsrStage::Transcribing,
+                            settled,
+                            total,
+                            audio_done,
+                            total_audio,
+                        ));
                         ChunkOutcome::Settled(segments)
                     }
-                    Err(e) => ChunkOutcome::Failed(e.clone()),
+                    Err(e) => {
+                        settled += 1;
+                        audio_done += (chunk.end - chunk.start) as f64;
+                        self.emit(StageUpdate::with_chunk_and_audio(
+                            AsrStage::Transcribing,
+                            settled,
+                            total,
+                            audio_done,
+                            total_audio,
+                        ));
+                        ChunkOutcome::Failed(e.clone())
+                    }
                 });
-                settled += 1;
-                audio_done += (chunk.end - chunk.start) as f64;
-                self.emit(StageUpdate::with_chunk_and_audio(
-                    AsrStage::Transcribing,
-                    settled,
-                    total,
-                    audio_done,
-                    total_audio,
-                ));
             };
             let results = {
                 let should_stop = || self.cancel.is_cancelled();
@@ -1627,24 +1697,48 @@ impl<'a> Pipeline<'a> {
                 match slot {
                     Some(ChunkOutcome::Settled(segments)) => by_chunk[i] = segments,
                     Some(ChunkOutcome::Repair(report, had_context)) if !cancelled => {
-                        let segments = self.repair_chunk(
+                        if let Err(err) = self.cancel.check() {
+                            remove_owned_wavs(&wavs, &conv.wav_path);
+                            return Err(err);
+                        }
+                        let segments = match self.repair_chunk(
                             asr.as_ref(),
                             conv,
                             work,
                             &producer,
                             i,
                             total,
+                            settled,
+                            audio_done,
+                            total_audio,
                             &vad.chunks[i],
                             &force_lang,
                             report,
                             had_context,
                             &wavs[at],
                             maps[i].as_ref(),
-                        )?;
+                            vad.vad_refine,
+                            &vad.speech_segments,
+                        ) {
+                            Ok(segments) => segments,
+                            Err(err) => {
+                                remove_owned_wavs(&wavs, &conv.wav_path);
+                                return Err(err);
+                            }
+                        };
                         if segments.is_empty() {
                             empty_chunks.push(i);
                         }
                         by_chunk[i] = segments;
+                        settled += 1;
+                        audio_done += (vad.chunks[i].end - vad.chunks[i].start) as f64;
+                        self.emit(StageUpdate::with_chunk_and_audio(
+                            AsrStage::Transcribing,
+                            settled,
+                            total,
+                            audio_done,
+                            total_audio,
+                        ));
                     }
                     Some(ChunkOutcome::Repair(..)) => {}
                     Some(ChunkOutcome::Failed(e)) => {
@@ -1789,19 +1883,32 @@ impl<'a> Pipeline<'a> {
         producer: &Producer,
         i: usize,
         total: usize,
+        settled: usize,
+        audio_done: f64,
+        total_audio: f64,
         chunk: &vad::Chunk,
         force_lang: &str,
         mut report: Transcript,
         had_context: bool,
         chunk_path: &Path,
         map: Option<&vad::CompressionMap>,
+        vad_refine: bool,
+        speech_segments: &[(f64, f64)],
     ) -> Result<Vec<ChunkSegment>, AsrError> {
+        self.cancel.check()?;
         if had_context && degenerate_transcript(&report) {
             trace_log(format!(
                 "asr#{} degenerate with context (stop={:?} raw={} chars) → retry without it",
                 i + 1,
                 report.stop_reason,
                 report.raw_output.chars().count(),
+            ));
+            self.emit(StageUpdate::with_chunk_and_audio(
+                AsrStage::Transcribing,
+                settled,
+                total,
+                audio_done,
+                total_audio,
             ));
             match asr.transcribe(TranscribeRequest {
                 wav: chunk_path,
@@ -1823,25 +1930,65 @@ impl<'a> Pipeline<'a> {
                     e.message()
                 )),
             }
+            self.cancel.check()?;
         }
         let text = clean_asr_text(&report.text);
 
         if degenerate_transcript(&report) {
             let chunk_tmp = conv.chunk_tmp();
-            let decode_span = |lo: f32, hi: f32| -> Result<Transcript, AsrError> {
-                slice_wav(&conv.wav_path, lo, hi, &chunk_tmp)?;
-                asr.transcribe(TranscribeRequest {
-                    wav: chunk_tmp.as_path(),
-                    language: force_lang,
-                    max_new_tokens: self.settings.max_new_tokens,
-                    context: None,
-                })
-                .map_err(|e| AsrError::TranscribeChunk(i + 1, e.message().to_string()))
+            let is_cancelled = || self.cancel.is_cancelled();
+            let mut remaining = MAX_SPLIT_CALLS;
+            let mut decode_span = |lo: f32, hi: f32| -> Result<Transcript, AsrError> {
+                self.cancel.check()?;
+                self.emit(StageUpdate::with_chunk_and_audio(
+                    AsrStage::Transcribing,
+                    settled,
+                    total,
+                    audio_done,
+                    total_audio,
+                ));
+                let child_map = if vad_refine && !speech_segments.is_empty() {
+                    let lo64 = f64::from(lo) - vad::REFINE_PAD_SEC;
+                    let hi64 = f64::from(hi) + vad::REFINE_PAD_SEC;
+                    if !speech_segments.iter().any(|(s, e)| *e > lo64 && *s < hi64) {
+                        return Ok(Transcript {
+                            text: String::new(),
+                            raw_output: String::new(),
+                            stop_reason: crate::engine::StopReason::Eos,
+                            words: None,
+                            detected_language: None,
+                        });
+                    }
+                    vad::build_compression_map(f64::from(lo), f64::from(hi), speech_segments)
+                } else {
+                    None
+                };
+                match &child_map {
+                    Some(cm) => Self::build_compressed_chunk_wav(&conv.wav_path, cm, &chunk_tmp)?,
+                    None => slice_wav(&conv.wav_path, lo, hi, &chunk_tmp).map(|_| ())?,
+                }
+                let cap = split_retry_max_tokens(self.settings.max_new_tokens, hi - lo);
+                let res = asr
+                    .transcribe(TranscribeRequest {
+                        wav: chunk_tmp.as_path(),
+                        language: force_lang,
+                        max_new_tokens: cap,
+                        context: None,
+                    })
+                    .map_err(|e| AsrError::TranscribeChunk(i + 1, e.message().to_string()));
+                self.cancel.check()?;
+                res
             };
-            if let Some(parts) =
-                recover_by_splitting(&decode_span, chunk.start, chunk.end, MAX_SPLIT_DEPTH)
-            {
-                let _ = std::fs::remove_file(&chunk_tmp);
+            let split_res = recover_by_splitting(
+                &mut decode_span,
+                &is_cancelled,
+                &mut remaining,
+                chunk.start,
+                chunk.end,
+                MAX_SPLIT_DEPTH,
+            );
+            let _ = std::fs::remove_file(&chunk_tmp);
+            if let Some(parts) = split_res? {
                 trace_log(format!(
                     "asr#{} degenerate (stop={:?}, {} chars) → recovered as {} piece(s)",
                     i + 1,
@@ -1869,7 +2016,6 @@ impl<'a> Pipeline<'a> {
                 );
                 return Ok(segments);
             }
-            let _ = std::fs::remove_file(&chunk_tmp);
             trace_log(format!(
                 "asr#{} degenerate and unrecoverable (stop={:?}, {} chars)",
                 i + 1,
@@ -1877,7 +2023,7 @@ impl<'a> Pipeline<'a> {
                 text.chars().count(),
             ));
             self.emit(
-                StageUpdate::with_chunk(AsrStage::Transcribing, i + 1, total).with_warning(
+                StageUpdate::with_chunk(AsrStage::Transcribing, settled, total).with_warning(
                     i18n::asr_span_incomplete(chunk.start as f64, chunk.end as f64),
                 ),
             );
@@ -3054,16 +3200,36 @@ mod tests {
     }
 
     #[test]
+    fn split_retry_max_tokens_scales_with_duration_and_respects_ceiling() {
+        assert_eq!(split_retry_max_tokens(2048, 60.0), 1568);
+        assert_eq!(split_retry_max_tokens(2048, 30.0), 848);
+        assert_eq!(split_retry_max_tokens(2048, 15.0), 488);
+        assert_eq!(split_retry_max_tokens(2048, 7.5), 308);
+        assert_eq!(split_retry_max_tokens(2048, 3.0), 256);
+        assert_eq!(split_retry_max_tokens(2048, f32::NAN), 256);
+        assert_eq!(split_retry_max_tokens(128, 30.0), 128);
+    }
+
+    #[test]
     fn degenerate_chunk_is_recovered_by_splitting() {
-        let decode = |lo: f32, hi: f32| -> Result<Transcript, AsrError> {
+        let mut decode = |lo: f32, hi: f32| -> Result<Transcript, AsrError> {
             if hi - lo > 25.0 {
                 Ok(degenerate())
             } else {
                 Ok(ok_transcript(&format!("piece {lo:.1}-{hi:.1}")))
             }
         };
-        let parts = recover_by_splitting(&decode, 0.0, 60.0, MAX_SPLIT_DEPTH)
-            .expect("60s 块对半切后应该全部收敛为正常窗口");
+        let mut remaining = MAX_SPLIT_CALLS;
+        let parts = recover_by_splitting(
+            &mut decode,
+            &|| false,
+            &mut remaining,
+            0.0,
+            60.0,
+            MAX_SPLIT_DEPTH,
+        )
+        .unwrap()
+        .expect("60s 块对半切后应该全部收敛为正常窗口");
         assert!(
             parts.len() >= 4,
             "60s → 15s 应为 4 片，实际 {}",
@@ -3082,14 +3248,74 @@ mod tests {
 
     #[test]
     fn unrecoverable_chunk_returns_none() {
-        let decode = |_: f32, _: f32| -> Result<Transcript, AsrError> { Ok(degenerate()) };
-        assert!(recover_by_splitting(&decode, 0.0, 60.0, MAX_SPLIT_DEPTH).is_none());
+        let mut decode = |_: f32, _: f32| -> Result<Transcript, AsrError> { Ok(degenerate()) };
+        let mut remaining = MAX_SPLIT_CALLS;
+        assert!(
+            recover_by_splitting(
+                &mut decode,
+                &|| false,
+                &mut remaining,
+                0.0,
+                60.0,
+                MAX_SPLIT_DEPTH,
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 
     #[test]
     fn depth_zero_never_splits() {
-        let decode = |_: f32, _: f32| -> Result<Transcript, AsrError> { Ok(degenerate()) };
-        assert!(recover_by_splitting(&decode, 0.0, 60.0, 0).is_none());
+        let mut decode = |_: f32, _: f32| -> Result<Transcript, AsrError> { Ok(degenerate()) };
+        let mut remaining = MAX_SPLIT_CALLS;
+        assert!(
+            recover_by_splitting(&mut decode, &|| false, &mut remaining, 0.0, 60.0, 0)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn recover_by_splitting_propagates_cancel_without_calling_next_sibling() {
+        let cancelled = std::cell::Cell::new(false);
+        let calls = std::cell::Cell::new(0usize);
+        let mut decode = |_: f32, _: f32| -> Result<Transcript, AsrError> {
+            calls.set(calls.get() + 1);
+            cancelled.set(true);
+            Ok(ok_transcript("first"))
+        };
+        let mut remaining = MAX_SPLIT_CALLS;
+        let res = recover_by_splitting(
+            &mut decode,
+            &|| cancelled.get(),
+            &mut remaining,
+            0.0,
+            60.0,
+            MAX_SPLIT_DEPTH,
+        );
+        assert!(matches!(res, Err(AsrError::Cancelled)));
+        assert_eq!(calls.get(), 1, "取消后不得再解右半段");
+    }
+
+    #[test]
+    fn recover_by_splitting_honors_shared_retry_budget() {
+        let calls = std::cell::Cell::new(0usize);
+        let mut decode = |_: f32, _: f32| -> Result<Transcript, AsrError> {
+            calls.set(calls.get() + 1);
+            Ok(degenerate())
+        };
+        let mut remaining = 2usize;
+        let res = recover_by_splitting(
+            &mut decode,
+            &|| false,
+            &mut remaining,
+            0.0,
+            60.0,
+            MAX_SPLIT_DEPTH,
+        )
+        .unwrap();
+        assert!(res.is_none());
+        assert_eq!(calls.get(), 2, "预算用尽后必须立刻停止递归");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use fireredvad::{Vad, VadConfig};
+use fireredvad::{Aed, Vad, VadConfig};
 
 use crate::asr::AsrError;
 
@@ -29,12 +29,105 @@ fn vad_config() -> VadConfig {
     }
 }
 
+/// 精修叠加 AED 时的最小剔除时长（秒）：短口头禅（如 0.5–1.1s）即使 AED 未触发
+/// speech 也必须保留；盲审与多语种素材实测 ≥2s 且无 speech 重叠时 0 误删。
+pub const AED_MIN_DROP_SEC: f32 = 2.0;
+/// 检查 AED speech 重叠时的边界容差（秒），防止切点边缘抖动误删。
+pub const AED_SPEECH_PAD_SEC: f32 = 0.25;
+
 pub fn run_vad(wav_path: &Path) -> Result<Vec<(f32, f32)>, AsrError> {
     let vad = Vad::new().map_err(|e| AsrError::Other(format!("VAD init failed: {e}")))?;
     let out = vad
         .detect_wav(wav_path, &vad_config())
         .map_err(|e| AsrError::Other(format!("VAD detect failed: {e}")))?;
     Ok(out.timestamps)
+}
+
+/// 以 VAD 候选为主、AED speech 为保守否决：
+/// - 短于 `AED_MIN_DROP_SEC` 一律保留（保护短口头禅）；
+/// - 与任意 AED speech 段（含边界容差）重叠则保留（保护带 BGM 说话）；
+/// - 仅剔除时长达标且完全无 AED speech 重叠的段，且不反向纳入 VAD 未检出的段；
+/// - 若整份候选都会被剔光，fail-open 返回原 VAD 列表。
+pub fn filter_vad_with_aed(
+    vad_segments: &[(f32, f32)],
+    aed_speech: &[(f32, f32)],
+) -> Vec<(f32, f32)> {
+    if vad_segments.is_empty() {
+        return Vec::new();
+    }
+    let kept: Vec<(f32, f32)> = vad_segments
+        .iter()
+        .copied()
+        .filter(|&(s, e)| {
+            if e - s < AED_MIN_DROP_SEC {
+                return true;
+            }
+            let lo = s - AED_SPEECH_PAD_SEC;
+            let hi = e + AED_SPEECH_PAD_SEC;
+            aed_speech.iter().any(|&(as_, ae)| ae > lo && as_ < hi)
+        })
+        .collect();
+    if kept.is_empty() {
+        vad_segments.to_vec()
+    } else {
+        kept
+    }
+}
+
+pub struct VadAedOutput {
+    pub segments: Vec<(f32, f32)>,
+    pub dropped: usize,
+    pub dropped_sec: f32,
+}
+
+/// 精修路径的 VAD + AED：先跑 VAD 得候选，再跑 AED 剔除 ≥2s 且无 speech 重叠的段。
+/// AED 初始化或检测失败时 fail-open 返回原 VAD 结果并记日志，不拖垮主任务。
+pub fn run_vad_with_aed(wav_path: &Path) -> Result<VadAedOutput, AsrError> {
+    let vad_segs = run_vad(wav_path)?;
+    if vad_segs.is_empty() {
+        return Ok(VadAedOutput {
+            segments: vad_segs,
+            dropped: 0,
+            dropped_sec: 0.0,
+        });
+    }
+    let aed = match Aed::new() {
+        Ok(aed) => aed,
+        Err(e) => {
+            crate::diagnostics::trace_log(format!("AED init failed, keeping raw VAD: {e}"));
+            return Ok(VadAedOutput {
+                segments: vad_segs,
+                dropped: 0,
+                dropped_sec: 0.0,
+            });
+        }
+    };
+    let out = match aed.detect_wav(wav_path) {
+        Ok(out) => out,
+        Err(e) => {
+            crate::diagnostics::trace_log(format!("AED detect failed, keeping raw VAD: {e}"));
+            return Ok(VadAedOutput {
+                segments: vad_segs,
+                dropped: 0,
+                dropped_sec: 0.0,
+            });
+        }
+    };
+    let aed_speech = out
+        .event2timestamps
+        .get("speech")
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let raw_count = vad_segs.len();
+    let raw_dur: f32 = vad_segs.iter().map(|(s, e)| (e - s).max(0.0)).sum();
+    let kept = filter_vad_with_aed(&vad_segs, aed_speech);
+    let dropped = raw_count.saturating_sub(kept.len());
+    let kept_dur: f32 = kept.iter().map(|(s, e)| (e - s).max(0.0)).sum();
+    Ok(VadAedOutput {
+        segments: kept,
+        dropped,
+        dropped_sec: (raw_dur - kept_dur).max(0.0),
+    })
 }
 
 pub fn speech_to_silences(
@@ -1047,5 +1140,40 @@ mod tests {
         assert!(chunks.len() >= 2, "{:?}", chunk_bounds(&chunks));
         assert!((chunks[0].start).abs() < 0.01);
         assert!((chunks.last().unwrap().end - 150.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn aed_filter_keeps_short_utterances_and_padded_speech_but_drops_long_nonspeech() {
+        let vad = vec![
+            (72.80, 73.66),   // 0.86s 短口头禅，无 AED speech → 必须保留
+            (275.03, 289.55), // 14.52s 纯电动工具，无 AED speech → 剔除
+            (300.00, 304.00), // 4.0s，AED speech 在边界容差 0.25s 内 → 保留
+            (623.99, 624.48), // 0.49s 短词，无 AED speech → 必须保留
+            (728.50, 737.92), // 9.42s 纯合唱，无 AED speech → 剔除
+            (1048.0, 1051.8), // 3.8s 有 speech 重叠 → 保留
+        ];
+        let aed_speech = vec![
+            (304.15, 305.00), // 距 304.00 仅 0.15s <= 0.25s 容差
+            (359.86, 374.76), // VAD 未检出的电锯误报 → 不得反向加入
+            (1048.5, 1050.2),
+        ];
+        let kept = filter_vad_with_aed(&vad, &aed_speech);
+        assert_eq!(
+            kept,
+            vec![
+                (72.80, 73.66),
+                (300.00, 304.00),
+                (623.99, 624.48),
+                (1048.0, 1051.8),
+            ]
+        );
+    }
+
+    #[test]
+    fn aed_filter_fails_open_when_it_would_drop_every_vad_segment() {
+        let vad = vec![(10.0, 14.0), (20.0, 26.0)];
+        let kept = filter_vad_with_aed(&vad, &[]);
+        assert_eq!(kept, vad, "不得静默清空全部 VAD 候选");
+        assert!(filter_vad_with_aed(&[], &[(0.0, 5.0)]).is_empty());
     }
 }
