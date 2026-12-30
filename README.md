@@ -121,8 +121,8 @@ No weights are bundled with the installer. Download them on demand from the **Mo
 
 | Model | Size | Languages | Accuracy (out of 5) | Speed (out of 5) | Best For |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [Cohere Transcribe 2.0 Nano](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0-nano) **★ default** | 915 MB | 14 (ZH, EN, JA, KO, AR, DE, EL, ES, FR, IT, NL, PL, PT, VI) | EN `4.5` · ZH `4.0` | `4.5` | The smaller Cohere build — lower VRAM and faster, slightly less accurate; built-in word timestamps |
-| **[Cohere Transcribe 2.0](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0)** ★ recommended | 4.3 GB (Standard) · 2.2 GB (Quantized) | 14 (ZH, EN, JA, KO, AR, DE, EL, ES, FR, IT, NL, PL, PT, VI) | EN `5.0` · ZH `5.0` | `4.0` | Highest accuracy — 180 s segments; built-in word timestamps; optional quantized build uses less VRAM |
+| [Cohere Transcribe 2.0 Nano](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0-nano) **★ default** | 915 MB (Standard) · 555 MB (Quantized) | 14 (ZH, EN, JA, KO, AR, DE, EL, ES, FR, IT, NL, PL, PT, VI) | EN `4.5` · ZH `4.0` | `4.5` | The smaller Cohere build — lower VRAM and faster, slightly less accurate; built-in word timestamps; optional quantized build uses less VRAM |
+| **[Cohere Transcribe 2.0](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0)** ★ recommended | 4.3 GB (Standard) · 2.5 GB (Quantized) | 14 (ZH, EN, JA, KO, AR, DE, EL, ES, FR, IT, NL, PL, PT, VI) | EN `5.0` · ZH `5.0` | `4.0` | Highest accuracy — 180 s segments; built-in word timestamps; optional quantized build uses less VRAM |
 | [Fluid Speech Pro](https://modelscope.cn/models/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 European (EN, FR, DE, ES, IT, PT, RU, NL…) | EN / EU `4.5` | `4.5` | European languages; fastest end-to-end subtitles |
 | [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 (ZH, YUE, EN, JA, KO, FR, DE, ES, PT, RU…) | EN `4.0` · ZH `4.5` | `3.5` | Cantonese (Cohere has none) and lighter batches; 4 GB+ VRAM |
 | [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 30 (same as above) | EN `4.5` · ZH `5.0` | `3.0` | Long Chinese audio, dialects, noisy rooms; 6 GB+ VRAM |
@@ -148,7 +148,7 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 
 | Command / Flag | Description |
 | :--- | :--- |
-| `transcribe` | Run ASR + alignment (`--asr 0.6b\|1.7b\|0.6b-int8\|1.7b-int8\|fluid\|cohere\|cohere-nano\|sensevoice`, `--txt`, `--vtt`, `--ass`, `--output-json`, `--timeline`, `--clean-mode`, `--no-native-timestamps`) |
+| `transcribe` | Run ASR + alignment (`--asr 0.6b\|1.7b\|0.6b-int8\|1.7b-int8\|fluid\|cohere\|cohere-int8\|cohere-nano\|cohere-nano-int8\|sensevoice`, `--txt`, `--vtt`, `--ass`, `--output-json`, `--timeline`, `--clean-mode`, `--no-native-timestamps`) |
 | `align --audio <media> --text <transcript>` | Align an existing `.txt` / `.srt` / `.vtt` / `.ass` directly without running ASR (uses the CTC aligner) |
 | `render --timeline <file.timeline.json>` | Re-render a saved timeline into another preset without loading models |
 | `transcript inspect\|split\|polish` | Inspect, re-segment, or clean up a transcript before alignment |

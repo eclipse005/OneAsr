@@ -398,6 +398,20 @@ mod tests {
         let std_vals: Vec<u8> = standard.accuracy.iter().map(|(_, v)| *v).collect();
         assert_eq!(quant_vals, std_vals, "量化版精度与原版一样");
         assert_eq!(quant.speed, standard.speed, "量化版速度与原版一样");
+        let nano_quant = rated(ModelId::CohereTranscribeNanoInt8).expect("Nano 量化版");
+        assert_eq!(
+            nano_quant
+                .accuracy
+                .iter()
+                .map(|(_, v)| *v)
+                .collect::<Vec<_>>(),
+            nano.accuracy.iter().map(|(_, v)| *v).collect::<Vec<_>>(),
+            "Nano 量化版精度与 Nano 原版一样"
+        );
+        assert_eq!(
+            nano_quant.speed, nano.speed,
+            "Nano 量化版速度与 Nano 原版一样"
+        );
     }
 
     /// 悬停明细里 Cohere 的中文也是 5.0。

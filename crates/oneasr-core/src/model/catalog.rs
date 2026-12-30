@@ -20,9 +20,11 @@ pub const SENSEVOICE_SMALL: &str = "SenseVoiceSmall";
 pub const FLUID_SPEECH_PRO: &str = "fluid-speech-pro";
 
 pub const COHERE_TRANSCRIBE_NANO: &str = "cohere-transcribe-2.0-nano";
+pub const COHERE_TRANSCRIBE_NANO_INT8: &str = "cohere-transcribe-2.0-nano-int8";
 
 pub const COHERE_TRANSCRIBE_2B: &str = "cohere-transcribe-2.0";
 pub const COHERE_TRANSCRIBE_2B_INT8: &str = "cohere-transcribe-2.0-int8";
+const COHERE_TRANSCRIBE_QUANT_REPO: &str = "cohere-transcribe-2.0-quant";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LanguageSet {
@@ -164,6 +166,7 @@ pub enum ModelId {
     Qwen3Asr17BInt8,
     FluidSpeechPro,
     CohereTranscribeNano,
+    CohereTranscribeNanoInt8,
     CohereTranscribe2B,
     CohereTranscribe2BInt8,
     QwenAlignUltra,
@@ -181,6 +184,7 @@ impl ModelId {
             Self::Qwen3Asr17BInt8 => QWEN3_ASR_17B_INT8,
             Self::FluidSpeechPro => FLUID_SPEECH_PRO,
             Self::CohereTranscribeNano => COHERE_TRANSCRIBE_NANO,
+            Self::CohereTranscribeNanoInt8 => COHERE_TRANSCRIBE_NANO_INT8,
             Self::CohereTranscribe2B => COHERE_TRANSCRIBE_2B,
             Self::CohereTranscribe2BInt8 => COHERE_TRANSCRIBE_2B_INT8,
             Self::QwenAlignUltra => QWEN_ALIGN_ULTRA,
@@ -404,6 +408,8 @@ pub struct ModelSpec {
     pub variant_tag: Option<&'static str>,
     pub owner: &'static str,
     pub repo: &'static str,
+    /// 远端仓库子目录（如量化仓库里的 `Nano`）；`None` 表示仓库根目录。
+    pub remote_subdir: Option<&'static str>,
     pub label: crate::i18n::Str,
     pub short_label: &'static str,
     pub capabilities: ModelCapabilities,
@@ -515,12 +521,33 @@ pub const MODELS: &[ModelSpec] = &[
         variant_tag: None,
         owner: "CohereLabs",
         repo: COHERE_TRANSCRIBE_NANO,
+        remote_subdir: None,
         label: label("Cohere Transcribe 2.0 Nano", "Cohere Transcribe 2.0 Nano"),
         short_label: "Cohere Nano",
         capabilities: COHERE_CAPS,
         // 它内部按能量自己再切长音频，外层分段可以放长：少切几次、少几次解码开销。
         chunk_target_sec: Some(180),
         files: cohere_transcribe_nano_files,
+    },
+    ModelSpec {
+        id: ModelId::CohereTranscribeNanoInt8,
+        canonical: COHERE_TRANSCRIBE_NANO_INT8,
+        legacy_names: &[],
+        roles: &[ModelKind::Asr],
+        adapter: AdapterKind::CohereTranscribe,
+        base: Some(ModelId::CohereTranscribeNano),
+        variant_tag: Some("int8"),
+        owner: "eclipse005",
+        repo: COHERE_TRANSCRIBE_QUANT_REPO,
+        remote_subdir: Some("Nano"),
+        label: label(
+            "Cohere Transcribe 2.0 Nano 量化",
+            "Cohere Transcribe 2.0 Nano Quantized",
+        ),
+        short_label: "Cohere Nano Quantized",
+        capabilities: COHERE_CAPS,
+        chunk_target_sec: Some(180),
+        files: cohere_transcribe_nano_int8_files,
     },
     ModelSpec {
         id: ModelId::CohereTranscribe2B,
@@ -532,6 +559,7 @@ pub const MODELS: &[ModelSpec] = &[
         variant_tag: None,
         owner: "CohereLabs",
         repo: COHERE_TRANSCRIBE_2B,
+        remote_subdir: None,
         label: label("Cohere Transcribe 2.0", "Cohere Transcribe 2.0"),
         short_label: "Cohere 2B",
         capabilities: COHERE_CAPS,
@@ -547,7 +575,8 @@ pub const MODELS: &[ModelSpec] = &[
         base: Some(ModelId::CohereTranscribe2B),
         variant_tag: Some("int8"),
         owner: "eclipse005",
-        repo: COHERE_TRANSCRIBE_2B_INT8,
+        repo: COHERE_TRANSCRIBE_QUANT_REPO,
+        remote_subdir: None,
         label: label(
             "Cohere Transcribe 2.0 量化",
             "Cohere Transcribe 2.0 Quantized",
@@ -567,6 +596,7 @@ pub const MODELS: &[ModelSpec] = &[
         variant_tag: None,
         owner: "FluidVoice-Labs",
         repo: "fluid-speech-pro",
+        remote_subdir: None,
         label: label("Fluid Speech Pro", "Fluid Speech Pro"),
         short_label: "Fluid Pro",
         capabilities: FLUID_SPEECH_CAPS,
@@ -583,6 +613,7 @@ pub const MODELS: &[ModelSpec] = &[
         variant_tag: None,
         owner: "Qwen",
         repo: QWEN3_ASR_06B,
+        remote_subdir: None,
         label: label("Qwen3-ASR 0.6B", "Qwen3-ASR 0.6B"),
         short_label: "Qwen 0.6B",
         capabilities: QWEN_ASR_CAPS,
@@ -599,6 +630,7 @@ pub const MODELS: &[ModelSpec] = &[
         variant_tag: Some("int8"),
         owner: "eclipse005",
         repo: QWEN3_ASR_06B_INT8,
+        remote_subdir: None,
         label: label("Qwen3-ASR 0.6B 量化", "Qwen3-ASR 0.6B Quantized"),
         short_label: "Qwen 0.6B Quantized",
         capabilities: QWEN_ASR_CAPS,
@@ -615,6 +647,7 @@ pub const MODELS: &[ModelSpec] = &[
         variant_tag: None,
         owner: "Qwen",
         repo: QWEN3_ASR_17B,
+        remote_subdir: None,
         label: label("Qwen3-ASR 1.7B", "Qwen3-ASR 1.7B"),
         short_label: "Qwen 1.7B",
         capabilities: QWEN_ASR_CAPS,
@@ -631,6 +664,7 @@ pub const MODELS: &[ModelSpec] = &[
         variant_tag: Some("int8"),
         owner: "eclipse005",
         repo: QWEN3_ASR_17B_INT8,
+        remote_subdir: None,
         label: label("Qwen3-ASR 1.7B 量化", "Qwen3-ASR 1.7B Quantized"),
         short_label: "Qwen 1.7B Quantized",
         capabilities: QWEN_ASR_CAPS,
@@ -647,6 +681,7 @@ pub const MODELS: &[ModelSpec] = &[
         variant_tag: None,
         owner: "eclipse005",
         repo: QWEN_ALIGN_ULTRA,
+        remote_subdir: None,
         label: label("ForcedAligner Ultra", "ForcedAligner Ultra"),
         short_label: "Qwen FA",
         capabilities: QWEN_ALIGN_CAPS,
@@ -663,6 +698,7 @@ pub const MODELS: &[ModelSpec] = &[
         variant_tag: None,
         owner: "eclipse005",
         repo: "omniASR-CTC-300M-v2",
+        remote_subdir: None,
         label: label("omniASR-CTC 300M", "omniASR-CTC 300M"),
         short_label: "CTC",
         capabilities: CTC_CAPS,
@@ -679,6 +715,7 @@ pub const MODELS: &[ModelSpec] = &[
         variant_tag: None,
         owner: "iic",
         repo: SENSEVOICE_SMALL,
+        remote_subdir: None,
         label: label("SenseVoice", "SenseVoice"),
         short_label: "SenseVoice",
         capabilities: SENSEVOICE_CAPS,
@@ -734,10 +771,14 @@ pub fn model_definition(id: ModelId) -> ModelDefinition {
             .map(|f| ModelDownloadFile {
                 file_name: f.file_name.to_string(),
                 url: format!(
-                    "https://modelscope.cn/models/{owner}/{repo}/resolve/{revision}/{file}",
+                    "https://modelscope.cn/models/{owner}/{repo}/resolve/{revision}/{prefix}{file}",
                     owner = spec.owner,
                     repo = spec.repo,
                     revision = f.revision,
+                    prefix = spec
+                        .remote_subdir
+                        .map(|dir| format!("{dir}/"))
+                        .unwrap_or_default(),
                     file = f.file_name
                 ),
                 expected_size: f.size,
@@ -958,9 +999,10 @@ fn cohere_transcribe_2b_files() -> Vec<CatalogFile> {
 }
 
 fn cohere_transcribe_2b_int8_files() -> Vec<CatalogFile> {
-    // eclipse005/cohere-transcribe-2.0-int8（ModelScope）：与原版同一份文件布局，
-    // 只有 model.safetensors 换成量化权重；其余文件与原版逐字节相同。
-    const REV: &str = "00b2d0cd88aa0c0615d540b1ab4e92a367e7abde";
+    // eclipse005/cohere-transcribe-2.0-quant（ModelScope 根目录）：
+    // cohere-transcribe-wgpu 53790d0 起的 CPU/GPU 共用 W8A8 打包格式（含 ct-cpu-packed.json），
+    // 旧的 eclipse005/cohere-transcribe-2.0-int8 row-I8 权重已退役。
+    const REV: &str = "b423dc996ff112106673f1a25a4ff1860e8079d4";
     vec![
         CatalogFile {
             file_name: "config.json",
@@ -987,10 +1029,61 @@ fn cohere_transcribe_2b_int8_files() -> Vec<CatalogFile> {
             sha256: "f8cc0473d6eddf38289a2084c3a12bbf211911ff95819fe5f3ee43c113bb1587",
             revision: REV,
         },
+        // W8A8 打包清单：区分新格式与已退役的旧 row-I8 目录，加载与完整度校验都靠它。
+        CatalogFile {
+            file_name: "ct-cpu-packed.json",
+            size: 90_217,
+            sha256: "141936a6d84910e84ac16ab6ccf42d671c00b5266cedd9d666baab603301f48d",
+            revision: REV,
+        },
         CatalogFile {
             file_name: "model.safetensors",
-            size: 2_176_964_022,
-            sha256: "d5f0aec9f031571579f47e6397dbc2b98a82e606b26229cc88c04d7c2ff77075",
+            size: 2_514_374_598,
+            sha256: "033be446a44606a1ff5a88945d5e9d2117ec37b1f26eaf9efcd12b008ec6c05e",
+            revision: REV,
+        },
+    ]
+}
+
+fn cohere_transcribe_nano_int8_files() -> Vec<CatalogFile> {
+    // eclipse005/cohere-transcribe-2.0-quant（ModelScope 的 Nano/ 子目录，
+    // 由 ModelSpec.remote_subdir 拼进下载 URL，本地仍落在模型根目录）。
+    const REV: &str = "b423dc996ff112106673f1a25a4ff1860e8079d4";
+    vec![
+        CatalogFile {
+            file_name: "config.json",
+            size: 1_936,
+            sha256: "257e3681520efc671c34dc065cb04efdb93cb0688ace7654ea2662e5ee506d95",
+            revision: REV,
+        },
+        CatalogFile {
+            file_name: "processor_config.json",
+            size: 1_187,
+            sha256: "c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773",
+            revision: REV,
+        },
+        CatalogFile {
+            file_name: "tokenizer.json",
+            size: 1_816_684,
+            sha256: "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+            revision: REV,
+        },
+        CatalogFile {
+            file_name: "alignment_tokenizer/tokenizer.json",
+            size: 1_639_617,
+            sha256: "f8cc0473d6eddf38289a2084c3a12bbf211911ff95819fe5f3ee43c113bb1587",
+            revision: REV,
+        },
+        CatalogFile {
+            file_name: "ct-cpu-packed.json",
+            size: 43_107,
+            sha256: "a5047a06a66510146213744d13a27b6118247c25a4d47627312f5be05f6bee7d",
+            revision: REV,
+        },
+        CatalogFile {
+            file_name: "model.safetensors",
+            size: 555_044_078,
+            sha256: "8ea3663c81971a17653e13788c15e09c2195c600ecbb01441e363ed42ed8604e",
             revision: REV,
         },
     ]
@@ -1406,6 +1499,11 @@ mod tests {
                 "Cohere Transcribe 2.0 量化",
                 "Cohere Transcribe 2.0 Quantized",
             ),
+            (
+                ModelId::CohereTranscribeNanoInt8,
+                "Cohere Transcribe 2.0 Nano 量化",
+                "Cohere Transcribe 2.0 Nano Quantized",
+            ),
         ] {
             assert_eq!(id.label(crate::i18n::UiLang::Zh), zh, "{id:?}");
             assert_eq!(id.label(crate::i18n::UiLang::En), en, "{id:?}");
@@ -1417,6 +1515,7 @@ mod tests {
     fn cohere_transcribe_is_registered_with_its_own_chunk_target() {
         for id in [
             ModelId::CohereTranscribeNano,
+            ModelId::CohereTranscribeNanoInt8,
             ModelId::CohereTranscribe2B,
             ModelId::CohereTranscribe2BInt8,
         ] {
@@ -1431,10 +1530,19 @@ mod tests {
             assert!(id.supports_language("zh"));
             assert!(!id.supports_language("yue"), "Cohere 不支持粤语");
             let def = model_definition(id);
+            let is_quant = id.is_variant();
+            let want_files = if is_quant { 6 } else { 5 };
             assert_eq!(
                 def.required_files.len(),
-                5,
-                "引擎只读这五个文件：{:?}",
+                want_files,
+                "{id:?} 必需文件数不对：{:?}",
+                def.required_files
+            );
+            assert_eq!(
+                def.required_files
+                    .contains(&"ct-cpu-packed.json".to_string()),
+                is_quant,
+                "{id:?} 量化版必须要求 ct-cpu-packed.json：{:?}",
                 def.required_files
             );
             assert!(
@@ -1450,6 +1558,26 @@ mod tests {
                     file.file_name,
                     file.url
                 );
+                if id == ModelId::CohereTranscribeNanoInt8 {
+                    assert!(
+                        file.url.contains("/cohere-transcribe-2.0-quant/resolve/")
+                            && file.url.contains("/Nano/"),
+                        "Nano 量化必须指向 quant 仓库的 Nano/ 子目录：{}",
+                        file.url
+                    );
+                    assert!(
+                        !file.file_name.starts_with("Nano/"),
+                        "Nano 量化本地路径应落在根目录：{}",
+                        file.file_name
+                    );
+                } else if id == ModelId::CohereTranscribe2BInt8 {
+                    assert!(
+                        file.url.contains("/cohere-transcribe-2.0-quant/resolve/")
+                            && !file.url.contains("/Nano/"),
+                        "2B 量化必须指向 quant 仓库根目录：{}",
+                        file.url
+                    );
+                }
             }
         }
     }
@@ -1477,7 +1605,7 @@ mod tests {
                 row.canonical
             );
         }
-        assert_eq!(MODELS.len(), 11);
+        assert_eq!(MODELS.len(), 12);
         let with_role = |role: ModelKind| {
             MODELS
                 .iter()
@@ -1486,8 +1614,8 @@ mod tests {
         };
         assert_eq!(
             with_role(ModelKind::Asr),
-            9,
-            "四个 Qwen 行 + Fluid Speech Pro + Cohere Transcribe 三行（Nano/2B/量化）+ SenseVoiceSmall"
+            10,
+            "四个 Qwen 行 + Fluid Speech Pro + Cohere Transcribe 四行（Nano/Nano量化/2B/2B量化）+ SenseVoiceSmall"
         );
         assert_eq!(with_role(ModelKind::Align), 2);
         assert_eq!(
@@ -1794,9 +1922,10 @@ mod tests {
             ModelId::CohereTranscribe2BInt8.has_variant(),
             "量化版跟随同一尺寸"
         );
+        assert!(ModelId::CohereTranscribeNano.has_variant(), "Nano 有量化版");
         assert!(
-            !ModelId::CohereTranscribeNano.has_variant(),
-            "Nano 是独立卡，没有规格切换"
+            ModelId::CohereTranscribeNanoInt8.has_variant(),
+            "Nano 量化版跟随 Nano 卡"
         );
 
         for id in ModelId::of_kind(ModelKind::Asr) {
@@ -1806,17 +1935,26 @@ mod tests {
     }
 
     #[test]
-    fn cohere_nano_is_its_own_card_and_int8_is_the_variant() {
-        // Nano 与 2.0 像 0.6B 与 1.7B 一样各是一张卡；2.0 这张卡的另一个
-        // 规格是量化版，不是 Nano。
+    fn cohere_nano_is_its_own_card_and_each_has_its_own_int8_variant() {
+        // Nano 与 2.0 像 0.6B 与 1.7B 一样各是一张卡；两张卡各自挂对应的 W8A8 量化规格。
         let standard = ModelId::CohereTranscribe2B;
         let nano = ModelId::CohereTranscribeNano;
         let quant = ModelId::CohereTranscribe2BInt8;
+        let nano_quant = ModelId::CohereTranscribeNanoInt8;
         assert!(!standard.is_variant(), "2B 是基础规格");
         assert!(!nano.is_variant(), "Nano 自成一卡，不是谁的规格");
         assert_eq!(nano.asr_base(), nano);
         assert_eq!(nano.variant_tag(), None);
-        assert_eq!(nano.variant(), None, "Nano 没有另一个规格");
+        assert_eq!(
+            nano.variant(),
+            Some(nano_quant),
+            "Nano 的另一个规格是量化版"
+        );
+        assert!(nano_quant.is_variant());
+        assert_eq!(nano_quant.asr_base(), nano);
+        assert_eq!(nano.with_variant(true), nano_quant);
+        assert_eq!(nano_quant.with_variant(false), nano);
+        assert_eq!(nano_quant.variant_tag(), Some("int8"));
         assert!(quant.is_variant(), "量化版是 2.0 的另一个规格");
         assert_eq!(quant.asr_base(), standard);
         assert_eq!(standard.with_variant(true), quant);
@@ -1829,12 +1967,17 @@ mod tests {
         );
         assert!(ModelId::asr_choices().contains(&standard));
         assert!(!ModelId::asr_choices().contains(&quant), "量化版不单独成卡");
+        assert!(
+            !ModelId::asr_choices().contains(&nano_quant),
+            "Nano 量化版不单独成卡"
+        );
         assert_eq!(
             standard.chunk_target_sec(),
             nano.chunk_target_sec(),
             "外层分段一样"
         );
         assert_eq!(standard.chunk_target_sec(), quant.chunk_target_sec());
+        assert_eq!(nano.chunk_target_sec(), nano_quant.chunk_target_sec());
     }
 
     #[test]

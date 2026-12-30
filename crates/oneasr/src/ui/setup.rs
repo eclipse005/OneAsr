@@ -1005,6 +1005,7 @@ fn asr_card_desc(base: ModelId) -> &'static str {
         ModelId::Qwen3Asr06BInt8
         | ModelId::Qwen3Asr17BInt8
         | ModelId::CohereTranscribe2BInt8
+        | ModelId::CohereTranscribeNanoInt8
         | ModelId::QwenAlignUltra
         | ModelId::OmniAsrCtc300M => t(L::SETUP_ASR_17B_DESC),
     }

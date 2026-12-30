@@ -103,7 +103,10 @@ pub(super) fn model_card(id: ModelId) -> Option<&'static ModelCard> {
         ModelId::OmniAsrCtc300M => &CARD_CTC,
         ModelId::QwenAlignUltra => &CARD_QWEN_ALIGN,
         ModelId::SenseVoiceSmall => &CARD_SENSEVOICE,
-        ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8 => {
+        ModelId::Qwen3Asr06BInt8
+        | ModelId::Qwen3Asr17BInt8
+        | ModelId::CohereTranscribe2BInt8
+        | ModelId::CohereTranscribeNanoInt8 => {
             return None;
         }
     })
@@ -146,6 +149,10 @@ mod tests {
         assert!(
             model_card(ModelId::CohereTranscribe2BInt8).is_none(),
             "量化版是 2.0 那张卡的规格，不单独成卡"
+        );
+        assert!(
+            model_card(ModelId::CohereTranscribeNanoInt8).is_none(),
+            "Nano 量化版是 Nano 那张卡的规格，不单独成卡"
         );
     }
 

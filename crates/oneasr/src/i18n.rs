@@ -2380,12 +2380,13 @@ pub fn setup_download_models(size: &str) -> String {
 /// 版本规格在界面上的标签：内部 tag 是 int8，页面展示一律写作「量化」。
 pub fn variant_display_tag(variant: ModelId, lang: UiLang) -> &'static str {
     match variant {
-        ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8 => {
-            match lang {
-                UiLang::Zh => "量化",
-                UiLang::En => "Quantized",
-            }
-        }
+        ModelId::Qwen3Asr06BInt8
+        | ModelId::Qwen3Asr17BInt8
+        | ModelId::CohereTranscribe2BInt8
+        | ModelId::CohereTranscribeNanoInt8 => match lang {
+            UiLang::Zh => "量化",
+            UiLang::En => "Quantized",
+        },
         _ => variant.variant_tag().unwrap_or_default(),
     }
 }
@@ -2394,7 +2395,10 @@ pub fn variant_display_tag(variant: ModelId, lang: UiLang) -> &'static str {
 /// 其余模型与 core 的短标签一致（专有名词跨语言同形）。
 pub fn short_label_in(id: ModelId, lang: UiLang) -> String {
     match id {
-        ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8 => {
+        ModelId::Qwen3Asr06BInt8
+        | ModelId::Qwen3Asr17BInt8
+        | ModelId::CohereTranscribe2BInt8
+        | ModelId::CohereTranscribeNanoInt8 => {
             let base = id.asr_base().short_label();
             match lang {
                 UiLang::Zh => format!("{base} 量化"),
@@ -2409,15 +2413,21 @@ pub fn short_label(id: ModelId) -> String {
     short_label_in(id, ui_lang())
 }
 
-/// 规格切换的标题：Qwen 与 Cohere 2.0 共用「使用量化版」。
+/// 规格切换的标题：Qwen 与 Cohere 共用「使用量化版」。
 pub fn setup_variant_label(variant: ModelId) -> String {
     match (variant, ui_lang()) {
         (
-            ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8,
+            ModelId::Qwen3Asr06BInt8
+            | ModelId::Qwen3Asr17BInt8
+            | ModelId::CohereTranscribe2BInt8
+            | ModelId::CohereTranscribeNanoInt8,
             UiLang::Zh,
         ) => "使用量化版".to_owned(),
         (
-            ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8,
+            ModelId::Qwen3Asr06BInt8
+            | ModelId::Qwen3Asr17BInt8
+            | ModelId::CohereTranscribe2BInt8
+            | ModelId::CohereTranscribeNanoInt8,
             UiLang::En,
         ) => "Use quantized".to_owned(),
         (_, UiLang::Zh) => format!("使用 {} 版", variant.variant_tag().unwrap_or_default()),
@@ -3080,6 +3090,7 @@ mod tests {
             ModelId::Qwen3Asr06BInt8,
             ModelId::Qwen3Asr17BInt8,
             ModelId::CohereTranscribe2BInt8,
+            ModelId::CohereTranscribeNanoInt8,
         ] {
             assert_eq!(variant_display_tag(id, UiLang::Zh), "量化", "{id:?}");
             assert_eq!(variant_display_tag(id, UiLang::En), "Quantized", "{id:?}");
@@ -3308,6 +3319,14 @@ mod tests {
         assert_eq!(
             short_label_in(ModelId::CohereTranscribe2BInt8, UiLang::En),
             "Cohere 2B Quantized"
+        );
+        assert_eq!(
+            short_label_in(ModelId::CohereTranscribeNanoInt8, UiLang::Zh),
+            "Cohere Nano 量化"
+        );
+        assert_eq!(
+            short_label_in(ModelId::CohereTranscribeNanoInt8, UiLang::En),
+            "Cohere Nano Quantized"
         );
         assert_eq!(
             short_label_in(ModelId::Qwen3Asr17BInt8, UiLang::Zh),

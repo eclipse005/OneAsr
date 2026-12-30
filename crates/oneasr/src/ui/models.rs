@@ -671,9 +671,10 @@ pub(crate) fn variant_choices(
         .map(|id| crate::i18n::variant_display_tag(id, lang))
         .unwrap_or_default();
     let second = match base.with_variant(true) {
-        ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8 => {
-            L::MODELS_HINT_INT8.get(lang)
-        }
+        ModelId::Qwen3Asr06BInt8
+        | ModelId::Qwen3Asr17BInt8
+        | ModelId::CohereTranscribe2BInt8
+        | ModelId::CohereTranscribeNanoInt8 => L::MODELS_HINT_INT8.get(lang),
         _ => "",
     };
     (

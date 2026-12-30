@@ -445,6 +445,10 @@ fn cohere_nano_is_its_own_card_and_standard_switches_to_quantized(cx: &mut TestA
         !ModelId::asr_choices().contains(&ModelId::CohereTranscribe2BInt8),
         "量化版不单独成卡，是 2.0 卡上的切换项"
     );
+    assert!(
+        !ModelId::asr_choices().contains(&ModelId::CohereTranscribeNanoInt8),
+        "Nano 量化版不单独成卡，是 Nano 卡上的切换项"
+    );
 
     cx.update(|cx| {
         app.update(cx, |app, cx| {
@@ -918,11 +922,16 @@ fn models_asr_card_footers_share_the_row_baseline(cx: &mut TestAppContext) {
             let nano_opts = window
                 .find("models-asr-options-cohere-transcribe-2.0-nano")
                 .bounds();
+            let fluid_opts = window
+                .find("models-asr-options-fluid-speech-pro")
+                .bounds();
             assert!(
-                f32::from(cohere_opts.size.height) > f32::from(nano_opts.size.height) + 8.0,
-                "{label}：Cohere 2.0 的规格行必须让选项区比 Nano 高，而不是把 Nano 选项区拉高：cohere={:?} nano={:?}",
+                f32::from(cohere_opts.size.height) > f32::from(fluid_opts.size.height) + 8.0
+                    && f32::from(nano_opts.size.height) > f32::from(fluid_opts.size.height) + 8.0,
+                "{label}：Cohere 2.0 与 Nano 的规格行必须让选项区比 Fluid 高，而不是把 Fluid 选项区拉高：cohere={:?} nano={:?} fluid={:?}",
                 cohere_opts.size.height,
-                nano_opts.size.height
+                nano_opts.size.height,
+                fluid_opts.size.height
             );
             let nano_footer = window
                 .find("models-footer-cohere-transcribe-2.0-nano")
