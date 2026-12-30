@@ -17,14 +17,16 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
-use oneasr_core::subtitle::burn::{BurnCaps, BurnError};
+use oneasr_core::subtitle::burn::{
+    BurnCaps, BurnEncoder, BurnError, BurnOutcome, BurnOutputMode, BurnPhase, BurnProgress,
+};
 use oneasr_core::subtitle::presets::{
     DEFAULT_STYLE_PRESET_ID, ResolvedStylePreset, UserStylePresetStore, builtin_preset_ref,
     resolve_style_preset, user_preset_ref,
@@ -120,8 +122,94 @@ pub(crate) struct LinkedVideo {
 }
 
 pub(crate) struct BurnRun {
+    pub(crate) job_id: u64,
     pub(crate) output: PathBuf,
     pub(crate) cancel: Arc<AtomicBool>,
+    pub(crate) progress: Option<f32>,
+    pub(crate) phase: BurnPhase,
+    pub(crate) encoder: Option<BurnEncoder>,
+    pub(crate) samples: Vec<(Instant, f32)>,
+}
+
+impl BurnRun {
+    pub(crate) fn new(job_id: u64, output: PathBuf, cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            job_id,
+            output,
+            cancel,
+            progress: None,
+            phase: BurnPhase::Encoding,
+            encoder: None,
+            samples: Vec::new(),
+        }
+    }
+
+    pub(crate) fn apply_progress(&mut self, progress: BurnProgress, now: Instant) {
+        match progress.phase {
+            BurnPhase::RetryingCpu => {
+                self.phase = BurnPhase::RetryingCpu;
+                self.encoder = Some(progress.encoder);
+                self.progress = None;
+                self.samples.clear();
+            }
+            BurnPhase::Saving => {
+                self.phase = BurnPhase::Saving;
+                self.encoder = Some(progress.encoder);
+                self.progress = progress
+                    .fraction
+                    .or(self.progress)
+                    .map(|p| p.clamp(0.0, 0.99));
+                self.samples.clear();
+            }
+            BurnPhase::Encoding => {
+                let restarted = matches!(self.phase, BurnPhase::RetryingCpu)
+                    || self.encoder.is_some_and(|prev| prev != progress.encoder)
+                    || matches!(
+                        (self.progress, progress.fraction),
+                        (Some(prev), Some(next)) if next + 1e-4 < prev
+                    );
+                if restarted {
+                    self.samples.clear();
+                }
+                self.phase = BurnPhase::Encoding;
+                self.encoder = Some(progress.encoder);
+                self.progress = progress.fraction.map(|f| f.clamp(0.0, 0.99));
+                if let Some(within) = self.progress
+                    && !self
+                        .samples
+                        .last()
+                        .is_some_and(|&(at, prev)| at == now && (prev - within).abs() < 1e-6)
+                {
+                    self.samples.push((now, within));
+                    const MAX_SAMPLES: usize = 16;
+                    if self.samples.len() > MAX_SAMPLES {
+                        self.samples.remove(0);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn eta(&self) -> Option<Duration> {
+        if self.phase != BurnPhase::Encoding {
+            return None;
+        }
+        let within = self.progress?;
+        if within < 0.05 || self.samples.len() < 2 {
+            return None;
+        }
+        let (first_at, first_within) = self.samples.first()?;
+        let (last_at, last_within) = self.samples.last()?;
+        let elapsed = last_at.saturating_duration_since(*first_at);
+        let delta = (last_within - first_within) as f64;
+        if elapsed.as_secs_f64() < 0.25 || delta <= 0.0 {
+            return None;
+        }
+        let rate = delta / elapsed.as_secs_f64();
+        Some(Duration::from_secs_f64(
+            ((1.0 - within as f64) / rate).max(0.0),
+        ))
+    }
 }
 
 pub(crate) struct FontSuggestState {
@@ -400,6 +488,7 @@ pub(crate) struct SubtitleStyleState {
     pub(crate) frame_loading: bool,
     pub(crate) frame_error: bool,
     pub(crate) burn: Option<BurnRun>,
+    pub(crate) next_burn_job_id: u64,
 }
 
 impl SubtitleStyleState {
@@ -477,6 +566,7 @@ impl Default for SubtitleStyleState {
             frame_loading: false,
             frame_error: false,
             burn: None,
+            next_burn_job_id: 0,
         }
     }
 }
@@ -3359,7 +3449,12 @@ impl OneAsrApp {
         if self.subtitle_edit.is_some() {
             return;
         }
-        let Some(video) = self.subtitle_style.video.as_ref().map(|v| v.path.clone()) else {
+        let Some((video, duration_sec)) = self
+            .subtitle_style
+            .video
+            .as_ref()
+            .map(|v| (v.path.clone(), v.duration_sec))
+        else {
             self.notice = Some(Notice::warn(t(L::SE_BURN_NO_VIDEO)));
             cx.notify();
             return;
@@ -3375,15 +3470,14 @@ impl OneAsrApp {
             cx.notify();
             return;
         };
-        // 选中的 ffmpeg 压制能力不足时在这里明确拦下（无 libx264 只挡硬压，
+        // 选中的视频组件压制能力不足时在这里明确拦下（无 H.264 编码器只挡硬压，
         // 普通预览照常），不把半路映射的失败留给子进程报错。
-        if !self.burn_caps().is_some_and(|caps| caps.ready())
-            && let Some(reason) = self.burn_block_reason()
-        {
+        let Some(caps) = self.burn_caps().filter(|caps| caps.ready()) else {
+            let reason = self.burn_block_reason().unwrap_or(t(L::SE_FFMPEG_MISSING));
             self.notice = Some(Notice::error(reason));
             cx.notify();
             return;
-        }
+        };
         let cues = self.style_cues_snapshot();
         if cues.iter().all(|cue| cue.text.trim().is_empty()) {
             self.notice = Some(Notice::warn(t(L::SE_BURN_NO_CUES)));
@@ -3396,27 +3490,53 @@ impl OneAsrApp {
             dir.is_dir().then_some(dir)
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        self.subtitle_style.burn = Some(BurnRun {
-            output: output.clone(),
-            cancel: cancel.clone(),
-        });
+        self.subtitle_style.next_burn_job_id = self.subtitle_style.next_burn_job_id.wrapping_add(1);
+        let job_id = self.subtitle_style.next_burn_job_id;
+        self.subtitle_style.burn = Some(BurnRun::new(job_id, output.clone(), cancel.clone()));
         let tx = self.tx.clone();
         cx.background_executor()
             .spawn(async move {
                 let cancelled_flag = cancel.clone();
-                let result = oneasr_core::subtitle::burn::burn_mp4_with_fonts(
+                let mut last_emit: Option<(Instant, BurnPhase, BurnEncoder, Option<f32>)> = None;
+                let tx_progress = tx.clone();
+                let mut on_progress = |progress: BurnProgress| {
+                    let now = Instant::now();
+                    let should_emit = match last_emit {
+                        None => true,
+                        Some((prev_at, prev_phase, prev_enc, prev_frac)) => {
+                            prev_phase != progress.phase
+                                || prev_enc != progress.encoder
+                                || now.saturating_duration_since(prev_at)
+                                    >= Duration::from_millis(150)
+                                || match (prev_frac, progress.fraction) {
+                                    (Some(a), Some(b)) => (b - a).abs() >= 0.005,
+                                    (a, b) => a.is_some() != b.is_some(),
+                                }
+                        }
+                    };
+                    if should_emit {
+                        last_emit =
+                            Some((now, progress.phase, progress.encoder, progress.fraction));
+                        let _ = tx_progress.send(Msg::StyleBurnProgress { job_id, progress });
+                    }
+                };
+                let result = oneasr_core::subtitle::burn::burn_mp4_with_options(
                     &ffmpeg,
+                    caps,
                     &video,
                     &ass_text,
-                    &output,
+                    BurnOutputMode::Manual(&output),
                     fonts_dir.as_deref(),
+                    duration_sec,
                     &move || cancelled_flag.load(Ordering::Relaxed),
+                    &mut on_progress,
                 )
                 .map_err(|err| match err {
                     BurnError::Cancelled => "cancelled".to_string(),
                     BurnError::Failed(msg) | BurnError::Io(msg) => msg,
                 });
                 let _ = tx.send(Msg::StyleBurnDone {
+                    job_id,
                     output: output.clone(),
                     result,
                 });
@@ -3425,15 +3545,42 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    pub(crate) fn on_burn_done(
+    pub(crate) fn on_burn_progress(
         &mut self,
-        output: PathBuf,
-        result: Result<(), String>,
+        job_id: u64,
+        progress: BurnProgress,
         cx: &mut Context<Self>,
     ) {
+        let Some(run) = self
+            .subtitle_style
+            .burn
+            .as_mut()
+            .filter(|run| run.job_id == job_id)
+        else {
+            return;
+        };
+        run.apply_progress(progress, Instant::now());
+        cx.notify();
+    }
+
+    pub(crate) fn on_burn_done(
+        &mut self,
+        job_id: u64,
+        output: PathBuf,
+        result: Result<BurnOutcome, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .subtitle_style
+            .burn
+            .as_ref()
+            .is_none_or(|run| run.job_id != job_id)
+        {
+            return;
+        }
         self.subtitle_style.burn = None;
         match result {
-            Ok(()) => {
+            Ok(_) => {
                 let _ = output;
                 self.notice = Some(Notice::ok(t(L::SE_BURN_DONE)));
             }
@@ -3514,7 +3661,7 @@ impl OneAsrApp {
         match self.subtitle_style.caps {
             CapsState::Unknown | CapsState::Checking => Some(t(L::SE_FFMPEG_CHECKING)),
             CapsState::Ready(caps) if !caps.has_ass_filter => Some(t(L::SE_FFMPEG_NO_ASS)),
-            CapsState::Ready(caps) if !caps.has_libx264 => Some(t(L::SE_FFMPEG_NO_X264)),
+            CapsState::Ready(caps) if !caps.has_any_h264_encoder() => Some(t(L::SE_FFMPEG_NO_X264)),
             CapsState::Ready(_) => None,
         }
     }

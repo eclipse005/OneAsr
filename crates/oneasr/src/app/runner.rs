@@ -82,8 +82,16 @@ impl RunProgress {
             self.stage_started = now;
             self.stage_seen = now;
             self.samples.clear();
-        } else if chunk != self.chunk {
-            self.stage_seen = now;
+        } else {
+            if chunk != self.chunk {
+                self.stage_seen = now;
+            }
+            if let (Some((prev_done, _)), Some((next_done, _))) = (self.audio, audio)
+                && next_done + 1e-6 < prev_done
+            {
+                // 压制回退 CPU 会从 0 秒重新编码：清掉旧速率样本避免算出负/虚高 ETA。
+                self.samples.clear();
+            }
         }
         self.label = label;
         self.chunk = chunk;
@@ -140,6 +148,14 @@ impl RunProgress {
     }
 
     pub(crate) fn text(&self) -> String {
+        if self.stage == "burning"
+            && let Some((done, total)) = self.audio
+            && total.is_finite()
+            && total > 0.0
+        {
+            let pct = ((done / total).clamp(0.0, 0.99) * 100.0).floor() as u32;
+            return format!("{} · {pct}%", self.label);
+        }
         crate::app::worker::stage_text(&self.label, self.chunk)
     }
 }
@@ -867,6 +883,10 @@ impl RunnerState {
                 self.note_stage(stage, label, chunk, audio);
                 (None, AppEffects::notify())
             }
+            RunEvent::Status { text } => {
+                self.note_status(&text);
+                (None, AppEffects::notify())
+            }
             RunEvent::Notice { text } => {
                 self.note_notice(&text);
                 // 仅保留导出/压制收尾阶段的告警作任务完成提示；
@@ -996,11 +1016,24 @@ impl RunnerState {
             None => {
                 let mut progress = RunProgress::new(label, stage, chunk, now);
                 progress.audio = audio;
+                progress.push_sample(now);
                 self.progress = Some(progress);
             }
         }
         let within = self.progress.as_ref().and_then(|p| p.stage_ratio());
         self.fraction = progress_fraction(&self.plan, self.fraction, stage, within);
+    }
+
+    fn note_status(&mut self, text: &str) {
+        let mut progress = self
+            .progress
+            .take()
+            .unwrap_or_else(|| RunProgress::new(text.to_owned(), "unknown", None, Instant::now()));
+        progress.label = text.to_owned();
+        progress.chunk = None;
+        progress.audio = None;
+        progress.samples.clear();
+        self.progress = Some(progress);
     }
 
     fn note_notice(&mut self, text: &str) {
@@ -2110,6 +2143,87 @@ mod tests {
                 .iter()
                 .any(|b| b.stage == "burning")
         );
+    }
+
+    #[test]
+    fn burning_status_is_transient_and_audio_regression_resets_eta_samples() {
+        let mut runner = RunnerState::default();
+        let mut queue = QueueState::default();
+        let mut row = Task::from_path("video.mp4", "zh");
+        row.status = TaskStatus::Processing;
+        let id = row.id.clone();
+        queue.tasks.push(row);
+
+        let started = runner.session.try_start(&id).expect("start");
+        runner.running_id = Some(id);
+        runner.plan = super::plan_bands_for(
+            &Settings {
+                output_burn_mp4: true,
+                ..Settings::default()
+            },
+            true,
+            false,
+        );
+        let (tx, _rx) = std::sync::mpsc::channel();
+
+        let _ = runner.on_worker_msg(
+            crate::app::worker::WorkerMsg::Job {
+                job_id: started.job_id,
+                event: RunEvent::Stage {
+                    stage: "burning",
+                    label: "导出字幕视频".into(),
+                    chunk: None,
+                    audio: Some((50.0, 100.0)),
+                },
+            },
+            &mut queue,
+            &Settings::default(),
+            &HotwordStore::default(),
+            &tx,
+        );
+        assert_eq!(runner.progress().as_deref(), Some("导出字幕视频 · 50%"));
+        let mid_fraction = runner.fraction().expect("burning fraction");
+        assert_eq!(runner.progress.as_ref().unwrap().samples.len(), 1);
+
+        let (_, status_fx) = runner.on_worker_msg(
+            crate::app::worker::WorkerMsg::Job {
+                job_id: started.job_id,
+                event: RunEvent::Status {
+                    text: "硬件加速暂不可用，正在改用 CPU 重新导出".into(),
+                },
+            },
+            &mut queue,
+            &Settings::default(),
+            &HotwordStore::default(),
+            &tx,
+        );
+        assert!(
+            status_fx.notice.is_none(),
+            "瞬时状态不能弹 toast 或冒充告警"
+        );
+        assert!(runner.last_run_warning.is_none());
+        assert_eq!(
+            runner.progress().as_deref(),
+            Some("硬件加速暂不可用，正在改用 CPU 重新导出")
+        );
+        assert!(runner.progress.as_ref().unwrap().samples.is_empty());
+        assert_eq!(runner.fraction(), Some(mid_fraction));
+
+        // 模拟同一阶段直接发生音频秒数回退（不经过 Status），也必须清空样本但保持总进度单调。
+        runner.note_stage("burning", "导出字幕视频".into(), None, Some((60.0, 100.0)));
+        assert_eq!(runner.progress.as_ref().unwrap().samples.len(), 1);
+        runner.note_stage("burning", "导出字幕视频".into(), None, Some((70.0, 100.0)));
+        assert_eq!(runner.progress.as_ref().unwrap().samples.len(), 2);
+        let high_fraction = runner.fraction().expect("high fraction");
+        runner.note_stage("burning", "导出字幕视频".into(), None, Some((2.0, 100.0)));
+        assert_eq!(
+            runner.progress.as_ref().unwrap().samples.len(),
+            1,
+            "回退后旧样本必须清掉，只保留新起点的 1 个样本"
+        );
+        assert_eq!(runner.remaining(), None);
+        assert_eq!(runner.fraction(), Some(high_fraction));
+        assert_eq!(runner.progress().as_deref(), Some("导出字幕视频 · 2%"));
     }
 
     #[test]

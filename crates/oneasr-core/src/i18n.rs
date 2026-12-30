@@ -358,9 +358,9 @@ pub fn align_chunks_fallback_more(extra: usize, total: usize) -> String {
 
 pub fn burn_skipped_txt_only() -> String {
     match ui_lang() {
-        UiLang::Zh => "未导出带时间轴的字幕格式，已跳过自动压制字幕视频（TXT 已保留）".into(),
+        UiLang::Zh => "未导出带时间轴的字幕格式，已跳过自动导出字幕视频（TXT 已保留）".into(),
         UiLang::En => {
-            "No timed subtitle format was exported; skipped burning subtitles into MP4 (TXT preserved)"
+            "No timed subtitle format was exported; skipped subtitled video export (TXT preserved)"
                 .into()
         }
     }
@@ -368,29 +368,40 @@ pub fn burn_skipped_txt_only() -> String {
 
 pub fn burn_skipped_no_cues() -> String {
     match ui_lang() {
-        UiLang::Zh => "没有可压制的字幕条目，已跳过压制视频（已导出字幕不受影响）".into(),
+        UiLang::Zh => "没有可导出的字幕条目，已跳过导出视频（已导出字幕不受影响）".into(),
         UiLang::En => {
-            "No subtitle cues to burn; skipped MP4 burn-in (exported subtitles preserved)".into()
+            "No subtitle cues to export; skipped video export (exported subtitles preserved)".into()
         }
     }
 }
 
 pub fn burn_ffmpeg_unavailable() -> String {
     match ui_lang() {
-        UiLang::Zh => {
-            "未找到支持字幕压制（libass + libx264）的 ffmpeg，已跳过压制（字幕已正常导出）".into()
-        }
+        UiLang::Zh => "当前环境暂不支持导出字幕视频，已跳过（字幕文件已正常保存）".into(),
         UiLang::En => {
-            "No ffmpeg with libass + libx264 was found; skipped MP4 burn-in (subtitles were exported)"
-                .into()
+            "Video export isn't available right now; skipped (subtitle files were saved)".into()
         }
     }
 }
 
-pub fn burn_auto_failed(reason: &str) -> String {
+pub fn burn_retrying_cpu() -> String {
     match ui_lang() {
-        UiLang::Zh => format!("字幕视频压制失败（字幕文件已正常导出）: {reason}"),
-        UiLang::En => format!("Subtitle burn-in failed (subtitle files were exported): {reason}"),
+        UiLang::Zh => "硬件加速暂不可用，正在改用 CPU 重新导出".into(),
+        UiLang::En => "Hardware acceleration unavailable; retrying on CPU".into(),
+    }
+}
+
+pub fn burn_saving() -> String {
+    match ui_lang() {
+        UiLang::Zh => "正在保存视频".into(),
+        UiLang::En => "Saving video".into(),
+    }
+}
+
+pub fn burn_auto_failed() -> String {
+    match ui_lang() {
+        UiLang::Zh => "字幕视频导出失败，字幕文件已保留。".into(),
+        UiLang::En => "Subtitled video export failed. Subtitle files were saved.".into(),
     }
 }
 

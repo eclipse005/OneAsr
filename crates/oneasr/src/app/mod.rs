@@ -251,9 +251,15 @@ pub enum Msg {
         caps: Option<oneasr_core::subtitle::burn::BurnCaps>,
     },
 
+    StyleBurnProgress {
+        job_id: u64,
+        progress: oneasr_core::subtitle::burn::BurnProgress,
+    },
+
     StyleBurnDone {
+        job_id: u64,
         output: PathBuf,
-        result: Result<(), String>,
+        result: Result<oneasr_core::subtitle::burn::BurnOutcome, String>,
     },
 
     SubtitleSavePicked(Option<PathBuf>),
@@ -1327,8 +1333,15 @@ impl OneAsrApp {
                     self.style_video_ready(info, ffmpeg, caps, cx);
                 }
             }
-            Msg::StyleBurnDone { output, result } => {
-                self.on_burn_done(output, result, cx);
+            Msg::StyleBurnProgress { job_id, progress } => {
+                self.on_burn_progress(job_id, progress, cx);
+            }
+            Msg::StyleBurnDone {
+                job_id,
+                output,
+                result,
+            } => {
+                self.on_burn_done(job_id, output, result, cx);
             }
             Msg::HistoryDirPicked {
                 path,

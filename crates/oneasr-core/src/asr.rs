@@ -157,8 +157,8 @@ impl AsrStage {
             (Self::Aligning, UiLang::En) => "Aligning",
             (Self::Exporting, UiLang::Zh) => "导出字幕",
             (Self::Exporting, UiLang::En) => "Exporting subtitles",
-            (Self::Burning, UiLang::Zh) => "压制字幕",
-            (Self::Burning, UiLang::En) => "Burning subtitles",
+            (Self::Burning, UiLang::Zh) => "导出字幕视频",
+            (Self::Burning, UiLang::En) => "Exporting subtitled video",
         }
     }
 
@@ -186,6 +186,8 @@ pub struct StageUpdate {
     pub audio: Option<(f64, f64)>,
 
     pub warning: Option<String>,
+    /// 瞬时状态说明（如硬件加速回退 CPU、正在保存视频），不当作任务完成后的告警保留。
+    pub status: Option<String>,
 }
 
 impl StageUpdate {
@@ -195,6 +197,7 @@ impl StageUpdate {
             chunk: None,
             audio: None,
             warning: None,
+            status: None,
         }
     }
 
@@ -204,6 +207,17 @@ impl StageUpdate {
             chunk: Some((current, total)),
             audio: None,
             warning: None,
+            status: None,
+        }
+    }
+
+    pub fn with_audio(stage: AsrStage, audio_done_sec: f64, audio_total_sec: f64) -> Self {
+        Self {
+            stage,
+            chunk: None,
+            audio: Some((audio_done_sec, audio_total_sec)),
+            warning: None,
+            status: None,
         }
     }
 
@@ -219,11 +233,17 @@ impl StageUpdate {
             chunk: Some((current, total)),
             audio: Some((audio_done_sec, audio_total_sec)),
             warning: None,
+            status: None,
         }
     }
 
     pub fn with_warning(mut self, message: impl Into<String>) -> Self {
         self.warning = Some(message.into());
+        self
+    }
+
+    pub fn with_status(mut self, message: impl Into<String>) -> Self {
+        self.status = Some(message.into());
         self
     }
 
@@ -986,6 +1006,7 @@ struct BurnPlan {
     stem: String,
     ass_text: String,
     fonts_dir: Option<PathBuf>,
+    duration_sec: Option<f64>,
 }
 
 struct ProgressSink<'a> {
@@ -3343,30 +3364,37 @@ impl<'a> Pipeline<'a> {
             stem: stem.to_owned(),
             ass_text,
             fonts_dir,
+            duration_sec: info.duration_sec,
         }))
     }
 
     fn run_burn_plan(&self, plan: Option<BurnPlan>, work: &mut WorkStore) -> Result<(), AsrError> {
-        self.run_burn_plan_with(plan, work, |burn, cancelled| {
+        self.run_burn_plan_with(plan, work, |burn, cancelled, on_progress| {
             let Some(cand) = crate::subtitle::burn::resolve_video_ffmpeg() else {
                 return Err(crate::subtitle::burn::BurnError::Failed(
                     i18n::burn_ffmpeg_unavailable(),
                 ));
             };
-            if !cand.caps.is_some_and(|c| c.ready()) {
+            let Some(caps) = cand.caps.filter(|c| c.ready()) else {
                 return Err(crate::subtitle::burn::BurnError::Failed(
                     i18n::burn_ffmpeg_unavailable(),
                 ));
-            }
-            crate::subtitle::burn::burn_mp4_no_clobber(
+            };
+            crate::subtitle::burn::burn_mp4_with_options(
                 &cand.path,
+                caps,
                 &burn.video,
                 &burn.ass_text,
-                &burn.out_dir,
-                &burn.stem,
+                crate::subtitle::burn::BurnOutputMode::AutoNoClobber {
+                    dir: &burn.out_dir,
+                    stem: &burn.stem,
+                },
                 burn.fonts_dir.as_deref(),
+                burn.duration_sec,
                 cancelled,
+                on_progress,
             )
+            .map(|out| out.output_path)
         })
     }
 
@@ -3377,6 +3405,7 @@ impl<'a> Pipeline<'a> {
         burner: impl FnOnce(
             &BurnPlan,
             &dyn Fn() -> bool,
+            &mut dyn FnMut(crate::subtitle::burn::BurnProgress),
         ) -> Result<PathBuf, crate::subtitle::burn::BurnError>,
     ) -> Result<(), AsrError> {
         let Some(plan) = plan else {
@@ -3386,7 +3415,49 @@ impl<'a> Pipeline<'a> {
         self.emit(StageUpdate::new(AsrStage::Burning));
         let burn_t = std::time::Instant::now();
         let is_cancelled = || self.cancel.is_cancelled();
-        let outcome = burner(&plan, &is_cancelled);
+        let mut last_emit: Option<(std::time::Instant, f32)> = None;
+        let mut need_resume_stage = false;
+        let mut on_progress = |p: crate::subtitle::burn::BurnProgress| match p.phase {
+            crate::subtitle::burn::BurnPhase::RetryingCpu => {
+                last_emit = None;
+                need_resume_stage = true;
+                self.emit(
+                    StageUpdate::new(AsrStage::Burning).with_status(i18n::burn_retrying_cpu()),
+                );
+            }
+            crate::subtitle::burn::BurnPhase::Saving => {
+                last_emit = None;
+                need_resume_stage = false;
+                self.emit(StageUpdate::new(AsrStage::Burning).with_status(i18n::burn_saving()));
+            }
+            crate::subtitle::burn::BurnPhase::Encoding => {
+                if let Some(dur) = p.duration_sec.filter(|d| d.is_finite() && *d > 0.0) {
+                    let frac = (p.out_sec / dur).clamp(0.0, 0.99) as f32;
+                    let now = std::time::Instant::now();
+                    let should_emit = match last_emit {
+                        None => true,
+                        Some((prev_at, prev_frac)) => {
+                            now.saturating_duration_since(prev_at)
+                                >= std::time::Duration::from_millis(150)
+                                || (frac - prev_frac).abs() >= 0.005
+                        }
+                    };
+                    if should_emit {
+                        last_emit = Some((now, frac));
+                        need_resume_stage = false;
+                        self.emit(StageUpdate::with_audio(
+                            AsrStage::Burning,
+                            p.out_sec.min(dur * 0.99),
+                            dur,
+                        ));
+                    }
+                } else if need_resume_stage {
+                    need_resume_stage = false;
+                    self.emit(StageUpdate::new(AsrStage::Burning));
+                }
+            }
+        };
+        let outcome = burner(&plan, &is_cancelled, &mut on_progress);
         work.add_stage_ms(AsrStage::Burning.key(), ms_of(burn_t));
         match outcome {
             Ok(path) => {
@@ -3405,7 +3476,7 @@ impl<'a> Pipeline<'a> {
                 let warning = if msg == i18n::burn_ffmpeg_unavailable() {
                     msg
                 } else {
-                    i18n::burn_auto_failed(&msg)
+                    i18n::burn_auto_failed()
                 };
                 self.emit(StageUpdate::new(AsrStage::Burning).with_warning(warning));
                 self.cancel.check()?;
@@ -4599,17 +4670,19 @@ mod tests {
         std::fs::write(&srt, b"keep").unwrap();
         let mut work =
             WorkStore::open(&dir, &srt, crate::task::TaskKind::Transcribe, &settings).unwrap();
-        let err_res = pipeline.run_burn_plan_with(Some(plan), &mut work, |_, _| {
+        let err_res = pipeline.run_burn_plan_with(Some(plan), &mut work, |_, _, _| {
             Err(crate::subtitle::burn::BurnError::Failed("x264 boom".into()))
         });
         assert!(err_res.is_ok(), "burn failure must not fail the task");
         assert!(srt.is_file(), "exported SRT must survive burn failure");
+        let recorded = warnings.lock().unwrap();
         assert!(
-            warnings
-                .lock()
-                .unwrap()
+            recorded
                 .iter()
-                .any(|(stage, msg)| *stage == AsrStage::Burning && msg.contains("x264 boom"))
+                .any(|(stage, msg)| *stage == AsrStage::Burning
+                    && msg == &i18n::burn_auto_failed()
+                    && !msg.contains("x264 boom")),
+            "自动导出失败提示须对用户友好且不泄露底层报错: {recorded:?}"
         );
 
         // 4. 压制被取消必须透传 Cancelled。
@@ -4627,7 +4700,7 @@ mod tests {
                 |_| video_ok,
             )
             .unwrap();
-        let cancel_res = pipeline.run_burn_plan_with(plan2, &mut work, |_, _| {
+        let cancel_res = pipeline.run_burn_plan_with(plan2, &mut work, |_, _, _| {
             Err(crate::subtitle::burn::BurnError::Cancelled)
         });
         assert!(matches!(cancel_res, Err(AsrError::Cancelled)));

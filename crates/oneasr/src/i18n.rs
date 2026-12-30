@@ -545,7 +545,7 @@ pub mod L {
         "当前格式不保存样式，导出 ASS 才保留局部样式",
         "This format does not store styles; export ASS to keep local styles",
     );
-    pub const SE_STYLE_TOGGLE: Str = Str::new("样式与压制", "Style & burn-in");
+    pub const SE_STYLE_TOGGLE: Str = Str::new("样式与导出", "Style & export");
     pub const SE_STYLE_TITLE: Str = Str::new("字幕样式", "Subtitle style");
     pub const SE_APPEARANCE: Str = Str::new("外观与效果", "Appearance");
     pub const SE_LAYOUT: Str = Str::new("位置与边距", "Position");
@@ -680,37 +680,42 @@ pub mod L {
     pub const SE_SEEK_FWD: Str = Str::new("前进 5 秒", "Forward 5 seconds");
     pub const SE_FRAME_LOADING: Str = Str::new("正在载入当前帧…", "Loading current frame…");
     pub const SE_FRAME_FAILED: Str = Str::new("当前帧载入失败", "Could not load the frame");
-    pub const SE_FFMPEG_CHECKING: Str = Str::new("正在检测本机 ffmpeg…", "Checking for ffmpeg…");
+    pub const SE_FFMPEG_CHECKING: Str =
+        Str::new("正在检查视频导出环境…", "Checking video export support…");
     pub const SE_FFMPEG_MISSING: Str = Str::new(
-        "未找到系统 ffmpeg（需要带 libass 与 libx264 的完整版，PATH 中搜索）",
-        "No system ffmpeg found (needs libass + libx264; searched on PATH)",
+        "当前环境暂不支持导出字幕视频",
+        "Video export is not available on this device",
     );
     pub const SE_FFMPEG_NO_ASS: Str = Str::new(
-        "系统 ffmpeg 缺少 ass 滤镜（libass），无法烧字幕",
-        "System ffmpeg has no ass filter (libass); cannot burn subtitles",
+        "当前视频组件不支持字幕画面合成，无法导出字幕视频",
+        "The video component cannot render subtitles into video",
     );
     pub const SE_FFMPEG_NO_X264: Str = Str::new(
-        "系统 ffmpeg 缺少 libx264 编码器，无法输出 MP4",
-        "System ffmpeg has no libx264 encoder; cannot write MP4",
+        "当前视频组件不支持导出视频",
+        "The video component cannot export video",
     );
-    pub const SE_FFMPEG_READY: Str = Str::new(
-        "系统 ffmpeg 可用（libass + libx264）",
-        "System ffmpeg ready (libass + libx264)",
+    pub const SE_FFMPEG_READY: Str = Str::new("可以导出视频", "Ready to export video");
+    pub const SE_BURN: Str = Str::new("导出字幕视频…", "Export subtitled video…");
+    pub const SE_BURN_RUNNING: Str = Str::new("正在导出视频", "Exporting video");
+    pub const SE_BURN_RETRYING_CPU: Str = Str::new(
+        "硬件加速暂不可用，正在改用 CPU 重新导出",
+        "Hardware acceleration unavailable; retrying on CPU",
     );
-    pub const SE_BURN: Str = Str::new("压制硬字幕 MP4…", "Burn hard subtitles (MP4)…");
-    pub const SE_BURN_RUNNING: Str = Str::new("正在压制…", "Burning…");
-    pub const SE_BURN_CANCEL: Str = Str::new("取消压制", "Cancel burn");
-    pub const SE_BURN_DONE: Str = Str::new("硬字幕已输出", "Hard-subtitled video written");
-    pub const SE_BURN_CANCELLED: Str = Str::new("压制已取消", "Burn cancelled");
-    pub const SE_BURN_FAILED: Str = Str::new("压制失败", "Burn failed");
+    pub const SE_BURN_SAVING: Str = Str::new("正在保存视频", "Saving video");
+    pub const SE_BURN_MODE_HW: Str = Str::new("硬件加速", "Hardware accelerated");
+    pub const SE_BURN_MODE_CPU: Str = Str::new("CPU", "CPU");
+    pub const SE_BURN_CANCEL: Str = Str::new("取消导出", "Cancel export");
+    pub const SE_BURN_DONE: Str = Str::new("字幕视频已导出", "Subtitled video exported");
+    pub const SE_BURN_CANCELLED: Str = Str::new("已取消导出", "Export cancelled");
+    pub const SE_BURN_FAILED: Str = Str::new("导出失败，请重试。", "Export failed. Try again.");
     pub const SE_BURN_BAD_EXT: Str = Str::new("输出必须是 MP4 文件", "Output must be an MP4 file");
     pub const SE_BURN_IS_SOURCE: Str = Str::new(
         "输出不能覆盖原视频，请换一个新文件名",
         "Output cannot overwrite the source video; pick a new name",
     );
     pub const SE_BURN_NO_DIR: Str = Str::new("输出目录不存在", "Output folder does not exist");
-    pub const SE_BURN_NO_VIDEO: Str = Str::new("先关联一个视频再压制", "Link a video first");
-    pub const SE_BURN_NO_CUES: Str = Str::new("字幕还没有可用的条目", "No cues to burn yet");
+    pub const SE_BURN_NO_VIDEO: Str = Str::new("先关联一个视频再导出", "Link a video first");
+    pub const SE_BURN_NO_CUES: Str = Str::new("字幕还没有可用的条目", "No cues to export yet");
     pub const SE_EXPORT_STYLED: Str =
         Str::new("导出 ASS（当前样式）…", "Export ASS (current style)…");
     pub const SE_OPEN_FONTS: Str = Str::new("浏览全部字体", "Browse all fonts");
@@ -915,16 +920,16 @@ pub mod L {
     pub const S_FORMATS: Str = Str::new("输出格式", "Formats");
     pub const S_ONE_FORMAT: Str =
         Str::new("至少保留一种输出格式", "Keep at least one output format");
-    pub const S_BURN_MP4: Str = Str::new("同时压制字幕视频", "Burn subtitles into MP4");
+    pub const S_BURN_MP4: Str = Str::new("同时导出字幕视频", "Export subtitled MP4");
     pub const S_HINT_BURN_MP4: Str = Str::new(
         "仅视频有效；另存带硬字幕的新 MP4，不覆盖原文件",
-        "Video only; writes a new hardsub MP4 without overwriting the source",
+        "Video only; saves a new subtitled MP4 without overwriting the source",
     );
     pub const S_DEFAULT_STYLE: Str = Str::new("默认字幕样式", "Default subtitle style");
     pub const S_EDIT_STYLE: Str = Str::new("去字幕编辑器调整", "Edit in Subtitle Editor");
     pub const S_BURN_UNAVAILABLE: Str = Str::new(
-        "当前 ffmpeg 缺少 libass 或 libx264，自动压制将被跳过（字幕仍会正常导出）",
-        "Current ffmpeg lacks libass or libx264; auto burn-in will be skipped (subtitles still export)",
+        "当前环境暂不支持自动导出字幕视频，字幕文件仍会正常导出。",
+        "Automatic video export is unavailable here. Subtitles still export normally.",
     );
     pub const S_POLISH: Str = Str::new("字幕美化", "Beautify subtitles");
     pub const S_HAN: Str = Str::new("中文字形", "Chinese script");
@@ -2646,6 +2651,13 @@ pub fn se_preset_label(id: &str) -> &'static str {
         "doc" => t(L::SE_PRESET_DOC),
         "vertical" => t(L::SE_PRESET_VERTICAL),
         _ => t(L::SE_PRESET_CLASSIC),
+    }
+}
+
+pub fn se_burn_progress_label(pct: Option<u32>, lang: UiLang) -> String {
+    match pct {
+        Some(p) => format!("{} · {p}%", L::SE_BURN_RUNNING.get(lang)),
+        None => L::SE_BURN_RUNNING.get(lang).to_owned(),
     }
 }
 

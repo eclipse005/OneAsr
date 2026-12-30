@@ -325,13 +325,28 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
     events.plan = transcribe_stage_plan(&settings, &export);
     let mut clock = StageClock::new();
     let t0 = Instant::now();
+    let mut last_stage_line: Option<String> = None;
     let mut sink = |update: StageUpdate| {
         clock.note(&update);
         events.note(&update);
         if let Some(w) = &update.warning {
             eprintln!("{}", i18n::cli_warn(w));
         }
-        eprintln!("{}", i18n::cli_stage(&update.label(i18n::ui_lang())));
+        let label = if let Some(status) = &update.status {
+            status.clone()
+        } else if update.stage == AsrStage::Burning
+            && let Some((done, total)) = update.audio
+            && total > 0.0
+        {
+            let pct = ((done / total).clamp(0.0, 0.99) * 100.0).round() as u32;
+            format!("{} · {pct}%", update.label(i18n::ui_lang()))
+        } else {
+            update.label(i18n::ui_lang())
+        };
+        if last_stage_line.as_deref() != Some(label.as_str()) {
+            last_stage_line = Some(label.clone());
+            eprintln!("{}", i18n::cli_stage(&label));
+        }
     };
     let result = process_media_file_with_export(
         &input_path,
@@ -462,6 +477,25 @@ fn stage_progress(plan: &[AsrStage], stage: AsrStage) -> Option<StageProgress> {
     Some(StageProgress { index, total, pct })
 }
 
+/// 压制阶段在 `done` 前一律从阶段起点按音频秒数插值并封顶 99%，
+/// 包括尚无音频秒数的首帧与未知时长任务，避免刚进入压制就误报 100%。
+fn stage_progress_for(
+    plan: &[AsrStage],
+    stage: AsrStage,
+    audio: Option<(f64, f64)>,
+) -> Option<StageProgress> {
+    let mut progress = stage_progress(plan, stage)?;
+    if stage == AsrStage::Burning {
+        let within = audio
+            .filter(|&(_, t)| t.is_finite() && t > 0.0)
+            .map(|(done, total_sec)| (done / total_sec).clamp(0.0, 0.99))
+            .unwrap_or(0.0);
+        let scaled = (((progress.index - 1) as f64 + within) / progress.total as f64) * 100.0;
+        progress.pct = (scaled.floor() as u32).min(99);
+    }
+    Some(progress)
+}
+
 /// 进度条的阶段表直接读管线的计划，不再自己判断一遍。
 fn transcribe_stage_plan(settings: &Settings, export: &ProcessExportOptions) -> Vec<AsrStage> {
     oneasr_core::PipelinePlan::for_transcribe(settings, export)
@@ -588,7 +622,7 @@ fn stage_note(
     if !plan.contains(&update.stage) {
         plan.push(update.stage);
     }
-    let event = stage_progress(plan, update.stage)
+    let event = stage_progress_for(plan, update.stage, audio_mark)
         .map(|progress| stage_event(update.stage, progress, mark, audio_mark));
     (event, Some((update.stage, mark, audio_mark)))
 }
@@ -1731,13 +1765,28 @@ fn run_align(args: &[String]) -> Result<(), i32> {
         timeline_json: timeline,
         timeline_cache: None,
     };
+    let mut last_stage_line: Option<String> = None;
     let mut sink = |update: StageUpdate| {
         clock.note(&update);
         events.note(&update);
         if let Some(w) = &update.warning {
             eprintln!("{}", i18n::cli_warn(w));
         }
-        eprintln!("{}", i18n::cli_stage(&update.label(i18n::ui_lang())));
+        let label = if let Some(status) = &update.status {
+            status.clone()
+        } else if update.stage == AsrStage::Burning
+            && let Some((done, total)) = update.audio
+            && total > 0.0
+        {
+            let pct = ((done / total).clamp(0.0, 0.99) * 100.0).round() as u32;
+            format!("{} · {pct}%", update.label(i18n::ui_lang()))
+        } else {
+            update.label(i18n::ui_lang())
+        };
+        if last_stage_line.as_deref() != Some(label.as_str()) {
+            last_stage_line = Some(label.clone());
+            eprintln!("{}", i18n::cli_stage(&label));
+        }
     };
     let result = oneasr_core::process_media_file_with_transcript_export(
         &audio,
@@ -3963,6 +4012,28 @@ mod tests {
         assert_eq!(
             stage_progress(&three, AsrStage::Planning).map(|p| (p.index, p.pct)),
             Some((3, 100))
+        );
+
+        let with_burn = [
+            AsrStage::Transcribing,
+            AsrStage::Exporting,
+            AsrStage::Burning,
+        ];
+        assert_eq!(
+            stage_progress_for(&with_burn, AsrStage::Burning, None).map(|p| (p.index, p.pct)),
+            Some((3, 66)),
+            "进入压制首帧无 audio 时也不得误报 100%"
+        );
+        assert_eq!(
+            stage_progress_for(&with_burn, AsrStage::Burning, Some((50.0, 100.0)))
+                .map(|p| (p.index, p.pct)),
+            Some((3, 83))
+        );
+        assert_eq!(
+            stage_progress_for(&with_burn, AsrStage::Burning, Some((100.0, 100.0)))
+                .map(|p| (p.index, p.pct)),
+            Some((3, 99)),
+            "压制阶段在 done 事件前最高只报 99%"
         );
 
         let txt_only = Settings {

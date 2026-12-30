@@ -18,17 +18,128 @@
 //!
 //! 能力探测（`-filters` 里有没有 ass、能不能编 libx264）也走纯解析：
 /// 外部 ffmpeg 的压制能力各缺一项时界面分别提示，不笼统报「不可用」。
-use std::io::Read;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(windows)]
 const FFMPEG_NAME: &str = "ffmpeg.exe";
 #[cfg(not(windows))]
 const FFMPEG_NAME: &str = "ffmpeg";
 const CAP_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const HW_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const STDERR_TAIL_BYTES: usize = 2048;
+
+/// 视频编码器候选（按平台硬件优先顺序排列，CPU `libx264` 兜底）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BurnEncoder {
+    Nvenc,
+    Qsv,
+    Amf,
+    VideoToolbox,
+    Libx264,
+}
+
+impl BurnEncoder {
+    pub fn ffmpeg_name(self) -> &'static str {
+        match self {
+            Self::Nvenc => "h264_nvenc",
+            Self::Qsv => "h264_qsv",
+            Self::Amf => "h264_amf",
+            Self::VideoToolbox => "h264_videotoolbox",
+            Self::Libx264 => "libx264",
+        }
+    }
+
+    pub fn is_hardware(self) -> bool {
+        !matches!(self, Self::Libx264)
+    }
+
+    /// 各编码器的 H.264 MP4 兼容参数（质量参数为初始均衡值，不跨编码器横比）。
+    pub fn encode_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Nvenc => &[
+                "-c:v",
+                "h264_nvenc",
+                "-preset",
+                "p4",
+                "-tune",
+                "hq",
+                "-rc",
+                "vbr",
+                "-cq",
+                "20",
+                "-b:v",
+                "0",
+                "-pix_fmt",
+                "yuv420p",
+            ],
+            Self::Qsv => &[
+                "-c:v",
+                "h264_qsv",
+                "-preset",
+                "medium",
+                "-global_quality:v",
+                "22",
+                "-pix_fmt",
+                "nv12",
+            ],
+            Self::Amf => &[
+                "-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p",
+                "22", "-qp_b", "24", "-pix_fmt", "yuv420p",
+            ],
+            Self::VideoToolbox => &[
+                "-c:v",
+                "h264_videotoolbox",
+                "-q:v",
+                "65",
+                "-allow_sw",
+                "0",
+                "-pix_fmt",
+                "yuv420p",
+            ],
+            Self::Libx264 => &[
+                "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BurnPhase {
+    Encoding,
+    RetryingCpu,
+    Saving,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BurnProgress {
+    pub out_sec: f64,
+    pub duration_sec: Option<f64>,
+    /// 编码期间上限 0.99；仅在进程成功退出并完成发布后由调用方视作完成。
+    pub fraction: Option<f32>,
+    pub speed: Option<f32>,
+    pub encoder: BurnEncoder,
+    pub phase: BurnPhase,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BurnOutcome {
+    pub output_path: PathBuf,
+    pub encoder: BurnEncoder,
+    pub fell_back_to_cpu: bool,
+    pub transcoded_audio: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum BurnOutputMode<'a> {
+    Manual(&'a Path),
+    AutoNoClobber { dir: &'a Path, stem: &'a str },
+}
 
 /// PATH 上的系统 ffmpeg（绝对路径目录里第一个可执行的）。
 /// **故意不看 `bin/`、不看 cwd**：当前目录条目（`.` 或相对目录）一律跳过。
@@ -105,11 +216,18 @@ pub(crate) fn ffmpeg_command(ffmpeg: &Path) -> Command {
     cmd
 }
 
-/// 压制需要 ass 和 libx264；GPUI 预览只需要纯净帧（scale+fps 配 rawvideo 或 png）。
+/// 压制需要 ass 和至少一个 H.264 编码器；GPUI 预览只需要纯净帧（scale+fps 配 rawvideo 或 png）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BurnCaps {
     pub has_ass_filter: bool,
     pub has_libx264: bool,
+    pub has_nvenc: bool,
+    pub has_qsv: bool,
+    pub has_amf: bool,
+    pub has_videotoolbox: bool,
+    pub has_pad_filter: bool,
+    pub has_scale_filter: bool,
+    pub has_aac: bool,
     /// `scale` + `fps` + `png` 编码器（支持 PNG 单帧/流与 libass 烧帧）。
     pub has_video_frame: bool,
     /// `scale` + `fps` + `rawvideo` 编码器（支持零 PNG 直读 BGRA 帧）。
@@ -120,13 +238,28 @@ impl BurnCaps {
     pub const NONE: Self = Self {
         has_ass_filter: false,
         has_libx264: false,
+        has_nvenc: false,
+        has_qsv: false,
+        has_amf: false,
+        has_videotoolbox: false,
+        has_pad_filter: false,
+        has_scale_filter: false,
+        has_aac: false,
         has_video_frame: false,
         has_rawvideo: false,
     };
 
-    /// 能压制硬字幕 MP4（与帧能力无关：压制不走 png）。
+    pub fn has_any_hw_encoder(self) -> bool {
+        candidate_encoders(self).iter().any(|enc| enc.is_hardware())
+    }
+
+    pub fn has_any_h264_encoder(self) -> bool {
+        !candidate_encoders(self).is_empty()
+    }
+
+    /// 能导出硬字幕 MP4（与帧能力无关：导出不走 png；支持当前平台硬件独占构建）。
     pub fn ready(self) -> bool {
-        self.has_ass_filter && self.has_libx264
+        self.has_ass_filter && self.has_any_h264_encoder()
     }
 
     /// 能做带字幕样式的预览（libass 烧帧）。
@@ -216,6 +349,35 @@ pub fn parse_encoders_has_rawvideo(output: &str) -> bool {
     line_second_field_is(output, "rawvideo")
 }
 
+/// 按当前平台顺序过滤出可用编码器候选（硬件优先，CPU `libx264` 兜底）。
+pub fn candidate_encoders(caps: BurnCaps) -> Vec<BurnEncoder> {
+    candidate_encoders_for_macos(caps, cfg!(target_os = "macos"))
+}
+
+fn candidate_encoders_for_macos(caps: BurnCaps, is_macos: bool) -> Vec<BurnEncoder> {
+    let order: &[BurnEncoder] = if is_macos {
+        &[BurnEncoder::VideoToolbox, BurnEncoder::Libx264]
+    } else {
+        &[
+            BurnEncoder::Nvenc,
+            BurnEncoder::Qsv,
+            BurnEncoder::Amf,
+            BurnEncoder::Libx264,
+        ]
+    };
+    order
+        .iter()
+        .copied()
+        .filter(|enc| match enc {
+            BurnEncoder::Nvenc => caps.has_nvenc,
+            BurnEncoder::Qsv => caps.has_qsv,
+            BurnEncoder::Amf => caps.has_amf,
+            BurnEncoder::VideoToolbox => caps.has_videotoolbox,
+            BurnEncoder::Libx264 => caps.has_libx264,
+        })
+        .collect()
+}
+
 /// 由两份探测输出纯函数算出一台 ffmpeg 的全部能力（单测直接喂构造输出）。
 pub fn burn_caps_from_probe_outputs(filters: &str, encoders: &str) -> BurnCaps {
     let has_scale_fps =
@@ -224,9 +386,48 @@ pub fn burn_caps_from_probe_outputs(filters: &str, encoders: &str) -> BurnCaps {
     BurnCaps {
         has_ass_filter: parse_filters_has_ass(filters),
         has_libx264: parse_encoders_has_libx264(encoders),
+        has_nvenc: line_second_field_is(encoders, "h264_nvenc"),
+        has_qsv: line_second_field_is(encoders, "h264_qsv"),
+        has_amf: line_second_field_is(encoders, "h264_amf"),
+        has_videotoolbox: line_second_field_is(encoders, "h264_videotoolbox"),
+        has_pad_filter: line_second_field_is(filters, "pad"),
+        has_scale_filter: line_second_field_is(filters, "scale"),
+        has_aac: line_second_field_is(encoders, "aac"),
         has_rawvideo: has_scale_fps && raw,
         has_video_frame: has_scale_fps && parse_encoders_has_png(encoders),
     }
+}
+
+fn append_tail(buf: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) {
+    if chunk.len() >= max_bytes {
+        buf.clear();
+        buf.extend_from_slice(&chunk[chunk.len() - max_bytes..]);
+        return;
+    }
+    let overflow = buf
+        .len()
+        .saturating_add(chunk.len())
+        .saturating_sub(max_bytes);
+    if overflow > 0 {
+        buf.drain(0..overflow);
+    }
+    buf.extend_from_slice(chunk);
+}
+
+fn drain_stderr_tail(pipe: Option<std::process::ChildStderr>) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut tail = Vec::new();
+        if let Some(mut p) = pipe {
+            let mut chunk = [0u8; 4096];
+            loop {
+                match p.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => append_tail(&mut tail, &chunk[..n], STDERR_TAIL_BYTES),
+                }
+            }
+        }
+        String::from_utf8_lossy(&tail).into_owned()
+    })
 }
 
 fn run_probe(ffmpeg: &Path, args: &[&str], timeout: Duration) -> Option<String> {
@@ -237,6 +438,7 @@ fn run_probe(ffmpeg: &Path, args: &[&str], timeout: Duration) -> Option<String> 
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().ok()?;
     let mut out_pipe = child.stdout.take();
+    let stderr_reader = drain_stderr_tail(child.stderr.take());
     let reader = thread::spawn(move || {
         let mut buf = String::new();
         if let Some(pipe) = out_pipe.as_mut() {
@@ -256,16 +458,167 @@ fn run_probe(ffmpeg: &Path, args: &[&str], timeout: Duration) -> Option<String> 
             Ok(None) => thread::sleep(Duration::from_millis(30)),
             Err(_) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 break None;
             }
         }
     };
     let out = reader.join().unwrap_or_default();
+    let _ = stderr_reader.join();
     // -filters/-encoders 正常退出码是 0；非 0 多半是跑不起来的假二进制。
     match status {
         Some(s) if s.success() => Some(out),
         _ => None,
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HwProbeResult {
+    Available,
+    Unavailable,
+    Timeout,
+}
+
+type HwProbeKey = (PathBuf, u64, Option<SystemTime>, BurnEncoder);
+
+fn hw_probe_cache() -> &'static Mutex<HashMap<HwProbeKey, bool>> {
+    static CACHE: OnceLock<Mutex<HashMap<HwProbeKey, bool>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn ffmpeg_identity_key(ffmpeg: &Path, encoder: BurnEncoder) -> Option<HwProbeKey> {
+    let meta = std::fs::metadata(ffmpeg).ok()?;
+    Some((
+        ffmpeg.to_path_buf(),
+        meta.len(),
+        meta.modified().ok(),
+        encoder,
+    ))
+}
+
+/// 仅在错误与具体输入无关（缺少驱动/编码器/设备）时允许缓存不可用结论，
+/// 防止某个异常尺寸/损坏文件或暂时设备繁忙永久把后续任务锁死在 CPU。
+fn should_cache_hw_probe(res: HwProbeResult, encoder: BurnEncoder, stderr: &str) -> Option<bool> {
+    match res {
+        HwProbeResult::Available => Some(true),
+        HwProbeResult::Timeout => None,
+        HwProbeResult::Unavailable => is_permanent_hw_unavailable(encoder, stderr).then_some(false),
+    }
+}
+
+fn is_permanent_hw_unavailable(encoder: BurnEncoder, stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    if [
+        "no space left",
+        "permission denied",
+        "no such file",
+        "invalid data found",
+        "error reinitializing filters",
+        "error opening input",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        return false;
+    }
+    let enc_name = encoder.ffmpeg_name();
+    // 仅负缓存确定与输入和设备繁忙无关的硬缺失（缺少当前编码器/驱动库/驱动版本过低），
+    // 避免 NVENC "no capable devices found"（可能因分辨率超限）或 VideoToolbox
+    // "busy, or not supported" 把后续正常任务永久锁死在 CPU。
+    for line in lower.lines() {
+        let missing_this_encoder = line.contains(enc_name)
+            && (line.contains("unknown encoder") || line.contains("encoder not found"));
+        if missing_this_encoder {
+            return true;
+        }
+        if encoder == BurnEncoder::Nvenc
+            && [
+                "cannot load nvcuda",
+                "libcuda",
+                "driver does not support the required nvenc",
+            ]
+            .iter()
+            .any(|needle| line.contains(needle))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 按需用真实输入做 1 帧空输出探测（无需 `lavfi`），可取消、限时；
+/// 与正式导出共用相同的偶数尺寸滤镜；仅缓存成功或确定与输入无关的不可用结果。
+fn probe_hw_encoder(
+    ffmpeg: &Path,
+    video: &Path,
+    encoder: BurnEncoder,
+    even_filter: Option<&str>,
+    cancelled: &dyn Fn() -> bool,
+) -> HwProbeResult {
+    let cache_key = ffmpeg_identity_key(ffmpeg, encoder);
+    if let Some(ref key) = cache_key
+        && let Some(&ok) = hw_probe_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+    {
+        return if ok {
+            HwProbeResult::Available
+        } else {
+            HwProbeResult::Unavailable
+        };
+    }
+    let mut cmd = ffmpeg_command(ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+        .arg(video)
+        .args(["-map", "0:V:0", "-an"]);
+    if let Some(vf) = even_filter {
+        cmd.args(["-vf", vf]);
+    }
+    cmd.args(["-frames:v", "1"])
+        .args(encoder.encode_args())
+        .args(["-abort_on", "empty_output", "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let Ok(mut child) = cmd.spawn() else {
+        return HwProbeResult::Unavailable;
+    };
+    let stderr_reader = drain_stderr_tail(child.stderr.take());
+    let deadline = Instant::now() + HW_PROBE_TIMEOUT;
+    let res = loop {
+        if cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_reader.join();
+            return HwProbeResult::Timeout;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break HwProbeResult::Available,
+            Ok(Some(_)) => break HwProbeResult::Unavailable,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break HwProbeResult::Timeout;
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(25)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break HwProbeResult::Unavailable;
+            }
+        }
+    };
+    let stderr = stderr_reader.join().unwrap_or_default();
+    if let Some(key) = cache_key
+        && let Some(cached) = should_cache_hw_probe(res, encoder, &stderr)
+    {
+        hw_probe_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, cached);
+    }
+    res
 }
 
 /// 探测一台 ffmpeg 是否能压制。跑不起来（假文件/权限）返回 `Err` 说明。
@@ -447,28 +800,244 @@ fn write_temp_ass(ass_text: &str, tag: &str) -> Result<PathBuf, BurnError> {
     Ok(path)
 }
 
-/// 给子进程跑 ffmpeg（可选取消轮询）。stderr 读走尾部 500 字当错误详情。
-/// 与 `media::run_ffmpeg_cancellable` 同一形状，但那条是管线私有的、口径不同
-/// （进度事件、取消语义），这里为压制单独一份——两边改一处不会互相打架，
-/// 代价是重复一个 20 行的轮询器，换的是模块独立。
-fn run_ffmpeg(cmd: &mut Command, cancelled: &dyn Fn() -> bool) -> Result<(), BurnError> {
+fn even_dimension_filter(has_pad_filter: bool, has_scale_filter: bool) -> Option<&'static str> {
+    if has_pad_filter {
+        Some("pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0")
+    } else if has_scale_filter {
+        Some("scale=ceil(iw/2)*2:ceil(ih/2)*2")
+    } else {
+        None
+    }
+}
+
+/// 构造字幕烧录滤镜：有 `pad` 时补齐 1px 黑边保原画，否则仅在确认存在 `scale` 时使用偶数缩放。
+pub fn burn_video_filter(
+    ass_path: &Path,
+    fonts_dir: Option<&Path>,
+    has_pad_filter: bool,
+    has_scale_filter: bool,
+) -> String {
+    let ass = ass_filter_arg_with_fontsdir(ass_path, fonts_dir);
+    match even_dimension_filter(has_pad_filter, has_scale_filter) {
+        Some(vf) => format!("{ass},{vf}"),
+        None => ass,
+    }
+}
+
+/// 逐组解析 FFmpeg `-progress pipe:1` 输出（优先 `out_time_us`，次选 `out_time`）。
+/// 不采信单位有历史歧义的 `out_time_ms`；忽略负值/`N/A`/畸形行；遇到 `progress=` 才提交。
+#[derive(Debug, Default)]
+struct ProgressParser {
+    out_time_us: Option<i64>,
+    out_time_hms_sec: Option<f64>,
+    speed: Option<f32>,
+}
+
+impl ProgressParser {
+    fn feed_line(&mut self, line: &str) -> Option<(f64, Option<f32>)> {
+        let (key, val) = line.trim().split_once('=')?;
+        let val = val.trim();
+        match key.trim() {
+            "out_time_us" => {
+                self.out_time_us = val.parse::<i64>().ok().filter(|&us| us >= 0);
+            }
+            "out_time" => {
+                self.out_time_hms_sec = parse_ffmpeg_hms(val);
+            }
+            "speed" => {
+                self.speed = val
+                    .strip_suffix('x')
+                    .unwrap_or(val)
+                    .trim()
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|s| s.is_finite() && *s > 0.0);
+            }
+            "progress" if matches!(val, "continue" | "end") => {
+                // 先整体取走本组状态，确保无效时间戳不会把上一组的 speed 遗留到下一组。
+                let pending = std::mem::take(self);
+                let sec = pending
+                    .out_time_us
+                    .map(|us| us as f64 / 1_000_000.0)
+                    .or(pending.out_time_hms_sec)?;
+                if sec.is_finite() && sec >= 0.0 {
+                    return Some((sec, pending.speed));
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+fn parse_ffmpeg_hms(value: &str) -> Option<f64> {
+    if value.is_empty() || value.starts_with('-') || value.eq_ignore_ascii_case("n/a") {
+        return None;
+    }
+    let mut parts = value.split(':');
+    let h: f64 = parts.next()?.parse().ok()?;
+    let m: f64 = parts.next()?.parse().ok()?;
+    let s: f64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || h < 0.0 || m < 0.0 || s < 0.0 {
+        return None;
+    }
+    let total = h * 3600.0 + m * 60.0 + s;
+    total.is_finite().then_some(total)
+}
+
+fn compute_progress_fraction(out_sec: f64, duration_sec: Option<f64>) -> Option<f32> {
+    let dur = duration_sec.filter(|d| d.is_finite() && *d > 0.0)?;
+    Some((out_sec / dur).clamp(0.0, 0.99) as f32)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BurnFailureKind {
+    AudioMux,
+    EncoderOrHw,
+    Fatal,
+}
+
+/// 统一错误分类：先排除输入/磁盘/权限/滤镜等不可重试错误，再判音频封装，
+/// 最后仅匹配当前视频编码器的明确故障特征，未知错误一律直出不重试。
+fn classify_burn_failure(encoder: BurnEncoder, stderr: &str) -> BurnFailureKind {
+    let lower = stderr.to_ascii_lowercase();
+    const NON_RETRYABLE: &[&str] = &[
+        "no space left",
+        "permission denied",
+        "no such file",
+        "invalid data found",
+        "could not open ass",
+        "libass",
+        "error reinitializing filters",
+        "unable to open font",
+        "error opening input",
+        "error opening output file",
+        "read-only file system",
+    ];
+    if NON_RETRYABLE.iter().any(|needle| lower.contains(needle)) {
+        return BurnFailureKind::Fatal;
+    }
+
+    let audio_mux = lower.contains("could not find tag for codec")
+        || lower.contains("codec not currently supported in container")
+        || lower.contains("currently not supported in container")
+        || (lower.contains("error initializing output stream")
+            && lower.contains("audio")
+            && !lower.contains("encoder"));
+    if audio_mux {
+        return BurnFailureKind::AudioMux;
+    }
+
+    if !encoder.is_hardware() {
+        return BurnFailureKind::Fatal;
+    }
+
+    let enc_name = encoder.ffmpeg_name();
+    let is_current_hw_fault = lower.lines().any(|line| {
+        if line.contains("aost#") || line.contains("audio") || line.contains("/aac") {
+            return false;
+        }
+        // 要求编码器标识与明确故障出现在同一行，防止两段无关日志或 AAC 打开失败误触发 CPU 回退。
+        let common_this_enc = line.contains(enc_name)
+            && [
+                "error while opening encoder",
+                "unknown encoder",
+                "encoder not found",
+                "incompatible pixel format",
+            ]
+            .iter()
+            .any(|needle| line.contains(needle));
+        if common_this_enc {
+            return true;
+        }
+        match encoder {
+            BurnEncoder::Nvenc => [
+                "cannot load nvcuda",
+                "libcuda",
+                "no nvenc capable devices",
+                "no capable devices found",
+                "openencodesessionex failed",
+                "driver does not support the required nvenc",
+            ]
+            .iter()
+            .any(|needle| line.contains(needle)),
+            BurnEncoder::Qsv => [
+                "mfx_err",
+                "error creating a mfx session",
+                "error initializing a mfx session",
+            ]
+            .iter()
+            .any(|needle| line.contains(needle)),
+            BurnEncoder::Amf => line.contains("failed to create amf"),
+            BurnEncoder::VideoToolbox => line.contains("vtcompressionsession"),
+            BurnEncoder::Libx264 => false,
+        }
+    });
+    if is_current_hw_fault {
+        BurnFailureKind::EncoderOrHw
+    } else {
+        BurnFailureKind::Fatal
+    }
+}
+
+/// 给子进程跑 ffmpeg（支持 `-progress pipe:1` 实时进度与取消轮询）。
+/// stdout 与 stderr 并发持续排空，stderr 只留尾部 2048 字节当错误详情。
+fn run_ffmpeg_with_progress(
+    cmd: &mut Command,
+    duration_sec: Option<f64>,
+    encoder: BurnEncoder,
+    cancelled: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(BurnProgress),
+) -> Result<(), BurnError> {
     cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| BurnError::Failed(e.to_string()))?;
-    let mut stderr_pipe = child.stderr.take();
-    let reader = thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(pipe) = stderr_pipe.as_mut() {
-            let _ = pipe.read_to_string(&mut buf);
+    let stdout_pipe = child.stdout.take();
+    let stderr_reader = drain_stderr_tail(child.stderr.take());
+    let (tx, rx) = mpsc::channel::<(f64, Option<f32>)>();
+    let stdout_reader = thread::spawn(move || {
+        if let Some(pipe) = stdout_pipe {
+            let mut reader = BufReader::new(pipe);
+            let mut line = String::new();
+            let mut parser = ProgressParser::default();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if let Some(sample) = parser.feed_line(&line) {
+                            let _ = tx.send(sample);
+                        }
+                    }
+                }
+            }
         }
-        buf
     });
+    let emit_latest = |latest: (f64, Option<f32>), cb: &mut dyn FnMut(BurnProgress)| {
+        let (out_sec, speed) = latest;
+        cb(BurnProgress {
+            out_sec,
+            duration_sec,
+            fraction: compute_progress_fraction(out_sec, duration_sec),
+            speed,
+            encoder,
+            phase: BurnPhase::Encoding,
+        });
+    };
     let status = loop {
+        let mut latest = None;
+        while let Ok(sample) = rx.try_recv() {
+            latest = Some(sample);
+        }
+        if let Some(sample) = latest {
+            emit_latest(sample, on_progress);
+        }
         if cancelled() {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = reader.join();
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
             return Err(BurnError::Cancelled);
         }
         match child.try_wait() {
@@ -477,16 +1046,29 @@ fn run_ffmpeg(cmd: &mut Command, cancelled: &dyn Fn() -> bool) -> Result<(), Bur
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = reader.join();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
                 return Err(BurnError::Failed(e.to_string()));
             }
         }
     };
-    let stderr = reader.join().unwrap_or_default();
+    let _ = stdout_reader.join();
+    let mut latest = None;
+    while let Ok(sample) = rx.try_recv() {
+        latest = Some(sample);
+    }
+    if let Some(sample) = latest {
+        emit_latest(sample, on_progress);
+    }
+    let stderr = stderr_reader.join().unwrap_or_default();
     if !status.success() {
-        return Err(BurnError::Failed(stderr.chars().take(500).collect()));
+        return Err(BurnError::Failed(stderr));
     }
     Ok(())
+}
+
+fn run_ffmpeg(cmd: &mut Command, cancelled: &dyn Fn() -> bool) -> Result<(), BurnError> {
+    run_ffmpeg_with_progress(cmd, None, BurnEncoder::Libx264, cancelled, &mut |_| {})
 }
 
 /// 抽一帧（预览用）：在 `at_sec` 处取帧，`ass_text` 有值时把字幕烧上去，
@@ -808,7 +1390,23 @@ pub fn burn_mp4_with_fonts(
     fonts_dir: Option<&Path>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), BurnError> {
-    burn_mp4_inner(ffmpeg, video, ass_text, output, fonts_dir, None, cancelled).map(|_| ())
+    let caps = probe_burn_caps(ffmpeg).unwrap_or(BurnCaps {
+        has_ass_filter: true,
+        has_libx264: true,
+        ..BurnCaps::NONE
+    });
+    burn_mp4_with_options(
+        ffmpeg,
+        caps,
+        video,
+        ass_text,
+        BurnOutputMode::Manual(output),
+        fonts_dir,
+        None,
+        cancelled,
+        &mut |_| {},
+    )
+    .map(|_| ())
 }
 
 /// 自动压制入口：不覆盖目标位置已有文件，并发下以 `hard_link` 原子抢占新后缀名。
@@ -821,81 +1419,238 @@ pub fn burn_mp4_no_clobber(
     fonts_dir: Option<&Path>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<PathBuf, BurnError> {
-    let output = allocate_unique_burn_path(dir, stem, video);
-    burn_mp4_inner(
+    let caps = probe_burn_caps(ffmpeg).unwrap_or(BurnCaps {
+        has_ass_filter: true,
+        has_libx264: true,
+        ..BurnCaps::NONE
+    });
+    burn_mp4_with_options(
         ffmpeg,
+        caps,
         video,
         ass_text,
-        &output,
+        BurnOutputMode::AutoNoClobber { dir, stem },
         fonts_dir,
-        Some(stem),
+        None,
         cancelled,
+        &mut |_| {},
     )
+    .map(|out| out.output_path)
 }
 
-fn burn_mp4_inner(
+#[allow(clippy::too_many_arguments)]
+pub fn burn_mp4_with_options(
     ffmpeg: &Path,
+    caps: BurnCaps,
     video: &Path,
     ass_text: &str,
-    output: &Path,
+    mode: BurnOutputMode<'_>,
     fonts_dir: Option<&Path>,
-    no_clobber_stem: Option<&str>,
+    duration_sec: Option<f64>,
     cancelled: &dyn Fn() -> bool,
-) -> Result<PathBuf, BurnError> {
-    validate_burn_output(video, output).map_err(|code| BurnError::Failed(code.to_string()))?;
-    let ass_path = write_temp_ass(ass_text, "burn")?;
-    let parent = output
+    on_progress: &mut dyn FnMut(BurnProgress),
+) -> Result<BurnOutcome, BurnError> {
+    let candidates = candidate_encoders(caps);
+    if candidates.is_empty() {
+        return Err(BurnError::Failed("no supported H.264 encoder".to_owned()));
+    }
+    let initial_output = match mode {
+        BurnOutputMode::Manual(out) => out.to_path_buf(),
+        BurnOutputMode::AutoNoClobber { dir, stem } => allocate_unique_burn_path(dir, stem, video),
+    };
+    validate_burn_output(video, &initial_output)
+        .map_err(|code| BurnError::Failed(code.to_string()))?;
+    let parent = initial_output
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
-    let stem = output.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
-    let tmp_out = parent.join(format!(
-        ".{stem}.burning-{}-{}.mp4",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
-    let result = (|| -> Result<PathBuf, BurnError> {
-        let mut cmd = ffmpeg_command(ffmpeg);
-        cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
-            .arg(video)
-            .args([
-                "-map",
-                "0:V:0",
-                "-map",
-                "0:a?",
-                "-vf",
-                &ass_filter_arg_with_fontsdir(&ass_path, fonts_dir),
-                "-c:v",
-                "libx264",
-                "-preset",
-                "medium",
-                "-crf",
-                "18",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "copy",
-                "-movflags",
-                "+faststart",
+    let tmp_stem = initial_output
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("out")
+        .to_owned();
+    let ass_path = write_temp_ass(ass_text, "burn")?;
+    let even_filter = even_dimension_filter(caps.has_pad_filter, caps.has_scale_filter);
+    let filter_arg = burn_video_filter(
+        &ass_path,
+        fonts_dir,
+        caps.has_pad_filter,
+        caps.has_scale_filter,
+    );
+    let outcome = burn_with_runner(
+        &candidates,
+        caps.has_aac,
+        duration_sec,
+        cancelled,
+        on_progress,
+        |enc| {
+            if !enc.is_hardware() {
+                return true;
+            }
+            matches!(
+                probe_hw_encoder(ffmpeg, video, enc, even_filter, cancelled),
+                HwProbeResult::Available
+            )
+        },
+        |attempt, enc, transcode_audio, on_progress| {
+            let tmp_out = parent.join(format!(
+                ".{tmp_stem}.burning-{}-{}-{attempt}.mp4",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ));
+            let mut cmd = ffmpeg_command(ffmpeg);
+            cmd.args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-y",
+                "-progress",
+                "pipe:1",
+                "-nostats",
+                "-stats_period",
+                "0.25",
+                "-i",
             ])
-            .arg(&tmp_out);
-        run_ffmpeg(&mut cmd, cancelled)?;
-        if let Some(base_stem) = no_clobber_stem {
-            publish_no_clobber(&tmp_out, &parent, base_stem, video)
-        } else {
-            // 同目录原子替换，失败时保持已有文件完好。
-            std::fs::rename(&tmp_out, output).map_err(|e| BurnError::Io(e.to_string()))?;
-            Ok(output.to_path_buf())
-        }
-    })();
+            .arg(video)
+            .args(["-map", "0:V:0", "-map", "0:a?", "-vf", &filter_arg])
+            .args(enc.encode_args());
+            if transcode_audio {
+                cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+            } else {
+                cmd.args(["-c:a", "copy"]);
+            }
+            cmd.args(["-movflags", "+faststart"]).arg(&tmp_out);
+            match run_ffmpeg_with_progress(&mut cmd, duration_sec, enc, cancelled, on_progress) {
+                Ok(()) => Ok(tmp_out),
+                Err(err) => {
+                    let _ = std::fs::remove_file(&tmp_out);
+                    Err(err)
+                }
+            }
+        },
+        |tmp_out| match mode {
+            BurnOutputMode::AutoNoClobber { stem, .. } => {
+                publish_no_clobber(tmp_out, &parent, stem, video)
+            }
+            BurnOutputMode::Manual(out) => {
+                std::fs::rename(tmp_out, out).map_err(|e| BurnError::Io(e.to_string()))?;
+                Ok(out.to_path_buf())
+            }
+        },
+    );
     let _ = std::fs::remove_file(&ass_path);
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp_out);
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+fn burn_with_runner(
+    candidates: &[BurnEncoder],
+    has_aac: bool,
+    duration_sec: Option<f64>,
+    cancelled: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(BurnProgress),
+    mut probe_ok: impl FnMut(BurnEncoder) -> bool,
+    mut run_attempt: impl FnMut(
+        usize,
+        BurnEncoder,
+        bool,
+        &mut dyn FnMut(BurnProgress),
+    ) -> Result<PathBuf, BurnError>,
+    publish: impl FnOnce(&Path) -> Result<PathBuf, BurnError>,
+) -> Result<BurnOutcome, BurnError> {
+    let mut attempt = 0usize;
+    let mut fell_back_to_cpu = false;
+    let mut last_err: Option<BurnError> = None;
+    let mut tried_hw = false;
+
+    for &encoder in candidates {
+        if cancelled() {
+            return Err(BurnError::Cancelled);
+        }
+        if !probe_ok(encoder) {
+            if cancelled() {
+                return Err(BurnError::Cancelled);
+            }
+            continue;
+        }
+        if tried_hw && !encoder.is_hardware() {
+            fell_back_to_cpu = true;
+            on_progress(BurnProgress {
+                out_sec: 0.0,
+                duration_sec,
+                fraction: None,
+                speed: None,
+                encoder,
+                phase: BurnPhase::RetryingCpu,
+            });
+        }
+        if encoder.is_hardware() {
+            tried_hw = true;
+        }
+        let mut transcode_audio = false;
+        loop {
+            if cancelled() {
+                return Err(BurnError::Cancelled);
+            }
+            attempt += 1;
+            match run_attempt(attempt, encoder, transcode_audio, on_progress) {
+                Ok(tmp_out) => {
+                    if cancelled() {
+                        let _ = std::fs::remove_file(&tmp_out);
+                        return Err(BurnError::Cancelled);
+                    }
+                    on_progress(BurnProgress {
+                        out_sec: duration_sec.unwrap_or(0.0),
+                        duration_sec,
+                        fraction: compute_progress_fraction(
+                            duration_sec.unwrap_or(0.0),
+                            duration_sec,
+                        ),
+                        speed: None,
+                        encoder,
+                        phase: BurnPhase::Saving,
+                    });
+                    // Saving 回调期间也可能触发取消：publish 前做最后一次检查。
+                    if cancelled() {
+                        let _ = std::fs::remove_file(&tmp_out);
+                        return Err(BurnError::Cancelled);
+                    }
+                    match publish(&tmp_out) {
+                        Ok(output_path) => {
+                            return Ok(BurnOutcome {
+                                output_path,
+                                encoder,
+                                fell_back_to_cpu,
+                                transcoded_audio: transcode_audio,
+                            });
+                        }
+                        Err(err) => {
+                            let _ = std::fs::remove_file(&tmp_out);
+                            return Err(err);
+                        }
+                    }
+                }
+                Err(BurnError::Cancelled) => return Err(BurnError::Cancelled),
+                Err(BurnError::Failed(stderr)) => match classify_burn_failure(encoder, &stderr) {
+                    BurnFailureKind::AudioMux if has_aac && !transcode_audio => {
+                        transcode_audio = true;
+                        continue;
+                    }
+                    BurnFailureKind::EncoderOrHw if encoder.is_hardware() => {
+                        last_err = Some(BurnError::Failed(stderr));
+                        break;
+                    }
+                    _ => return Err(BurnError::Failed(stderr)),
+                },
+                Err(err) => return Err(err),
+            }
+        }
     }
-    result
+    Err(last_err.unwrap_or_else(|| BurnError::Failed("no usable video encoder".to_owned())))
 }
 
 #[cfg(test)]
@@ -1122,16 +1877,35 @@ mod tests {
                 has_ass_filter: true,
                 has_libx264: true,
                 has_video_frame: true,
-                has_rawvideo: false,
+                ..BurnCaps::NONE
+            }
+            .ready()
+        );
+        // 硬件独占构建仅在当前平台候选非空时算就绪，避免跨平台错判。
+        assert!(
+            BurnCaps {
+                has_ass_filter: true,
+                has_nvenc: !cfg!(target_os = "macos"),
+                has_videotoolbox: cfg!(target_os = "macos"),
+                ..BurnCaps::NONE
             }
             .ready()
         );
         assert!(
             !BurnCaps {
                 has_ass_filter: true,
-                has_libx264: false,
+                has_nvenc: cfg!(target_os = "macos"),
+                has_videotoolbox: !cfg!(target_os = "macos"),
+                ..BurnCaps::NONE
+            }
+            .ready(),
+            "非当前平台的硬件编码器不能判定为 ready"
+        );
+        assert!(
+            !BurnCaps {
+                has_ass_filter: true,
                 has_video_frame: true,
-                has_rawvideo: false,
+                ..BurnCaps::NONE
             }
             .ready()
         );
@@ -1140,10 +1914,371 @@ mod tests {
                 has_ass_filter: false,
                 has_libx264: true,
                 has_video_frame: true,
-                has_rawvideo: false,
+                ..BurnCaps::NONE
             }
             .ready()
         );
+    }
+
+    #[test]
+    fn hwaccel_encoder_order_filter_progress_and_tail_helpers() {
+        let caps = burn_caps_from_probe_outputs(
+            " ... ass V->V x\n ... pad V->V x\n ... scale V->V x\n ... fps V->V x\n",
+            " V....D h264_nvenc x\n V....D h264_qsv x\n V....D h264_amf x\n V....D h264_videotoolbox x\n V....D libx264 x\n A....D aac x\n",
+        );
+        assert!(caps.has_any_hw_encoder() && caps.has_pad_filter && caps.has_aac);
+        assert_eq!(
+            candidate_encoders_for_macos(caps, true),
+            vec![BurnEncoder::VideoToolbox, BurnEncoder::Libx264]
+        );
+        assert_eq!(
+            candidate_encoders_for_macos(caps, false),
+            vec![
+                BurnEncoder::Nvenc,
+                BurnEncoder::Qsv,
+                BurnEncoder::Amf,
+                BurnEncoder::Libx264,
+            ]
+        );
+        assert!(
+            burn_video_filter(Path::new("/tmp/a.ass"), None, true, true)
+                .contains(",pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0")
+        );
+        assert!(
+            burn_video_filter(Path::new("/tmp/a.ass"), None, false, true)
+                .contains(",scale=ceil(iw/2)*2:ceil(ih/2)*2")
+        );
+        let no_resize = burn_video_filter(Path::new("/tmp/a.ass"), None, false, false);
+        assert!(!no_resize.contains(",pad=") && !no_resize.contains(",scale="));
+
+        let mut parser = ProgressParser::default();
+        assert_eq!(parser.feed_line("out_time_us=-5"), None);
+        assert_eq!(
+            parser.feed_line("progress=continue"),
+            None,
+            "负 out_time_us 提交时必须被丢弃"
+        );
+        assert_eq!(parser.feed_line("out_time_ms=999999999"), None);
+        assert_eq!(
+            parser.feed_line("progress=continue"),
+            None,
+            "out_time_ms 不得被误解析为进度"
+        );
+        assert_eq!(parser.feed_line("speed=9.9x"), None);
+        assert_eq!(parser.feed_line("out_time=N/A"), None);
+        assert_eq!(
+            parser.feed_line("progress=continue"),
+            None,
+            "N/A 不得产出进度"
+        );
+        assert_eq!(parser.feed_line("out_time_us=5000000"), None);
+        assert_eq!(
+            parser.feed_line("progress=continue"),
+            Some((5.0, None)),
+            "上一组无效进度里的 speed 不得遗留到下一组"
+        );
+        assert_eq!(parser.feed_line("speed=2.5x"), None);
+        assert_eq!(parser.feed_line("out_time_us=12500000"), None);
+        assert_eq!(parser.feed_line("out_time_ms=999999999"), None);
+        assert_eq!(
+            parser.feed_line("progress=continue"),
+            Some((12.5, Some(2.5)))
+        );
+        assert_eq!(parser.feed_line("out_time=00:01:02.500000"), None);
+        assert_eq!(parser.feed_line("progress=end"), Some((62.5, None)));
+        assert_eq!(compute_progress_fraction(100.0, Some(100.0)), Some(0.99));
+        assert_eq!(compute_progress_fraction(5.0, None), None);
+
+        let mut tail = Vec::new();
+        append_tail(&mut tail, b"0123456789", 4);
+        assert_eq!(&tail, b"6789");
+        append_tail(&mut tail, b"ab", 4);
+        assert_eq!(&tail, b"89ab");
+
+        assert_eq!(
+            classify_burn_failure(BurnEncoder::Nvenc, "Cannot load nvcuda.dll"),
+            BurnFailureKind::EncoderOrHw
+        );
+        assert_eq!(
+            classify_burn_failure(
+                BurnEncoder::Nvenc,
+                "[vost#0:0/h264_nvenc @ 0x1] Error while opening encoder"
+            ),
+            BurnFailureKind::EncoderOrHw
+        );
+        assert_eq!(
+            classify_burn_failure(
+                BurnEncoder::Nvenc,
+                "[aost#0:1/aac @ 0x1] Error while opening encoder"
+            ),
+            BurnFailureKind::Fatal,
+            "音频 AAC 打开失败不得误判为视频硬件故障"
+        );
+        assert_eq!(
+            classify_burn_failure(
+                BurnEncoder::Nvenc,
+                "h264_nvenc initialized\nSome unrelated error"
+            ),
+            BurnFailureKind::Fatal,
+            "跨行无关日志不得拼成硬件故障"
+        );
+        assert_eq!(
+            classify_burn_failure(BurnEncoder::Nvenc, "h264_nvenc: No space left on device"),
+            BurnFailureKind::Fatal
+        );
+        assert_eq!(
+            classify_burn_failure(
+                BurnEncoder::Nvenc,
+                "No space left on device: Could not find tag for codec pcm_s16le"
+            ),
+            BurnFailureKind::Fatal
+        );
+        assert_eq!(
+            classify_burn_failure(BurnEncoder::Nvenc, "Metadata comment: encoded with nvenc"),
+            BurnFailureKind::Fatal
+        );
+        assert_eq!(
+            classify_burn_failure(BurnEncoder::Nvenc, "Could not open ass file"),
+            BurnFailureKind::Fatal
+        );
+        assert_eq!(
+            classify_burn_failure(BurnEncoder::Nvenc, "Error initializing output stream"),
+            BurnFailureKind::Fatal
+        );
+        assert_eq!(
+            classify_burn_failure(
+                BurnEncoder::Libx264,
+                "Could not find tag for codec pcm_s16le in stream #1"
+            ),
+            BurnFailureKind::AudioMux
+        );
+        assert_eq!(
+            should_cache_hw_probe(HwProbeResult::Available, BurnEncoder::Nvenc, ""),
+            Some(true)
+        );
+        assert_eq!(
+            should_cache_hw_probe(
+                HwProbeResult::Unavailable,
+                BurnEncoder::Nvenc,
+                "Width not divisible by 2"
+            ),
+            None,
+            "与输入相关的探测失败不得污染缓存"
+        );
+        assert_eq!(
+            should_cache_hw_probe(
+                HwProbeResult::Unavailable,
+                BurnEncoder::Nvenc,
+                "No capable devices found"
+            ),
+            None,
+            "NVENC no capable devices found 可能因分辨率超限触发，不得永久缓存"
+        );
+        assert_eq!(
+            should_cache_hw_probe(
+                HwProbeResult::Unavailable,
+                BurnEncoder::VideoToolbox,
+                "Cannot create compression session: busy, or not supported"
+            ),
+            None,
+            "VideoToolbox 繁忙错误不得永久缓存"
+        );
+        assert_eq!(
+            should_cache_hw_probe(
+                HwProbeResult::Unavailable,
+                BurnEncoder::Nvenc,
+                "Unknown encoder 'aac'"
+            ),
+            None,
+            "缺失非当前视频编码器不得负缓存"
+        );
+        assert_eq!(
+            should_cache_hw_probe(
+                HwProbeResult::Unavailable,
+                BurnEncoder::Nvenc,
+                "Cannot load nvcuda.dll"
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            should_cache_hw_probe(HwProbeResult::Timeout, BurnEncoder::Nvenc, ""),
+            None
+        );
+    }
+
+    #[test]
+    fn burn_orchestration_handles_hw_fallback_audio_retry_and_cancel() {
+        let dir = std::env::temp_dir().join(format!(
+            "oneasr_burn_orch_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+
+        // 1. 硬件失败 → 发 RetryingCpu → CPU 音频 copy 失败 → 同编码器转 AAC 成功。
+        let mut phases = Vec::new();
+        let mut calls = Vec::new();
+        let out = burn_with_runner(
+            &[BurnEncoder::Nvenc, BurnEncoder::Libx264],
+            true,
+            Some(10.0),
+            &|| false,
+            &mut |p| phases.push((p.encoder, p.phase)),
+            |_| true,
+            |attempt, enc, transcode_audio, _| {
+                calls.push((enc, transcode_audio));
+                match (enc, transcode_audio) {
+                    (BurnEncoder::Nvenc, false) => {
+                        Err(BurnError::Failed("Cannot load nvcuda.dll".into()))
+                    }
+                    (BurnEncoder::Libx264, false) => Err(BurnError::Failed(
+                        "Could not find tag for codec pcm_s16le".into(),
+                    )),
+                    (BurnEncoder::Libx264, true) => {
+                        let tmp = dir.join(format!("tmp_{attempt}.mp4"));
+                        std::fs::write(&tmp, b"ok").unwrap();
+                        Ok(tmp)
+                    }
+                    _ => unreachable!(),
+                }
+            },
+            |tmp| {
+                let dst = dir.join("final.mp4");
+                std::fs::rename(tmp, &dst).unwrap();
+                Ok(dst)
+            },
+        )
+        .unwrap();
+        assert_eq!(out.encoder, BurnEncoder::Libx264);
+        assert!(out.fell_back_to_cpu);
+        assert!(out.transcoded_audio);
+        assert_eq!(
+            calls,
+            vec![
+                (BurnEncoder::Nvenc, false),
+                (BurnEncoder::Libx264, false),
+                (BurnEncoder::Libx264, true),
+            ]
+        );
+        assert!(phases.contains(&(BurnEncoder::Libx264, BurnPhase::RetryingCpu)));
+        assert!(phases.contains(&(BurnEncoder::Libx264, BurnPhase::Saving)));
+
+        // 2. 磁盘满等非编码器错误不触发硬件→CPU 全片重跑。
+        let mut non_enc_calls = 0usize;
+        let err = burn_with_runner(
+            &[BurnEncoder::Nvenc, BurnEncoder::Libx264],
+            true,
+            Some(10.0),
+            &|| false,
+            &mut |_| {},
+            |_| true,
+            |_, _, _, _| {
+                non_enc_calls += 1;
+                Err(BurnError::Failed("No space left on device".into()))
+            },
+            |_| unreachable!(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, BurnError::Failed(_)));
+        assert_eq!(non_enc_calls, 1);
+
+        // 3. 硬件尝试中被取消：立即返回 Cancelled，不回退 CPU。
+        let mut cancel_calls = 0usize;
+        let err = burn_with_runner(
+            &[BurnEncoder::Nvenc, BurnEncoder::Libx264],
+            true,
+            Some(10.0),
+            &|| false,
+            &mut |_| {},
+            |_| true,
+            |_, _, _, _| {
+                cancel_calls += 1;
+                Err(BurnError::Cancelled)
+            },
+            |_| unreachable!(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, BurnError::Cancelled));
+        assert_eq!(cancel_calls, 1);
+
+        // 4. 发布前若已取消：清理临时文件并返回 Cancelled。
+        let cancel_flag = std::cell::Cell::new(false);
+        let tmp_race = dir.join("race.mp4");
+        let err = burn_with_runner(
+            &[BurnEncoder::Libx264],
+            false,
+            Some(10.0),
+            &|| cancel_flag.get(),
+            &mut |_| {},
+            |_| true,
+            |_, _, _, _| {
+                std::fs::write(&tmp_race, b"half").unwrap();
+                cancel_flag.set(true);
+                Ok(tmp_race.clone())
+            },
+            |_| panic!("取消后不得发布"),
+        )
+        .unwrap_err();
+        assert!(matches!(err, BurnError::Cancelled));
+        assert!(!tmp_race.exists(), "取消后必须删除临时输出");
+
+        // 5. Saving 回调期间才置取消：publish 前必须再次拦截并清理临时文件。
+        let saving_cancel = std::cell::Cell::new(false);
+        let tmp_saving = dir.join("saving_cancel.mp4");
+        let err = burn_with_runner(
+            &[BurnEncoder::Libx264],
+            false,
+            Some(10.0),
+            &|| saving_cancel.get(),
+            &mut |p| {
+                if p.phase == BurnPhase::Saving {
+                    saving_cancel.set(true);
+                }
+            },
+            |_| true,
+            |_, _, _, _| {
+                std::fs::write(&tmp_saving, b"done").unwrap();
+                Ok(tmp_saving.clone())
+            },
+            |_| panic!("Saving 回调期间取消后不得发布"),
+        )
+        .unwrap_err();
+        assert!(matches!(err, BurnError::Cancelled));
+        assert!(!tmp_saving.exists());
+
+        // 6. AAC 重试前若已取消：不得启动第二次编码。
+        let mux_cancel = std::cell::Cell::new(false);
+        let mut mux_calls = 0usize;
+        let err = burn_with_runner(
+            &[BurnEncoder::Libx264],
+            true,
+            Some(10.0),
+            &|| mux_cancel.get(),
+            &mut |_| {},
+            |_| true,
+            |_, _, _, _| {
+                mux_calls += 1;
+                mux_cancel.set(true);
+                Err(BurnError::Failed(
+                    "Could not find tag for codec pcm_s16le".into(),
+                ))
+            },
+            |_| unreachable!(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, BurnError::Cancelled));
+        assert_eq!(mux_calls, 1);
     }
 
     #[test]
@@ -1175,8 +2310,17 @@ mod tests {
         let lite_filters = " ... allpass           A->A       x\n";
         let lite_encoders = " A..... aac                 AAC\n A..... libmp3lame          x\n";
         let lite = burn_caps_from_probe_outputs(lite_filters, lite_encoders);
-        assert_eq!(lite, BurnCaps::NONE);
-        assert!(!lite.can_preview_plain(), "纯音频版绝不能被选来做预览");
+        assert_eq!(
+            lite,
+            BurnCaps {
+                has_aac: true,
+                ..BurnCaps::NONE
+            }
+        );
+        assert!(
+            !lite.ready() && !lite.can_preview_plain() && !lite.can_preview_styled(),
+            "纯音频版绝不能被选来做预览或压制"
+        );
     }
 
     #[test]
@@ -1190,19 +2334,19 @@ mod tests {
             has_ass_filter: false,
             has_libx264: false,
             has_video_frame: true,
-            has_rawvideo: false,
+            ..BurnCaps::NONE
         };
         let styled_no_x264 = BurnCaps {
             has_ass_filter: true,
             has_libx264: false,
             has_video_frame: true,
-            has_rawvideo: false,
+            ..BurnCaps::NONE
         };
         let full = BurnCaps {
             has_ass_filter: true,
             has_libx264: true,
             has_video_frame: true,
-            has_rawvideo: false,
+            ..BurnCaps::NONE
         };
         let picked = |candidate: Option<&FfmpegCandidate>| candidate.map(|c| c.path.clone());
         // 精简版排最前也不遮挡：压制选完整版，预览选第一个能烧字幕的。
@@ -1251,8 +2395,7 @@ mod tests {
         let no_frame = BurnCaps {
             has_ass_filter: true,
             has_libx264: true,
-            has_video_frame: false,
-            has_rawvideo: false,
+            ..BurnCaps::NONE
         };
         let v = vec![cand("no-frame", Some(no_frame))];
         assert_eq!(
@@ -1333,20 +2476,17 @@ mod tests {
         let burn_only = BurnCaps {
             has_ass_filter: true,
             has_libx264: true,
-            has_video_frame: false,
-            has_rawvideo: false,
+            ..BurnCaps::NONE
         };
         let plain = BurnCaps {
-            has_ass_filter: false,
-            has_libx264: false,
             has_video_frame: true,
-            has_rawvideo: false,
+            ..BurnCaps::NONE
         };
         let full = BurnCaps {
             has_ass_filter: true,
             has_libx264: true,
             has_video_frame: true,
-            has_rawvideo: false,
+            ..BurnCaps::NONE
         };
         let bundled = PathBuf::from("root").join("bin").join(FFMPEG_NAME);
         let on_path = PathBuf::from("sysbin").join(FFMPEG_NAME);

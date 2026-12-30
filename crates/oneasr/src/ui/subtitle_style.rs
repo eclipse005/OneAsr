@@ -14,6 +14,7 @@ use gpui_kit::base::motion::spring;
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Selectable as _, Sizable};
@@ -3680,7 +3681,6 @@ fn output_card(
 ) -> AnyElement {
     let ink = ink(cx);
     let state = app.style_state();
-    let burning = state.burn.is_some();
 
     let styled_export: AnyElement = if interactive {
         btn::secondary("se-export-styled")
@@ -3724,13 +3724,37 @@ fn output_card(
 
     let mut children: Vec<AnyElement> = vec![styled_export, status];
 
-    if burning {
-        let out_name = state
-            .burn
-            .as_ref()
-            .and_then(|run| run.output.file_name())
+    if let Some(run) = state.burn.as_ref() {
+        use oneasr_core::subtitle::burn::BurnPhase;
+        let out_name = run
+            .output
+            .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let pct = run
+            .progress
+            .filter(|_| run.phase == BurnPhase::Encoding)
+            .map(|f| (f.clamp(0.0, 0.99) * 100.0).floor() as u32);
+        let status_label = match run.phase {
+            BurnPhase::RetryingCpu => t(L::SE_BURN_RETRYING_CPU).to_owned(),
+            BurnPhase::Saving => t(L::SE_BURN_SAVING).to_owned(),
+            BurnPhase::Encoding => i18n::se_burn_progress_label(pct, ui_lang()),
+        };
+        let eta_text = run.eta().map(i18n::remaining);
+        let mode_label = run.encoder.map(|enc| {
+            if enc.is_hardware() {
+                t(L::SE_BURN_MODE_HW)
+            } else {
+                t(L::SE_BURN_MODE_CPU)
+            }
+        });
+        let mut bar = Progress::new("se-burn-progress")
+            .w_full()
+            .accessibility_label(status_label.clone());
+        bar = match (run.phase, run.progress) {
+            (BurnPhase::RetryingCpu, _) | (_, None) => bar.loading(true),
+            (_, Some(value)) => bar.value(crate::design::motion::fraction_percent(value)),
+        };
         let cancel_btn: AnyElement = if interactive {
             btn::danger_ghost("se-burn-cancel")
                 .small()
@@ -3745,17 +3769,58 @@ fn output_card(
         } else {
             static_action_box(t(L::SE_BURN_CANCEL), Some(IconName::X), &ink, false)
         };
+        let meta_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(space::S2))
+            .text_size(px(fs::META))
+            .text_color(ink.muted)
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(out_name),
+            )
+            .children(mode_label.map(|mode| div().flex_shrink_0().child(mode)));
         children.push(
             div()
+                .id("se-burn-panel")
+                .test_support()
                 .flex()
                 .flex_col()
                 .gap(px(space::S1))
                 .child(
                     div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.warn)
-                        .child(format!("{} · {}", t(L::SE_BURN_RUNNING), out_name)),
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .gap(px(space::S2))
+                        .child(
+                            div()
+                                .id("se-burn-status")
+                                .test_support()
+                                .min_w_0()
+                                .text_size(px(fs::META))
+                                .line_height(crate::design::line_meta())
+                                .text_color(ink.fg)
+                                .font_features(crate::design::tabular())
+                                .child(status_label),
+                        )
+                        .children(eta_text.map(|eta| {
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(fs::META))
+                                .line_height(crate::design::line_meta())
+                                .text_color(ink.muted)
+                                .font_features(crate::design::tabular())
+                                .child(eta)
+                        })),
                 )
+                .child(bar)
+                .child(meta_row)
                 .child(cancel_btn)
                 .into_any_element(),
         );

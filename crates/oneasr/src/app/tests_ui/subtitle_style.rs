@@ -2395,6 +2395,193 @@ fn style_inspector_burn_demotes_when_document_dirty(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn burn_progress_and_hw_ready_copy_avoid_jargon_and_ignore_stale_jobs(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::{BurnRun, CapsState, LinkedVideo};
+    use crate::i18n::L;
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::i18n::UiLang;
+    use oneasr_core::subtitle::burn::{
+        BurnCaps, BurnEncoder, BurnOutcome, BurnPhase, BurnProgress,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    let jargon = [
+        "libass",
+        "libx264",
+        "ffmpeg",
+        "h264_nvenc",
+        "h264_qsv",
+        "h264_amf",
+        "videotoolbox",
+        "path",
+        "crf",
+        "ass 滤镜",
+        "h.264",
+        "burn-in",
+    ];
+    for entry in [
+        L::SE_STYLE_TOGGLE,
+        L::SE_FFMPEG_CHECKING,
+        L::SE_FFMPEG_MISSING,
+        L::SE_FFMPEG_NO_ASS,
+        L::SE_FFMPEG_NO_X264,
+        L::SE_FFMPEG_READY,
+        L::SE_BURN,
+        L::SE_BURN_RUNNING,
+        L::SE_BURN_RETRYING_CPU,
+        L::SE_BURN_SAVING,
+        L::SE_BURN_MODE_HW,
+        L::SE_BURN_MODE_CPU,
+        L::SE_BURN_CANCEL,
+        L::SE_BURN_DONE,
+        L::SE_BURN_CANCELLED,
+        L::SE_BURN_FAILED,
+        L::S_BURN_UNAVAILABLE,
+    ] {
+        for lang in [UiLang::Zh, UiLang::En] {
+            let text = entry.get(lang).to_ascii_lowercase();
+            for term in jargon {
+                assert!(
+                    !text.contains(term),
+                    "面向用户的压制文案不应暴露技术词 `{term}`: {text}"
+                );
+            }
+        }
+    }
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "硬件导出.srt",
+        "1\n00:00:00,000 --> 00:00:02,000\n你好\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("clip.mp4"),
+                dimensions: Some((1920, 1080)),
+                duration_sec: Some(10.),
+                fps: Some(24.),
+            });
+            app.subtitle_style.ffmpeg_path = Some(dir.join("ffmpeg"));
+            app.subtitle_style.caps = CapsState::Ready(BurnCaps {
+                has_ass_filter: true,
+                has_nvenc: !cfg!(target_os = "macos"),
+                has_videotoolbox: cfg!(target_os = "macos"),
+                has_libx264: false,
+                ..BurnCaps::NONE
+            });
+            assert_eq!(
+                app.burn_block_reason(),
+                None,
+                "只有硬件 H.264 编码器时也必须允许导出"
+            );
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("se-style-toggle", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("se-ffmpeg-status").is_some());
+
+        app.update(cx, |app, cx| {
+            let cancel = Arc::new(AtomicBool::new(false));
+            app.subtitle_style.burn = Some(BurnRun::new(7, dir.join("out.mp4"), cancel));
+            // 过期任务消息必须被忽略，不能改写当前任务进度或误收尾。
+            app.on_burn_progress(
+                6,
+                BurnProgress {
+                    out_sec: 9.0,
+                    duration_sec: Some(10.0),
+                    fraction: Some(0.9),
+                    speed: None,
+                    encoder: BurnEncoder::Libx264,
+                    phase: BurnPhase::Encoding,
+                },
+                cx,
+            );
+            assert_eq!(app.subtitle_style.burn.as_ref().unwrap().progress, None);
+            app.on_burn_done(
+                6,
+                dir.join("old.mp4"),
+                Ok(BurnOutcome {
+                    output_path: dir.join("old.mp4"),
+                    encoder: BurnEncoder::Libx264,
+                    fell_back_to_cpu: false,
+                    transcoded_audio: false,
+                }),
+                cx,
+            );
+            assert!(app.subtitle_style.burn.is_some());
+
+            app.on_burn_progress(
+                7,
+                BurnProgress {
+                    out_sec: 4.2,
+                    duration_sec: Some(10.0),
+                    fraction: Some(0.42),
+                    speed: Some(3.1),
+                    encoder: BurnEncoder::Nvenc,
+                    phase: BurnPhase::Encoding,
+                },
+                cx,
+            );
+        });
+        w.render_frame(cx);
+        assert!(w.try_find("se-burn-panel").is_some());
+        assert!(w.try_find("se-burn-status").is_some());
+        assert!(w.try_find("se-burn-progress").is_some());
+        assert!(w.try_find("se-burn-cancel").is_some());
+        assert_eq!(
+            app.read(cx).subtitle_style.burn.as_ref().unwrap().progress,
+            Some(0.42)
+        );
+
+        app.update(cx, |app, cx| {
+            app.on_burn_progress(
+                7,
+                BurnProgress {
+                    out_sec: 0.0,
+                    duration_sec: Some(10.0),
+                    fraction: None,
+                    speed: None,
+                    encoder: BurnEncoder::Libx264,
+                    phase: BurnPhase::RetryingCpu,
+                },
+                cx,
+            );
+            assert_eq!(app.subtitle_style.burn.as_ref().unwrap().progress, None);
+            app.on_burn_progress(
+                7,
+                BurnProgress {
+                    out_sec: 10.0,
+                    duration_sec: Some(10.0),
+                    fraction: Some(1.0),
+                    speed: None,
+                    encoder: BurnEncoder::Libx264,
+                    phase: BurnPhase::Saving,
+                },
+                cx,
+            );
+            assert_eq!(
+                app.subtitle_style.burn.as_ref().unwrap().progress,
+                Some(0.99),
+                "保存完成退出前进度必须封顶 99%"
+            );
+        });
+        w.render_frame(cx);
+        assert!(w.try_find("se-burn-progress").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn fullscreen_hud_exiting_passes_clicks_and_drops_focus(cx: &mut TestAppContext) {
     use crate::app::subtitle_style::LinkedVideo;
     use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};

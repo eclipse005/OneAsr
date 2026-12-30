@@ -90,6 +90,10 @@ pub enum RunEvent {
         chunk: Option<(usize, usize)>,
         audio: Option<(f64, f64)>,
     },
+    /// 瞬时阶段状态（如回退 CPU 重导出、正在保存视频）：更新进度文案但不写入告警记录。
+    Status {
+        text: String,
+    },
     Timing {
         label: String,
         ms: u64,
@@ -251,6 +255,11 @@ impl JobExecutor for CoreExecutor {
                         chunk: update.chunk,
                         audio: update.audio,
                     });
+                }
+                if let Some(status) = update.status {
+                    // 状态切换（如回退 CPU）后重置去重游标，确保下一帧恢复阶段标题与百分比。
+                    last = None;
+                    emit(RunEvent::Status { text: status });
                 }
                 if let Some(warning) = update.warning {
                     emit(RunEvent::Notice { text: warning });
@@ -746,7 +755,10 @@ mod tests {
             match event {
                 RunEvent::Done { .. } => return Some((job_id, false)),
                 RunEvent::Failed { cancelled, .. } => return Some((job_id, cancelled)),
-                RunEvent::Stage { .. } | RunEvent::Timing { .. } | RunEvent::Total { .. } => {}
+                RunEvent::Stage { .. }
+                | RunEvent::Status { .. }
+                | RunEvent::Timing { .. }
+                | RunEvent::Total { .. } => {}
                 RunEvent::Notice { .. } => {}
             }
         }

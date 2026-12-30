@@ -3782,10 +3782,11 @@ fn close_guard_catches_active_burn_and_cancel_burn_signals(cx: &mut TestAppConte
         app.update(cx, |app, cx| {
             app.setup = None;
             let cancel = Arc::new(AtomicBool::new(false));
-            app.subtitle_style.burn = Some(crate::app::subtitle_style::BurnRun {
-                output: dir.join("out.mp4"),
-                cancel: cancel.clone(),
-            });
+            app.subtitle_style.burn = Some(crate::app::subtitle_style::BurnRun::new(
+                1,
+                dir.join("out.mp4"),
+                cancel.clone(),
+            ));
             let confirm = app.close_guard().expect("压制中关闭必须弹确认");
             assert_eq!(
                 confirm.kind,
