@@ -92,21 +92,96 @@ impl BurnEncoder {
                 "-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p",
                 "22", "-qp_b", "24", "-pix_fmt", "yuv420p",
             ],
-            Self::VideoToolbox => &[
-                "-c:v",
-                "h264_videotoolbox",
-                "-q:v",
-                "65",
-                "-allow_sw",
-                "0",
-                "-pix_fmt",
-                "yuv420p",
-            ],
+            Self::VideoToolbox => {
+                videotoolbox_encode_args(cfg!(all(target_os = "macos", target_arch = "aarch64")))
+            }
             Self::Libx264 => &[
                 "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
             ],
         }
     }
+}
+
+/// FFmpeg 7.1.2 仅允许 Apple Silicon 使用 VideoToolbox 恒定质量模式（`-q:v`），
+/// Intel Mac 必须改用码率模式（`-b:v`）。
+fn videotoolbox_encode_args(is_arm64: bool) -> &'static [&'static str] {
+    if is_arm64 {
+        &[
+            "-c:v",
+            "h264_videotoolbox",
+            "-q:v",
+            "65",
+            "-allow_sw",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    } else {
+        &[
+            "-c:v",
+            "h264_videotoolbox",
+            "-b:v",
+            "8M",
+            "-allow_sw",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    }
+}
+
+fn aac_bitrate_for_channels(channels: Option<u32>) -> &'static str {
+    match channels.unwrap_or(2) {
+        1 => "128k",
+        2 => "192k",
+        3..=6 => "384k",
+        _ => "512k",
+    }
+}
+
+/// MP4 音轨参数：已识别的 `pcm_*` 音轨主动转 AAC 以保证浏览器/播放器兼容性，
+/// 其余兼容音轨继续 copy，未知封装不兼容仍保留失败后全轨转 AAC 兜底。
+fn audio_encode_args(
+    has_aac: bool,
+    force_all_aac: bool,
+    streams: &[crate::media::AudioStreamInfo],
+) -> (Vec<String>, bool) {
+    if force_all_aac && has_aac {
+        if streams.is_empty() {
+            return (
+                vec![
+                    "-c:a".to_owned(),
+                    "aac".to_owned(),
+                    "-b:a".to_owned(),
+                    "192k".to_owned(),
+                ],
+                true,
+            );
+        }
+        let mut args = vec!["-c:a".to_owned(), "aac".to_owned()];
+        for (idx, stream) in streams.iter().enumerate() {
+            args.push(format!("-b:a:{idx}"));
+            args.push(aac_bitrate_for_channels(stream.channels).to_owned());
+        }
+        return (args, true);
+    }
+    if has_aac
+        && streams
+            .iter()
+            .any(|stream| stream.codec.starts_with("pcm_"))
+    {
+        let mut args = vec!["-c:a".to_owned(), "copy".to_owned()];
+        for (idx, stream) in streams.iter().enumerate() {
+            if stream.codec.starts_with("pcm_") {
+                args.push(format!("-c:a:{idx}"));
+                args.push("aac".to_owned());
+                args.push(format!("-b:a:{idx}"));
+                args.push(aac_bitrate_for_channels(stream.channels).to_owned());
+            }
+        }
+        return (args, true);
+    }
+    (vec!["-c:a".to_owned(), "copy".to_owned()], false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -911,7 +986,6 @@ fn classify_burn_failure(encoder: BurnEncoder, stderr: &str) -> BurnFailureKind 
         "error reinitializing filters",
         "unable to open font",
         "error opening input",
-        "error opening output file",
         "read-only file system",
     ];
     if NON_RETRYABLE.iter().any(|needle| lower.contains(needle)) {
@@ -968,7 +1042,10 @@ fn classify_burn_failure(encoder: BurnEncoder, stderr: &str) -> BurnFailureKind 
             ]
             .iter()
             .any(|needle| line.contains(needle)),
-            BurnEncoder::Amf => line.contains("failed to create amf"),
+            BurnEncoder::Amf => {
+                line.contains("failed to create amf")
+                    || line.contains("dll amfrt64.dll failed to open")
+            }
             BurnEncoder::VideoToolbox => line.contains("vtcompressionsession"),
             BurnEncoder::Libx264 => false,
         }
@@ -1469,6 +1546,16 @@ pub fn burn_mp4_with_options(
         .and_then(|s| s.to_str())
         .unwrap_or("out")
         .to_owned();
+    if cancelled() {
+        return Err(BurnError::Cancelled);
+    }
+    let audio_streams = if caps.has_aac {
+        crate::media::probe_audio_streams_with_cancel(ffmpeg, video, cancelled)
+            .map_err(|_| BurnError::Cancelled)?
+    } else {
+        Vec::new()
+    };
+    let (_, proactive_transcoded) = audio_encode_args(caps.has_aac, false, &audio_streams);
     let ass_path = write_temp_ass(ass_text, "burn")?;
     let even_filter = even_dimension_filter(caps.has_pad_filter, caps.has_scale_filter);
     let filter_arg = burn_video_filter(
@@ -1518,11 +1605,8 @@ pub fn burn_mp4_with_options(
             .arg(video)
             .args(["-map", "0:V:0", "-map", "0:a?", "-vf", &filter_arg])
             .args(enc.encode_args());
-            if transcode_audio {
-                cmd.args(["-c:a", "aac", "-b:a", "192k"]);
-            } else {
-                cmd.args(["-c:a", "copy"]);
-            }
+            let (audio_args, _) = audio_encode_args(caps.has_aac, transcode_audio, &audio_streams);
+            cmd.args(&audio_args);
             cmd.args(["-movflags", "+faststart"]).arg(&tmp_out);
             match run_ffmpeg_with_progress(&mut cmd, duration_sec, enc, cancelled, on_progress) {
                 Ok(()) => Ok(tmp_out),
@@ -1541,7 +1625,11 @@ pub fn burn_mp4_with_options(
                 Ok(out.to_path_buf())
             }
         },
-    );
+    )
+    .map(|mut out| {
+        out.transcoded_audio |= proactive_transcoded;
+        out
+    });
     let _ = std::fs::remove_file(&ass_path);
     outcome
 }
@@ -2075,10 +2163,103 @@ mod tests {
             "NVENC no capable devices found 可能因分辨率超限触发，不得永久缓存"
         );
         assert_eq!(
+            classify_burn_failure(
+                BurnEncoder::Qsv,
+                "[vost#0:0 @ 000001fc7bd5ebc0] Unknown encoder 'h264_qsv'\n\
+                 [vost#0:0 @ 000001fc7bd5ebc0] Error selecting an encoder\n\
+                 Error opening output file -.\n\
+                 Error opening output files: Encoder not found"
+            ),
+            BurnFailureKind::EncoderOrHw,
+            "真实 FFmpeg 缺编码器尾部包含 Error opening output file，不得误判 Fatal"
+        );
+        assert_eq!(
+            classify_burn_failure(
+                BurnEncoder::Qsv,
+                "[vost#0:0 @ 0x1] Unknown encoder 'h264_qsv'\nPermission denied"
+            ),
+            BurnFailureKind::Fatal,
+            "混入权限错误时仍必须优先按 Fatal 处理"
+        );
+        assert_eq!(
+            classify_burn_failure(BurnEncoder::Nvenc, "Unknown encoder 'aac'"),
+            BurnFailureKind::Fatal
+        );
+        assert_eq!(
+            classify_burn_failure(
+                BurnEncoder::Amf,
+                "[h264_amf @ 0x1] DLL amfrt64.dll failed to open"
+            ),
+            BurnFailureKind::EncoderOrHw
+        );
+        assert_eq!(
+            should_cache_hw_probe(
+                HwProbeResult::Unavailable,
+                BurnEncoder::Amf,
+                "[h264_amf @ 0x1] DLL amfrt64.dll failed to open"
+            ),
+            None,
+            "AMF DLL 加载失败可能来自临时环境/依赖问题，不永久负缓存"
+        );
+        assert!(videotoolbox_encode_args(true).contains(&"-q:v"));
+        assert!(
+            videotoolbox_encode_args(false).contains(&"-b:v")
+                && !videotoolbox_encode_args(false).contains(&"-q:v"),
+            "Intel Mac 不支持 VideoToolbox 恒定质量 -q:v"
+        );
+        let (audio_args, proactive) = audio_encode_args(
+            true,
+            false,
+            &[
+                crate::media::AudioStreamInfo {
+                    codec: "aac".into(),
+                    channels: Some(2),
+                },
+                crate::media::AudioStreamInfo {
+                    codec: "pcm_s16le".into(),
+                    channels: Some(6),
+                },
+            ],
+        );
+        assert!(proactive);
+        assert_eq!(
+            audio_args,
+            vec!["-c:a", "copy", "-c:a:1", "aac", "-b:a:1", "384k"]
+        );
+        let (copy_args, proactive_copy) = audio_encode_args(
+            true,
+            false,
+            &[crate::media::AudioStreamInfo {
+                codec: "aac".into(),
+                channels: Some(2),
+            }],
+        );
+        assert!(!proactive_copy);
+        assert_eq!(copy_args, vec!["-c:a", "copy"]);
+        let (all_aac_args, all_aac_flag) = audio_encode_args(
+            true,
+            true,
+            &[
+                crate::media::AudioStreamInfo {
+                    codec: "pcm_alaw".into(),
+                    channels: Some(1),
+                },
+                crate::media::AudioStreamInfo {
+                    codec: "opus".into(),
+                    channels: Some(6),
+                },
+            ],
+        );
+        assert!(all_aac_flag);
+        assert_eq!(
+            all_aac_args,
+            vec!["-c:a", "aac", "-b:a:0", "128k", "-b:a:1", "384k"]
+        );
+        assert_eq!(
             should_cache_hw_probe(
                 HwProbeResult::Unavailable,
                 BurnEncoder::VideoToolbox,
-                "Cannot create compression session: busy, or not supported"
+                "[h264_videotoolbox @ 0x1] Try -allow_sw 1. The hardware encoder may be busy, or not supported."
             ),
             None,
             "VideoToolbox 繁忙错误不得永久缓存"

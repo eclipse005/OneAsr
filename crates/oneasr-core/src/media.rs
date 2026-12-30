@@ -187,12 +187,34 @@ fn ffmpeg_command(ffmpeg: &Path) -> Command {
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn run_capture_stderr(cmd: &mut Command, timeout: Duration) -> Option<(bool, String)> {
+    match run_capture_stderr_with_cancel(cmd, timeout, &|| false) {
+        ProbeOutcome::Finished(ok, stderr) => Some((ok, stderr)),
+        ProbeOutcome::Cancelled | ProbeOutcome::Failed => None,
+    }
+}
+
+enum ProbeOutcome {
+    Finished(bool, String),
+    Cancelled,
+    Failed,
+}
+
+fn run_capture_stderr_with_cancel(
+    cmd: &mut Command,
+    timeout: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> ProbeOutcome {
     use std::process::Stdio;
 
+    if cancelled() {
+        return ProbeOutcome::Cancelled;
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().ok()?;
+    let Ok(mut child) = cmd.spawn() else {
+        return ProbeOutcome::Failed;
+    };
     let mut stderr_pipe = child.stderr.take();
     let reader = thread::spawn(move || {
         let mut buf = String::new();
@@ -203,9 +225,14 @@ fn run_capture_stderr(cmd: &mut Command, timeout: Duration) -> Option<(bool, Str
     });
 
     let deadline = Instant::now() + timeout;
-    let status = loop {
+    let outcome = loop {
+        if cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
         match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
+            Ok(Some(status)) => break Some(status.success()),
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -214,12 +241,19 @@ fn run_capture_stderr(cmd: &mut Command, timeout: Duration) -> Option<(bool, Str
             Ok(None) => thread::sleep(Duration::from_millis(50)),
             Err(_) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 break None;
             }
         }
     };
     let stderr = reader.join().unwrap_or_default();
-    status.map(|s| (s.success(), stderr))
+    if cancelled() {
+        return ProbeOutcome::Cancelled;
+    }
+    match outcome {
+        Some(ok) => ProbeOutcome::Finished(ok, stderr),
+        None => ProbeOutcome::Failed,
+    }
 }
 
 const KSDATAFORMAT_SUBTYPE_PCM: [u8; 16] = [
@@ -498,6 +532,89 @@ pub struct VideoProbeInfo {
     pub fps: Option<f64>,
     /// `Some(true)` = 确认含视频流；`Some(false)` = 探测成功且确认无视频流；`None` = 探测失败或超时。
     pub has_video: Option<bool>,
+}
+
+/// 从 FFmpeg 输入探测输出提取的音轨信息（按出现顺序，与 `-map 0:a?` 输出序号一致）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioStreamInfo {
+    pub codec: String,
+    pub channels: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeCancelled;
+
+/// 探测媒体文件的音轨编码列表（复用指定 `ffmpeg`，支持取消；探测失败返回空列表不阻断导出）。
+pub fn probe_audio_streams_with_cancel(
+    ffmpeg: &Path,
+    input: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<AudioStreamInfo>, ProbeCancelled> {
+    let mut cmd = ffmpeg_command(ffmpeg);
+    cmd.args([
+        "-hide_banner",
+        "-probesize",
+        "5M",
+        "-analyzeduration",
+        "5M",
+        "-i",
+    ])
+    .arg(input);
+    match run_capture_stderr_with_cancel(&mut cmd, PROBE_TIMEOUT, cancelled) {
+        ProbeOutcome::Finished(_, stderr) => Ok(parse_audio_streams_from_ffmpeg_stderr(&stderr)),
+        ProbeOutcome::Cancelled => Err(ProbeCancelled),
+        ProbeOutcome::Failed => Ok(Vec::new()),
+    }
+}
+
+/// 按输入流索引 `Stream #0:N` 排序并去重（兼容 FFmpeg 多节目按节目分组重复打印流信息）。
+pub fn parse_audio_streams_from_ffmpeg_stderr(stderr: &str) -> Vec<AudioStreamInfo> {
+    use std::collections::BTreeMap;
+    let mut by_index: BTreeMap<u32, AudioStreamInfo> = BTreeMap::new();
+    for line in stderr.lines().map(str::trim) {
+        let Some(after_stream) = line.strip_prefix("Stream #0:") else {
+            continue;
+        };
+        let digits_len = after_stream
+            .bytes()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if digits_len == 0 {
+            continue;
+        }
+        let Ok(stream_idx) = after_stream[..digits_len].parse::<u32>() else {
+            continue;
+        };
+        let Some((_, rest)) = after_stream.split_once("Audio:") else {
+            continue;
+        };
+        let Some(codec) = rest
+            .split_whitespace()
+            .next()
+            .map(|c| c.trim_end_matches(',').to_ascii_lowercase())
+            .filter(|c| !c.is_empty())
+        else {
+            continue;
+        };
+        let channels = rest
+            .split(',')
+            .map(str::trim)
+            .find_map(|field| match field {
+                "mono" => Some(1),
+                "stereo" => Some(2),
+                "quad" => Some(4),
+                "5.1" | "5.1(side)" => Some(6),
+                "7.1" => Some(8),
+                _ => field
+                    .strip_suffix(" channels")
+                    .and_then(|n| n.trim().parse::<u32>().ok())
+                    .filter(|&n| n > 0),
+            });
+        by_index
+            .entry(stream_idx)
+            .or_insert(AudioStreamInfo { codec, channels });
+    }
+    by_index.into_values().collect()
 }
 
 pub fn probe_video_info(input: &Path) -> VideoProbeInfo {
@@ -1713,5 +1830,39 @@ mod tests {
         assert!(!is_target_pcm_wav(&ext_wav));
         assert!(!is_digital_silence_wav(&ext_wav));
         assert!(slice_wav(&ext_wav, 0.0, 1.0, &dir.join("ext_out.wav")).is_err());
+    }
+
+    #[test]
+    fn parse_audio_streams_extracts_codecs_and_channels_in_order() {
+        let stderr = "\
+  Stream #0:0(und): Video: h264 (High), yuv420p, 1920x1080, 25 fps\n\
+  Program 1\n\
+  Stream #0:3: Audio: pcm_f32le, 44100 Hz, mono, flt, 1411 kb/s\n\
+  Stream #0:1(eng): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 192 kb/s\n\
+  Program 2\n\
+  Stream #0:3: Audio: pcm_f32le, 44100 Hz, mono, flt, 1411 kb/s\n\
+  Stream #0:2: Audio: pcm_s16le ([1][0][0][0] / 0x0001), 48000 Hz, 5.1(side), s16, 4608 kb/s\n\
+  Stream #0:4: Audio: flac, 48000 Hz, 4 channels, s16\n";
+        assert_eq!(
+            parse_audio_streams_from_ffmpeg_stderr(stderr),
+            vec![
+                AudioStreamInfo {
+                    codec: "aac".into(),
+                    channels: Some(2),
+                },
+                AudioStreamInfo {
+                    codec: "pcm_s16le".into(),
+                    channels: Some(6),
+                },
+                AudioStreamInfo {
+                    codec: "pcm_f32le".into(),
+                    channels: Some(1),
+                },
+                AudioStreamInfo {
+                    codec: "flac".into(),
+                    channels: Some(4),
+                },
+            ]
+        );
     }
 }

@@ -2396,7 +2396,7 @@ fn style_inspector_burn_demotes_when_document_dirty(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn burn_progress_and_hw_ready_copy_avoid_jargon_and_ignore_stale_jobs(cx: &mut TestAppContext) {
-    use crate::app::subtitle_style::{BurnRun, CapsState, LinkedVideo};
+    use crate::app::subtitle_style::{CapsState, LinkedVideo};
     use crate::i18n::L;
     use gpui_kit::test::TestWindowExt as _;
     use oneasr_core::i18n::UiLang;
@@ -2492,7 +2492,7 @@ fn burn_progress_and_hw_ready_copy_avoid_jargon_and_ignore_stale_jobs(cx: &mut T
 
         app.update(cx, |app, cx| {
             let cancel = Arc::new(AtomicBool::new(false));
-            app.subtitle_style.burn = Some(BurnRun::new(7, dir.join("out.mp4"), cancel));
+            app.install_burn_run(7, dir.join("out.mp4"), cancel);
             // 过期任务消息必须被忽略，不能改写当前任务进度或误收尾。
             app.on_burn_progress(
                 6,
@@ -2538,6 +2538,12 @@ fn burn_progress_and_hw_ready_copy_avoid_jargon_and_ignore_stale_jobs(cx: &mut T
         assert!(w.try_find("se-burn-status").is_some());
         assert!(w.try_find("se-burn-progress").is_some());
         assert!(w.try_find("se-burn-cancel").is_some());
+        let viewport = w.find("se-inspector-scroll").bounds();
+        let cancel_bounds = w.find("se-burn-cancel").bounds();
+        assert!(
+            cancel_bounds.top() >= viewport.top() && cancel_bounds.bottom() <= viewport.bottom(),
+            "默认 1360x760 开始导出后取消按钮须落在可视区域内: cancel={cancel_bounds:?}, viewport={viewport:?}"
+        );
         assert_eq!(
             app.read(cx).subtitle_style.burn.as_ref().unwrap().progress,
             Some(0.42)

@@ -3437,6 +3437,17 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    pub(crate) fn install_burn_run(
+        &mut self,
+        job_id: u64,
+        output: PathBuf,
+        cancel: Arc<AtomicBool>,
+    ) {
+        self.subtitle_style.burn = Some(BurnRun::new(job_id, output, cancel));
+        // 导出面板与取消按钮在检查器最底部，开始导出时一次滚到底避免落在视口折线外。
+        self.subtitle_style.scroll.scroll_to_bottom();
+    }
+
     pub(crate) fn burn_output_picked(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
         self.picking = false;
         let Some(output) = path else {
@@ -3492,7 +3503,7 @@ impl OneAsrApp {
         let cancel = Arc::new(AtomicBool::new(false));
         self.subtitle_style.next_burn_job_id = self.subtitle_style.next_burn_job_id.wrapping_add(1);
         let job_id = self.subtitle_style.next_burn_job_id;
-        self.subtitle_style.burn = Some(BurnRun::new(job_id, output.clone(), cancel.clone()));
+        self.install_burn_run(job_id, output.clone(), cancel.clone());
         let tx = self.tx.clone();
         cx.background_executor()
             .spawn(async move {
