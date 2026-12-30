@@ -153,6 +153,7 @@ const STAGE_WEIGHTS: &[(&str, f32, f32)] = &[
     ("loading_aligner", 75.0, 2.0),
     ("aligning", 77.0, 18.0),
     ("exporting", 95.0, 5.0),
+    ("burning", 100.0, 5.0),
 ];
 
 /// 本次任务实际会跑的阶段在进度条上占的区间（归一化后首尾相接、总和 100）。
@@ -166,14 +167,30 @@ pub(crate) struct StageBand {
 /// 按本任务计划生成权重表（STAGE_WEIGHTS 是全量计划的原始权重）：
 /// 热词粗转只在有热词运行时出现；原生时间戳的模型跑不到对齐阶段——
 /// 不给它们预留区间，否则转写走完只到 75%，导出一来瞬跳 95%。
+#[cfg(test)]
 fn plan_bands(settings: &Settings) -> Vec<StageBand> {
+    plan_bands_for(settings, true, false)
+}
+
+fn plan_bands_for(settings: &Settings, is_video: bool, is_transcript: bool) -> Vec<StageBand> {
     let native = settings.uses_native_timestamps();
+    let plan_wants_burn = is_video
+        && if is_transcript {
+            oneasr_core::PipelinePlan::for_transcript_with(settings)
+                .stages()
+                .contains(&oneasr_core::AsrStage::Burning)
+        } else {
+            oneasr_core::PipelinePlan::for_transcribe(settings, &Default::default())
+                .stages()
+                .contains(&oneasr_core::AsrStage::Burning)
+        };
     let planned: Vec<(&str, f32)> = STAGE_WEIGHTS
         .iter()
         .filter_map(|(stage, _base, span)| {
             let include = match *stage {
                 "rough_transcribing" => settings.hotword_run.is_some(),
                 "loading_aligner" | "aligning" => !native,
+                "burning" => plan_wants_burn,
                 _ => true,
             };
             include.then_some((*stage, *span))
@@ -225,6 +242,7 @@ fn progress_fraction(
 pub(super) struct BatchState {
     pub(super) ok: usize,
     pub(super) err: usize,
+    pub(super) warned: usize,
     pub(super) media_sec: f64,
     pub(super) process_sec: f64,
 }
@@ -278,6 +296,8 @@ impl Default for RunnerState {
             plan: Vec::new(),
             batch: None,
             run_started: None,
+            last_run_warning: None,
+            last_batch_warning: None,
         }
     }
 }
@@ -293,6 +313,8 @@ pub(crate) struct RunnerState {
     plan: Vec<StageBand>,
     batch: Option<BatchState>,
     run_started: Option<Instant>,
+    last_run_warning: Option<String>,
+    last_batch_warning: Option<String>,
 }
 
 impl Drop for RunnerState {
@@ -660,6 +682,7 @@ impl RunnerState {
         }
         self.running_id = Some(id.to_owned());
         self.run_started = Some(Instant::now());
+        self.last_run_warning = None;
         self.progress = Some(RunProgress::new(
             crate::i18n::t(L::TASK_PREPARING).to_owned(),
             "unknown",
@@ -667,7 +690,9 @@ impl RunnerState {
             Instant::now(),
         ));
         self.fraction = None;
-        self.plan = plan_bands(&row);
+        let is_video =
+            oneasr_core::media::media_kind(&task.path) == oneasr_core::media::MediaKind::Video;
+        self.plan = plan_bands_for(&row, is_video, task.has_script());
         if let Some(t) = queue.find_task_mut(id) {
             t.set_status(TaskStatus::Processing);
             t.interrupted = false;
@@ -844,6 +869,15 @@ impl RunnerState {
             }
             RunEvent::Notice { text } => {
                 self.note_notice(&text);
+                // 仅保留导出/压制收尾阶段的告警作任务完成提示；
+                // 转写/加载期间的瞬时提示（如回退 CPU 重跑）在完成后不应再冒充告警。
+                if self
+                    .progress
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.stage, "exporting" | "burning"))
+                {
+                    self.last_run_warning = Some(text.clone());
+                }
                 (None, AppEffects::notice(Notice::info(text)))
             }
             RunEvent::Timing { label, ms } => {
@@ -882,14 +916,24 @@ impl RunnerState {
                     t.output_file = output.clone();
                 }
 
+                let warning = self.last_run_warning.take();
+                if let Some(w) = &warning {
+                    self.last_batch_warning = Some(w.clone());
+                }
                 if let Some(batch) = self.batch.as_mut() {
                     batch.ok += 1;
+                    if warning.is_some() {
+                        batch.warned += 1;
+                    }
                     batch.media_sec += media_sec;
                     batch.process_sec += elapsed;
                 }
 
-                let mut effects = AppEffects::notice(Notice::ok(crate::i18n::t(L::TASK_DONE)))
-                    .with_beep(crate::sfx::Sfx::Reminder);
+                let notice = match warning {
+                    Some(msg) => Notice::warn(msg),
+                    None => Notice::ok(crate::i18n::t(L::TASK_DONE)),
+                };
+                let mut effects = AppEffects::notice(notice).with_beep(crate::sfx::Sfx::Reminder);
                 let finish_fx = self.finish_child(queue, settings, hotwords, tx);
                 effects.merge(finish_fx);
                 (
@@ -996,18 +1040,31 @@ impl RunnerState {
         } else if let Some(batch) = self.batch.take()
             && batch.ok > 0
         {
-            let saved = batch_saved_sec(batch.media_sec, batch.process_sec);
-            let summary = crate::i18n::batch_summary(
-                &crate::i18n::duration_s(saved.round() as u64),
-                batch.ok + batch.err,
-                batch.ok,
-                batch.err,
-            );
-            effects.notice = Some(if batch.err > 0 {
-                Notice::warn(summary)
+            let batch_warning = self.last_batch_warning.take();
+            if batch.ok + batch.err == 1 && batch.warned > 0 {
+                // 单任务带告警收尾时保留具体告警原文，不被“1 成功 / 0 失败”覆盖。
             } else {
-                Notice::ok(summary)
-            });
+                let saved = batch_saved_sec(batch.media_sec, batch.process_sec);
+                let summary = crate::i18n::batch_summary(
+                    &crate::i18n::duration_s(saved.round() as u64),
+                    batch.ok + batch.err,
+                    batch.ok,
+                    batch.err,
+                );
+                let mut notice = if batch.err > 0 || batch.warned > 0 {
+                    Notice::warn(summary)
+                } else {
+                    Notice::ok(summary)
+                };
+                if batch.warned > 0
+                    && let Some(detail) = batch_warning
+                {
+                    notice = notice.with_detail(detail);
+                }
+                effects.notice = Some(notice);
+            }
+        } else {
+            self.last_batch_warning = None;
         }
         effects
     }
@@ -1935,6 +1992,123 @@ mod tests {
             queue.find_task("run.wav").map(|t| t.status),
             Some(TaskStatus::Processing),
             "正在跑的任务再次点开始绝不能降级成 Queued"
+        );
+    }
+
+    #[test]
+    fn done_preserves_run_warning_and_marks_batch_warned() {
+        let mut runner = RunnerState::default();
+        let mut queue = QueueState::default();
+        let mut row = Task::from_path("video.mp4", "zh");
+        row.status = TaskStatus::Processing;
+        let id = row.id.clone();
+        queue.tasks.push(row);
+
+        let started = runner.session.try_start(&id).expect("start");
+        runner.running_id = Some(id);
+        runner.batch = Some(super::BatchState::default());
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        // 1. 转写期间的瞬时告警（如回退 CPU）不应覆盖最终完成提示。
+        let (_, _) = runner.on_worker_msg(
+            crate::app::worker::WorkerMsg::Job {
+                job_id: started.job_id,
+                event: RunEvent::Stage {
+                    stage: "transcribing",
+                    label: "转写".into(),
+                    chunk: None,
+                    audio: None,
+                },
+            },
+            &mut queue,
+            &Settings::default(),
+            &HotwordStore::default(),
+            &tx,
+        );
+        let (_, _) = runner.on_worker_msg(
+            crate::app::worker::WorkerMsg::Job {
+                job_id: started.job_id,
+                event: RunEvent::Notice {
+                    text: "transient cpu fallback".into(),
+                },
+            },
+            &mut queue,
+            &Settings::default(),
+            &HotwordStore::default(),
+            &tx,
+        );
+        assert!(runner.last_run_warning.is_none());
+
+        // 2. 压制阶段的持久告警必须在 Done 后保留原文。
+        let (_, _) = runner.on_worker_msg(
+            crate::app::worker::WorkerMsg::Job {
+                job_id: started.job_id,
+                event: RunEvent::Stage {
+                    stage: "burning",
+                    label: "压制字幕".into(),
+                    chunk: None,
+                    audio: None,
+                },
+            },
+            &mut queue,
+            &Settings::default(),
+            &HotwordStore::default(),
+            &tx,
+        );
+        let (_, _) = runner.on_worker_msg(
+            crate::app::worker::WorkerMsg::Job {
+                job_id: started.job_id,
+                event: RunEvent::Notice {
+                    text: "burn warning".into(),
+                },
+            },
+            &mut queue,
+            &Settings::default(),
+            &HotwordStore::default(),
+            &tx,
+        );
+        let (_, fx) = runner.on_worker_msg(
+            crate::app::worker::WorkerMsg::Job {
+                job_id: started.job_id,
+                event: RunEvent::Done {
+                    output: Some(PathBuf::from("video.srt")),
+                    timeline: None,
+                },
+            },
+            &mut queue,
+            &Settings::default(),
+            &HotwordStore::default(),
+            &tx,
+        );
+        let notice = fx.notice.expect("done must preserve warning notice");
+        assert_eq!(notice.kind, crate::app::NoticeKind::Warn);
+        assert!(notice.text.contains("burn warning"), "{:?}", notice.text);
+
+        // TXT+JSON 视频同样带时间轴，进度区间必须包含 burning；音频或纯 TXT 不包含。
+        let mut txt_json = Settings {
+            output_srt: false,
+            output_vtt: false,
+            output_ass: false,
+            output_txt: true,
+            output_json: true,
+            output_burn_mp4: true,
+            ..Settings::default()
+        };
+        assert!(
+            super::plan_bands_for(&txt_json, true, false)
+                .iter()
+                .any(|b| b.stage == "burning")
+        );
+        assert!(
+            !super::plan_bands_for(&txt_json, false, false)
+                .iter()
+                .any(|b| b.stage == "burning")
+        );
+        txt_json.output_json = false;
+        assert!(
+            !super::plan_bands_for(&txt_json, true, false)
+                .iter()
+                .any(|b| b.stage == "burning")
         );
     }
 

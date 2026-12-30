@@ -915,6 +915,17 @@ pub mod L {
     pub const S_FORMATS: Str = Str::new("输出格式", "Formats");
     pub const S_ONE_FORMAT: Str =
         Str::new("至少保留一种输出格式", "Keep at least one output format");
+    pub const S_BURN_MP4: Str = Str::new("同时压制字幕视频", "Burn subtitles into MP4");
+    pub const S_HINT_BURN_MP4: Str = Str::new(
+        "仅视频有效；另存带硬字幕的新 MP4，不覆盖原文件",
+        "Video only; writes a new hardsub MP4 without overwriting the source",
+    );
+    pub const S_DEFAULT_STYLE: Str = Str::new("默认字幕样式", "Default subtitle style");
+    pub const S_EDIT_STYLE: Str = Str::new("去字幕编辑器调整", "Edit in Subtitle Editor");
+    pub const S_BURN_UNAVAILABLE: Str = Str::new(
+        "当前 ffmpeg 缺少 libass 或 libx264，自动压制将被跳过（字幕仍会正常导出）",
+        "Current ffmpeg lacks libass or libx264; auto burn-in will be skipped (subtitles still export)",
+    );
     pub const S_POLISH: Str = Str::new("字幕美化", "Beautify subtitles");
     pub const S_HAN: Str = Str::new("中文字形", "Chinese script");
     pub const S_HAN_SIMPLIFIED: Str = Str::new("简体", "Simplified");

@@ -25,7 +25,10 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
 use oneasr_core::subtitle::burn::{BurnCaps, BurnError};
-use oneasr_core::subtitle::presets::UserStylePresetStore;
+use oneasr_core::subtitle::presets::{
+    DEFAULT_STYLE_PRESET_ID, ResolvedStylePreset, UserStylePresetStore, builtin_preset_ref,
+    resolve_style_preset, user_preset_ref,
+};
 use oneasr_core::subtitle::styled::{AssAlignment, AssStyle, MARGIN_MAX, Rgba8};
 
 use crate::app::effects::AppCommand;
@@ -1346,11 +1349,36 @@ impl OneAsrApp {
         let Some(style) = oneasr_core::subtitle::styled::preset_by_id(id) else {
             return;
         };
-        if !self.apply_style_change(style) {
-            return;
+        let canonical = oneasr_core::subtitle::styled::canonical_preset_id(id).unwrap_or(id);
+        let (_, effects) = self
+            .settings
+            .save_default_style_preset(builtin_preset_ref(canonical));
+        self.apply_effects(effects, cx);
+        if self.apply_style_change(style) {
+            self.sync_style_controls(window, cx);
         }
-        self.sync_style_controls(window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn default_style_preset_label(&self) -> String {
+        match resolve_style_preset(
+            &self.settings().default_style_preset,
+            &self.subtitle_style.user_presets,
+        ) {
+            ResolvedStylePreset::Builtin { id, .. } => i18n::se_preset_label(id).to_owned(),
+            ResolvedStylePreset::User { name, .. } => name,
+        }
+    }
+
+    pub(crate) fn open_subtitle_style_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_screen(crate::ui::Screen::SubtitleEdit, window, cx);
+        if self.subtitle.is_some() && !self.subtitle_style.inspector_open {
+            self.toggle_style_inspector(window, cx);
+        }
     }
 
     // 只在原子写入成功后替换列表，失败时保留原预设和输入，方便重试。
@@ -1384,8 +1412,24 @@ impl OneAsrApp {
             return;
         }
         if self.persist_user_presets(next, cx) {
+            let saved_id = self
+                .subtitle_style
+                .user_presets
+                .presets()
+                .last()
+                .map(|p| p.id.clone());
+            let mut settings_ok = true;
+            if let Some(id) = saved_id {
+                let (ok, effects) = self
+                    .settings
+                    .save_default_style_preset(user_preset_ref(&id));
+                settings_ok = ok;
+                self.apply_effects(effects, cx);
+            }
             input.update(cx, |state, cx| state.set_value("", window, cx));
-            self.notice = Some(Notice::ok(t(L::SE_PRESET_SAVED)));
+            if settings_ok {
+                self.notice = Some(Notice::ok(t(L::SE_PRESET_SAVED)));
+            }
         }
     }
     pub(crate) fn apply_user_style_preset(
@@ -1394,13 +1438,20 @@ impl OneAsrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(preset) = self.subtitle_style.user_presets.get(id) else {
+        let Some(style) = self
+            .subtitle_style
+            .user_presets
+            .get(id)
+            .map(|p| p.style.clone())
+        else {
             return;
         };
-        if self.apply_style_change(preset.style.clone()) {
+        let (_, effects) = self.settings.save_default_style_preset(user_preset_ref(id));
+        self.apply_effects(effects, cx);
+        if self.apply_style_change(style) {
             self.sync_style_controls(window, cx);
-            cx.notify();
         }
+        cx.notify();
     }
     pub(crate) fn begin_rename_user_preset(
         &mut self,
@@ -1461,17 +1512,30 @@ impl OneAsrApp {
         if self.subtitle_style.renaming_preset_id.as_deref() == Some(id) {
             self.cancel_rename_user_preset(cx);
         }
+        let deleted_ref = user_preset_ref(id);
         let mut next = self.subtitle_style.user_presets.clone();
-        if next.remove(id) {
-            self.persist_user_presets(next, cx);
+        if next.remove(id) && self.persist_user_presets(next, cx) {
+            let needs_reset = self.settings().default_style_preset == deleted_ref
+                || self.settings.snapshot().default_style_preset == deleted_ref;
+            if needs_reset {
+                let (_, effects) = self
+                    .settings
+                    .save_default_style_preset(DEFAULT_STYLE_PRESET_ID.to_owned());
+                self.apply_effects(effects, cx);
+            }
         }
     }
 
     pub(crate) fn reset_style_to_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.apply_style_change(AssStyle::default()) {
+        let classic = oneasr_core::subtitle::styled::preset_by_id("classic").unwrap_or_default();
+        let (_, effects) = self
+            .settings
+            .save_default_style_preset(DEFAULT_STYLE_PRESET_ID.to_owned());
+        self.apply_effects(effects, cx);
+        if self.apply_style_change(classic) {
             self.sync_style_controls(window, cx);
-            cx.notify();
         }
+        cx.notify();
     }
 
     fn mutate_style(&mut self, edit: impl FnOnce(&mut AssStyle)) -> bool {
@@ -3456,15 +3520,7 @@ impl OneAsrApp {
     }
 }
 
-/// 压制默认名：源名 + `-hardsub.mp4`。纯函数好测，文件名不进双语（ASCII 安全）。
-pub(crate) fn burn_output_name(video: &Path) -> String {
-    let stem = video
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "video".to_string());
-    format!("{stem}-hardsub.mp4")
-}
+pub(crate) use oneasr_core::subtitle::burn::burn_output_name;
 
 /// 给 UI 渲染用的控件只读借用口：渲染代码不该伸手进 app 结构体里翻实体。
 impl SubtitleStyleState {

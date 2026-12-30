@@ -1860,6 +1860,7 @@ fn preset_swatch(style: &oneasr_core::subtitle::styled::AssStyle) -> AnyElement 
 }
 
 fn user_preset_rows(
+    selected_ref: &str,
     state: &crate::app::subtitle_style::SubtitleStyleState,
     controls: &crate::app::subtitle_style::StyleControls,
     cx: &mut Context<OneAsrApp>,
@@ -1943,7 +1944,16 @@ fn user_preset_rows(
                         })),
                 ),
         );
-    let current = state.user_presets.matched_id(&state.style);
+    let selected_user_id = match oneasr_core::subtitle::presets::parse_preset_ref(selected_ref) {
+        Some(oneasr_core::subtitle::presets::PresetRef::User(id)) => Some(id),
+        _ => None,
+    };
+    let current = selected_user_id.filter(|id| {
+        state
+            .user_presets
+            .get(id)
+            .is_some_and(|preset| preset.style == state.style.clone().clamped())
+    });
     for preset in state.user_presets.presets() {
         let id = &preset.id;
         let item = if state.renaming_preset_id.as_deref() == Some(id.as_str()) {
@@ -2112,24 +2122,38 @@ fn scene_grid(app: &OneAsrApp, interactive: bool, cx: &mut Context<OneAsrApp>) -
     let state = app.style_state();
     let style = &state.style;
     use oneasr_core::subtitle::{styled, ui_prefs::PresetCategory as Cat};
-    let current = styled::matched_preset_id(style);
+    let selected_ref = app.settings().default_style_preset.as_str();
+    let selected_builtin_id = match oneasr_core::subtitle::presets::parse_preset_ref(selected_ref) {
+        Some(oneasr_core::subtitle::presets::PresetRef::Builtin(id)) => {
+            styled::canonical_preset_id(id)
+        }
+        _ => None,
+    };
+    let current = selected_builtin_id.filter(|id| {
+        styled::preset_by_id(id).is_some_and(|preset| preset == style.clone().clamped())
+    });
+    let selected_user_name = match oneasr_core::subtitle::presets::parse_preset_ref(selected_ref) {
+        Some(oneasr_core::subtitle::presets::PresetRef::User(id)) => state
+            .user_presets
+            .get(id)
+            .filter(|preset| preset.style == style.clone().clamped())
+            .map(|preset| preset.name.as_str()),
+        _ => None,
+    };
     let expanded = state.gallery;
     let category = state.prefs.category();
     let mut grid = div().w_full().flex().flex_col().gap(px(space::S1));
     let mut header = div().flex().items_center().gap(px(space::S1)).w_full();
-    let default = style == &styled::AssStyle::default();
-    let summary = if default {
+    let default = style == &styled::preset_by_id("classic").unwrap_or_default()
+        || style == &styled::AssStyle::default();
+    let summary = if let Some(name) = selected_user_name {
+        name
+    } else if let Some(id) = current {
+        i18n::se_preset_label(id)
+    } else if default {
         t(L::SCENE_DEFAULT)
-    } else if let Some(id) = state.user_presets.matched_id(style) {
-        state
-            .user_presets
-            .get(id)
-            .map(|p| p.name.as_str())
-            .unwrap_or_default()
     } else {
-        current
-            .map(i18n::se_preset_label)
-            .unwrap_or_else(|| t(L::SCENE_CHANGED))
+        t(L::SCENE_CHANGED)
     };
     header = header.child(
         div()
@@ -2314,10 +2338,19 @@ fn style_card(
     if state.gallery
         && state.prefs.category() == oneasr_core::subtitle::ui_prefs::PresetCategory::Mine
     {
-        content.push(user_preset_rows(state, controls, cx, interactive));
+        content.push(user_preset_rows(
+            &app.settings().default_style_preset,
+            state,
+            controls,
+            cx,
+            interactive,
+        ));
     }
     let reset = t(L::SE_STYLE_RESET);
-    let reset_disabled = style == &oneasr_core::subtitle::styled::AssStyle::default();
+    let classic = oneasr_core::subtitle::styled::preset_by_id("classic").unwrap_or_default();
+    let reset_disabled = style == &classic
+        && app.settings().default_style_preset
+            == oneasr_core::subtitle::presets::DEFAULT_STYLE_PRESET_ID;
     let reset_btn = btn::danger_ghost("se-style-reset")
         .small()
         .icon(IconName::RotateCcw)

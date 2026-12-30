@@ -1358,27 +1358,10 @@ pub fn parse_timestamp(raw: &str) -> Option<u64> {
 /// （经同一套 `timeline::render` ASS 路径，壳层不复制分字规则）。
 /// 时间戳保留与 `.srt` 一致的毫秒精度（ASS 仅 10ms 精度），确保加载已保存
 /// `.srt` 历史结果时可直接按 `(start_ms, end_ms, text)` 挂上逐字计时。
-pub fn cues_and_karaoke_from_timeline(
-    timeline: &Timeline,
-    preset: Option<&str>,
-    script: TextScript,
-    transcript: Option<&str>,
-    beautify: bool,
-) -> Result<Vec<(Cue, Vec<KaraokeSegment>)>, String> {
-    let rendered = crate::timeline::render(
-        timeline,
-        &crate::timeline::RenderOptions {
-            preset: preset.map(str::to_owned),
-            script,
-            transcript: transcript.map(str::to_owned),
-            srt: false,
-            vtt: false,
-            ass: true,
-            json: false,
-            min_cue_duration_ms: Some(crate::timeline::DEFAULT_MIN_CUE_DURATION_MS),
-            beautify,
-        },
-    )?;
+/// 从 `timeline::render` 的结果直接提取字幕条目与卡拉OK逐字计时（不二次渲染或重解 SRT）。
+pub fn cues_and_karaoke_from_rendered(
+    rendered: &crate::timeline::Rendered,
+) -> Vec<(Cue, Vec<KaraokeSegment>)> {
     let mut cues: Vec<Cue> = rendered
         .sentences
         .translation_sentences
@@ -1418,7 +1401,31 @@ pub fn cues_and_karaoke_from_timeline(
         }
         out.push((cue, segments));
     }
-    Ok(out)
+    out
+}
+
+pub fn cues_and_karaoke_from_timeline(
+    timeline: &Timeline,
+    preset: Option<&str>,
+    script: TextScript,
+    transcript: Option<&str>,
+    beautify: bool,
+) -> Result<Vec<(Cue, Vec<KaraokeSegment>)>, String> {
+    let rendered = crate::timeline::render(
+        timeline,
+        &crate::timeline::RenderOptions {
+            preset: preset.map(str::to_owned),
+            script,
+            transcript: transcript.map(str::to_owned),
+            srt: false,
+            vtt: false,
+            ass: true,
+            json: false,
+            min_cue_duration_ms: Some(crate::timeline::DEFAULT_MIN_CUE_DURATION_MS),
+            beautify,
+        },
+    )?;
+    Ok(cues_and_karaoke_from_rendered(&rendered))
 }
 
 /// 用原始 timeline 重新生成成品条目：这是本模块与 `timeline::render`

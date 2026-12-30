@@ -137,7 +137,6 @@ impl SettingsState {
         &self.current
     }
 
-    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> &Settings {
         &self.snapshot
     }
@@ -183,6 +182,21 @@ impl SettingsState {
                     true,
                     effects.with_notice(Notice::ok(crate::i18n::t(L::SETTINGS_SAVED_OK))),
                 )
+            }
+            Err(err) => (false, effects.with_notice(Notice::error(err))),
+        }
+    }
+
+    /// 单独保存全局默认字幕样式引用：与 `save_keybindings` 同口径，不连带提交设置页其它未保存改动。
+    pub(crate) fn save_default_style_preset(&mut self, preset_ref: String) -> (bool, AppEffects) {
+        let mut to_save = self.snapshot.clone();
+        to_save.default_style_preset = preset_ref.clone();
+        let effects = AppEffects::notify();
+        match to_save.save() {
+            Ok(_) => {
+                self.snapshot.default_style_preset = preset_ref.clone();
+                self.current.default_style_preset = preset_ref;
+                (true, effects)
             }
             Err(err) => (false, effects.with_notice(Notice::error(err))),
         }

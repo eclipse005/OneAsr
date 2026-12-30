@@ -686,6 +686,19 @@ const LEGACY_PRESETS: &[LegacyPreset] = &[
     }),
 ];
 
+pub fn canonical_preset_id(id: &str) -> Option<&'static str> {
+    PRESETS
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| p.id)
+        .or_else(|| {
+            LEGACY_PRESETS
+                .iter()
+                .find(|(legacy, _)| *legacy == id)
+                .map(|(legacy, _)| *legacy)
+        })
+}
+
 pub fn preset_by_id(id: &str) -> Option<AssStyle> {
     PRESETS
         .iter()

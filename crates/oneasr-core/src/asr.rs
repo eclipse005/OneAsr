@@ -134,6 +134,8 @@ pub enum AsrStage {
     Aligning,
 
     Exporting,
+
+    Burning,
 }
 
 impl AsrStage {
@@ -155,6 +157,8 @@ impl AsrStage {
             (Self::Aligning, UiLang::En) => "Aligning",
             (Self::Exporting, UiLang::Zh) => "导出字幕",
             (Self::Exporting, UiLang::En) => "Exporting subtitles",
+            (Self::Burning, UiLang::Zh) => "压制字幕",
+            (Self::Burning, UiLang::En) => "Burning subtitles",
         }
     }
 
@@ -168,6 +172,7 @@ impl AsrStage {
             Self::LoadingAligner => "loading_aligner",
             Self::Aligning => "aligning",
             Self::Exporting => "exporting",
+            Self::Burning => "burning",
         }
     }
 }
@@ -302,6 +307,7 @@ pub fn accumulated_timing(work: &crate::task::WorkStore) -> TaskTiming {
         AsrStage::LoadingAligner,
         AsrStage::Aligning,
         AsrStage::Exporting,
+        AsrStage::Burning,
     ] {
         let ms = timings.stage(stage.key());
         if ms > 0 {
@@ -601,19 +607,29 @@ pub fn process_media_file_with_export<'a>(
         *last_stage.lock().unwrap_or_else(|e| e.into_inner()) = update.stage;
         on_stage(update);
     };
-    run_local_with_device_loss_retry(settings, &mut forward, &last_stage, |settings, on_stage| {
-        let provider = crate::engine::local::LocalEngineProvider::from_settings(settings)
-            .map_err(|e| AsrError::Other(e.message().to_string()))?;
-        process_media_file_with_provider(
-            input,
-            media_name,
-            settings,
-            data_root,
-            &provider,
-            on_stage,
-            export.clone(),
-        )
-    })
+    let mut effective_settings = settings.clone();
+    if effective_settings.burn_style_snapshot.is_none() {
+        effective_settings.burn_style_snapshot =
+            snapshot_burn_style(&effective_settings, data_root);
+    }
+    run_local_with_device_loss_retry(
+        &effective_settings,
+        &mut forward,
+        &last_stage,
+        |settings, on_stage| {
+            let provider = crate::engine::local::LocalEngineProvider::from_settings(settings)
+                .map_err(|e| AsrError::Other(e.message().to_string()))?;
+            process_media_file_with_provider(
+                input,
+                media_name,
+                settings,
+                data_root,
+                &provider,
+                on_stage,
+                export.clone(),
+            )
+        },
+    )
 }
 
 pub fn retry_on_cpu<T>(
@@ -733,6 +749,31 @@ fn is_gpu_fatal_error(message: &str) -> bool {
     crate::engine::is_device_lost(message) || crate::engine::is_out_of_device_memory(message)
 }
 
+pub fn snapshot_burn_style(
+    settings: &Settings,
+    data_root: &Path,
+) -> Option<crate::subtitle::styled::AssStyle> {
+    if !settings.output_burn_mp4 {
+        return None;
+    }
+    let (user_presets, preset_err) =
+        crate::subtitle::presets::UserStylePresetStore::load_from_data_root(data_root);
+    if let Some(err) = preset_err {
+        trace_log(format!(
+            "burn: failed to load user style presets from {}: {err}",
+            data_root.display()
+        ));
+    }
+    Some(
+        crate::subtitle::presets::resolve_style_preset(
+            &settings.default_style_preset,
+            &user_presets,
+        )
+        .style()
+        .clone(),
+    )
+}
+
 fn should_retry_on_cpu(message: &str, settings: &Settings) -> bool {
     // 资格表必须和 resolve_compute_backend 同一张：只有 "cpu" / "gpu" 是
     // 显式选择，其余（含 "auto" 与无法识别的字符串）都解析成 Auto。
@@ -821,20 +862,30 @@ pub fn process_media_file_with_transcript_export<'a>(
         *last_stage.lock().unwrap_or_else(|e| e.into_inner()) = update.stage;
         on_stage(update);
     };
-    run_local_with_device_loss_retry(settings, &mut forward, &last_stage, |settings, on_stage| {
-        let provider = crate::engine::local::LocalEngineProvider::from_settings(settings)
-            .map_err(|e| AsrError::Other(e.message().to_string()))?;
-        process_media_file_with_transcript(
-            input,
-            media_name,
-            transcript,
-            settings,
-            data_root,
-            &provider,
-            on_stage,
-            export.clone(),
-        )
-    })
+    let mut effective_settings = settings.clone();
+    if effective_settings.burn_style_snapshot.is_none() {
+        effective_settings.burn_style_snapshot =
+            snapshot_burn_style(&effective_settings, data_root);
+    }
+    run_local_with_device_loss_retry(
+        &effective_settings,
+        &mut forward,
+        &last_stage,
+        |settings, on_stage| {
+            let provider = crate::engine::local::LocalEngineProvider::from_settings(settings)
+                .map_err(|e| AsrError::Other(e.message().to_string()))?;
+            process_media_file_with_transcript(
+                input,
+                media_name,
+                transcript,
+                settings,
+                data_root,
+                &provider,
+                on_stage,
+                export.clone(),
+            )
+        },
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -917,6 +968,7 @@ struct AlignOutput {
 struct ExportInput<'a> {
     input: &'a Path,
     media_name: &'a str,
+    data_root: &'a Path,
     speech_segments: Vec<(f64, f64)>,
     vad_refine: bool,
     transcript: Option<&'a TranscriptInput>,
@@ -924,6 +976,16 @@ struct ExportInput<'a> {
     /// 要不要 .txt（`None` = 这一趟不要）。转写路径只用它当开关，正文由句子流
     /// 生成（与字幕同源）；文稿匹配路径照抄这里的内容，因为它就是用户原稿。
     txt_body: Option<String>,
+    /// 任务启动时固化的压制样式快照，避免长任务期间预设被删/复用 id 后烧错样式。
+    burn_style: Option<crate::subtitle::styled::AssStyle>,
+}
+
+struct BurnPlan {
+    video: PathBuf,
+    out_dir: PathBuf,
+    stem: String,
+    ass_text: String,
+    fonts_dir: Option<PathBuf>,
 }
 
 struct ProgressSink<'a> {
@@ -982,7 +1044,7 @@ impl<'a> Pipeline<'a> {
     ) -> Result<PathBuf, AsrError> {
         let mut work = WorkStore::open(data_root, input, TaskKind::Transcribe, self.settings)?;
         let started = std::time::Instant::now();
-        let outcome = self.run_inner(input, media_name, &mut work, export);
+        let outcome = self.run_inner(input, media_name, data_root, &mut work, export);
 
         work.add_attempt_ms(started.elapsed().as_millis() as u64);
         outcome
@@ -992,10 +1054,16 @@ impl<'a> Pipeline<'a> {
         &self,
         input: &Path,
         media_name: &str,
+        data_root: &Path,
         work: &mut WorkStore,
         export: ProcessExportOptions,
     ) -> Result<PathBuf, AsrError> {
         let plan = PipelinePlan::for_transcribe(self.settings, &export);
+        let burn_style = self
+            .settings
+            .burn_style_snapshot
+            .clone()
+            .or_else(|| snapshot_burn_style(self.settings, data_root));
         if plan.needs_aligner()
             && let Some(id) = self.settings.effective_aligner()
         {
@@ -1046,20 +1114,23 @@ impl<'a> Pipeline<'a> {
         }
         self.cancel.check()?;
         let t = std::time::Instant::now();
-        let output = self.stage_export(
+        let (output, burn_plan) = self.stage_export_with_burn_plan(
             ExportInput {
                 input,
                 media_name,
+                data_root,
                 vad_refine: vad.vad_refine,
                 speech_segments: vad.speech_segments,
                 transcript: None,
                 txt_body,
+                burn_style,
             },
             align,
             export,
-        );
+        )?;
         work.add_stage_ms(AsrStage::Exporting.key(), ms_of(t));
-        output
+        self.run_burn_plan(burn_plan, work)?;
+        Ok(output)
     }
 
     /// 这段时间跨度是否就是整个文件（`[0, duration]`）。精修规划会把首尾
@@ -1291,7 +1362,16 @@ impl<'a> Pipeline<'a> {
         let fallback_dir = self.settings.resolved_output_dir();
         let target_dir = self.settings.srt_target_dir(input);
         let stem = media_stem(Path::new(media_name));
-        write_export_file(&target_dir, &fallback_dir, &stem, "txt", &body)
+        let path = write_export_file(&target_dir, &fallback_dir, &stem, "txt", &body)?;
+        if self.settings.output_burn_mp4
+            && crate::media::media_kind(input) == crate::media::MediaKind::Video
+        {
+            self.emit(
+                StageUpdate::new(AsrStage::Exporting).with_warning(i18n::burn_skipped_txt_only()),
+            );
+            self.cancel.check()?;
+        }
+        Ok(path)
     }
 
     fn run_with_transcript(
@@ -1304,8 +1384,8 @@ impl<'a> Pipeline<'a> {
     ) -> Result<PathBuf, AsrError> {
         let mut work = WorkStore::open(data_root, input, TaskKind::Transcript, self.settings)?;
         let started = std::time::Instant::now();
-        let outcome =
-            self.run_with_transcript_inner(input, media_name, &mut work, transcript, export);
+        let outcome = self
+            .run_with_transcript_inner(input, media_name, data_root, &mut work, transcript, export);
         work.add_attempt_ms(started.elapsed().as_millis() as u64);
         outcome
     }
@@ -1314,6 +1394,7 @@ impl<'a> Pipeline<'a> {
         &self,
         input: &Path,
         media_name: &str,
+        data_root: &Path,
         work: &mut WorkStore,
         transcript: &TranscriptInput,
         export: ProcessExportOptions,
@@ -1328,6 +1409,11 @@ impl<'a> Pipeline<'a> {
         if transcript.text.trim().is_empty() {
             return Err(AsrError::EmptyTranscript);
         }
+        let burn_style = self
+            .settings
+            .burn_style_snapshot
+            .clone()
+            .or_else(|| snapshot_burn_style(self.settings, data_root));
 
         check_model_dir(
             crate::plan::TRANSCRIPT_ALIGNER,
@@ -1366,18 +1452,24 @@ impl<'a> Pipeline<'a> {
             .output_txt
             .then(|| txt::verbatim(&transcript.text));
 
-        self.stage_export(
+        let t = std::time::Instant::now();
+        let (output, burn_plan) = self.stage_export_with_burn_plan(
             ExportInput {
                 input,
                 media_name,
+                data_root,
                 speech_segments,
                 vad_refine: self.settings.vad_refine,
                 transcript: Some(transcript),
                 txt_body,
+                burn_style,
             },
             align,
             export,
-        )
+        )?;
+        work.add_stage_ms(AsrStage::Exporting.key(), ms_of(t));
+        self.run_burn_plan(burn_plan, work)?;
+        Ok(output)
     }
 
     fn stage_prepare(
@@ -2907,19 +2999,32 @@ impl<'a> Pipeline<'a> {
         txt::body_from_parts(texts)
     }
 
+    #[cfg(test)]
     fn stage_export(
         &self,
         src: ExportInput<'_>,
         align: AlignOutput,
         export: ProcessExportOptions,
     ) -> Result<PathBuf, AsrError> {
+        self.stage_export_with_burn_plan(src, align, export)
+            .map(|(primary, _)| primary)
+    }
+
+    fn stage_export_with_burn_plan(
+        &self,
+        src: ExportInput<'_>,
+        align: AlignOutput,
+        export: ProcessExportOptions,
+    ) -> Result<(PathBuf, Option<BurnPlan>), AsrError> {
         let ExportInput {
             input,
             media_name,
+            data_root,
             speech_segments,
             vad_refine,
             transcript,
             txt_body,
+            burn_style,
         } = src;
         let stem = media_stem(Path::new(media_name));
         self.emit(StageUpdate::new(AsrStage::Exporting));
@@ -2958,10 +3063,10 @@ impl<'a> Pipeline<'a> {
             },
         )
         .map_err(AsrError::Other)?;
-        let srt_body = rendered.srt;
-        let vtt_body = rendered.vtt;
-        let ass_body = rendered.ass;
-        let json_body = rendered.json;
+        let srt_body = rendered.srt.as_deref();
+        let vtt_body = rendered.vtt.as_deref();
+        let ass_body = rendered.ass.as_deref();
+        let json_body = rendered.json.as_deref();
         // 正文和字幕必须是同一份文本：有词流时 txt 也从断句后的句子流取（只是换行
         // 按句末标点、一句一行），精修的删词、美化、字形转换因此两边一起生效。
         // 文稿匹配路径的 txt 是用户原稿，纯转录模式没有词流，两者都不走这里。
@@ -2976,8 +3081,8 @@ impl<'a> Pipeline<'a> {
         } else {
             txt_body
         };
-        if srt_body.as_deref().is_some_and(|b| b.trim().is_empty())
-            || ass_body.as_deref().is_some_and(|b| b.trim().is_empty())
+        if srt_body.is_some_and(|b| b.trim().is_empty())
+            || ass_body.is_some_and(|b| b.trim().is_empty())
         {
             return Err(AsrError::EmptySentenceBoundary);
         }
@@ -2992,7 +3097,7 @@ impl<'a> Pipeline<'a> {
         let stem = output_stem(&stem, transcript);
 
         let mut primary: Option<PathBuf> = None;
-        if let Some(body) = srt_body.as_deref() {
+        if let Some(body) = srt_body {
             primary = Some(write_export_file(
                 &target_dir,
                 &fallback_dir,
@@ -3001,7 +3106,7 @@ impl<'a> Pipeline<'a> {
                 body,
             )?);
         }
-        if let Some(body) = vtt_body.as_deref() {
+        if let Some(body) = vtt_body {
             let path = write_export_file(&target_dir, &fallback_dir, &stem, "vtt", body)?;
             if primary.is_none() {
                 primary = Some(path);
@@ -3013,13 +3118,13 @@ impl<'a> Pipeline<'a> {
                 primary = Some(path);
             }
         }
-        if let Some(body) = ass_body.as_deref() {
+        if let Some(body) = ass_body {
             let path = write_export_file(&target_dir, &fallback_dir, &stem, "ass", body)?;
             if primary.is_none() {
                 primary = Some(path);
             }
         }
-        if let Some(body) = json_body.as_deref() {
+        if let Some(body) = json_body {
             let path = write_export_file(&target_dir, &fallback_dir, &stem, "json", body)?;
             if primary.is_none() {
                 primary = Some(path);
@@ -3089,7 +3194,224 @@ impl<'a> Pipeline<'a> {
             }
         }
 
-        Ok(primary)
+        let burn_plan = self.build_burn_plan(
+            input,
+            data_root,
+            primary.parent().unwrap_or(&target_dir),
+            &stem,
+            &measured,
+            &rendered,
+            self.settings
+                .text_script_for(&source_lang_key)
+                .unwrap_or(crate::text_script::TextScript::Original),
+            transcript.map(|t| t.text.as_str()),
+            burn_style.as_ref(),
+        )?;
+
+        Ok((primary, burn_plan))
+    }
+
+    fn snapshot_burn_style(&self, data_root: &Path) -> Option<crate::subtitle::styled::AssStyle> {
+        snapshot_burn_style(self.settings, data_root)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_burn_plan(
+        &self,
+        input: &Path,
+        data_root: &Path,
+        out_dir: &Path,
+        stem: &str,
+        measured: &Timeline,
+        rendered: &crate::timeline::Rendered,
+        script: crate::text_script::TextScript,
+        transcript: Option<&str>,
+        burn_style: Option<&crate::subtitle::styled::AssStyle>,
+    ) -> Result<Option<BurnPlan>, AsrError> {
+        self.build_burn_plan_with_dims(
+            input,
+            data_root,
+            out_dir,
+            stem,
+            measured,
+            rendered,
+            script,
+            transcript,
+            burn_style,
+            crate::media::probe_video_info,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_burn_plan_with_dims(
+        &self,
+        input: &Path,
+        data_root: &Path,
+        out_dir: &Path,
+        stem: &str,
+        measured: &Timeline,
+        rendered: &crate::timeline::Rendered,
+        script: crate::text_script::TextScript,
+        transcript: Option<&str>,
+        burn_style: Option<&crate::subtitle::styled::AssStyle>,
+        probe_video: impl FnOnce(&Path) -> crate::media::VideoProbeInfo,
+    ) -> Result<Option<BurnPlan>, AsrError> {
+        if !self.settings.output_burn_mp4
+            || crate::media::media_kind(input) != crate::media::MediaKind::Video
+        {
+            return Ok(None);
+        }
+        let info = probe_video(input);
+        let dimensions = match info.has_video {
+            Some(false) => {
+                trace_log(format!(
+                    "burn: skipped (no video stream detected) for {}",
+                    input.display()
+                ));
+                return Ok(None);
+            }
+            Some(true) => info.width.zip(info.height),
+            None => {
+                trace_log(format!(
+                    "burn: video probe unavailable for {}; proceeding with -map 0:V:0",
+                    input.display()
+                ));
+                None
+            }
+        };
+        let owned_style;
+        let style = match burn_style {
+            Some(s) => s,
+            None => {
+                owned_style = self.snapshot_burn_style(data_root);
+                let Some(s) = owned_style.as_ref() else {
+                    return Ok(None);
+                };
+                s
+            }
+        };
+        let entries = if style.karaoke_enabled && rendered.ass.is_none() {
+            crate::subtitle::finished::cues_and_karaoke_from_timeline(
+                measured,
+                None,
+                script,
+                transcript,
+                self.settings.subtitle_beautify,
+            )
+            .unwrap_or_else(|_| crate::subtitle::finished::cues_and_karaoke_from_rendered(rendered))
+        } else {
+            crate::subtitle::finished::cues_and_karaoke_from_rendered(rendered)
+        };
+        if entries.is_empty() {
+            self.emit(
+                StageUpdate::new(AsrStage::Exporting).with_warning(i18n::burn_skipped_no_cues()),
+            );
+            self.cancel.check()?;
+            return Ok(None);
+        }
+        let mut cues = Vec::with_capacity(entries.len());
+        let mut karaoke_map: std::collections::HashMap<
+            (u64, u64, String),
+            std::sync::Arc<[crate::subtitle::finished::KaraokeSegment]>,
+        > = std::collections::HashMap::new();
+        for (cue, segs) in entries {
+            if !segs.is_empty() {
+                karaoke_map.insert(
+                    (cue.start_ms, cue.end_ms, cue.text.clone()),
+                    std::sync::Arc::from(segs),
+                );
+            }
+            cues.push(cue);
+        }
+        let ass_text = crate::subtitle::styled::render_styled_ass_for_video(
+            &cues,
+            style,
+            &[],
+            &move |cue: &crate::Cue| {
+                karaoke_map
+                    .get(&(cue.start_ms, cue.end_ms, cue.text.clone()))
+                    .cloned()
+            },
+            dimensions,
+        );
+        let fonts_dir =
+            crate::paths::resolve_fonts_dir(crate::media::resolve_app_root().as_deref(), data_root);
+        let fonts_dir = fonts_dir.is_dir().then_some(fonts_dir);
+        Ok(Some(BurnPlan {
+            video: input.to_path_buf(),
+            out_dir: out_dir.to_path_buf(),
+            stem: stem.to_owned(),
+            ass_text,
+            fonts_dir,
+        }))
+    }
+
+    fn run_burn_plan(&self, plan: Option<BurnPlan>, work: &mut WorkStore) -> Result<(), AsrError> {
+        self.run_burn_plan_with(plan, work, |burn, cancelled| {
+            let Some(cand) = crate::subtitle::burn::resolve_video_ffmpeg() else {
+                return Err(crate::subtitle::burn::BurnError::Failed(
+                    i18n::burn_ffmpeg_unavailable(),
+                ));
+            };
+            if !cand.caps.is_some_and(|c| c.ready()) {
+                return Err(crate::subtitle::burn::BurnError::Failed(
+                    i18n::burn_ffmpeg_unavailable(),
+                ));
+            }
+            crate::subtitle::burn::burn_mp4_no_clobber(
+                &cand.path,
+                &burn.video,
+                &burn.ass_text,
+                &burn.out_dir,
+                &burn.stem,
+                burn.fonts_dir.as_deref(),
+                cancelled,
+            )
+        })
+    }
+
+    fn run_burn_plan_with(
+        &self,
+        plan: Option<BurnPlan>,
+        work: &mut WorkStore,
+        burner: impl FnOnce(
+            &BurnPlan,
+            &dyn Fn() -> bool,
+        ) -> Result<PathBuf, crate::subtitle::burn::BurnError>,
+    ) -> Result<(), AsrError> {
+        let Some(plan) = plan else {
+            return Ok(());
+        };
+        self.cancel.check()?;
+        self.emit(StageUpdate::new(AsrStage::Burning));
+        let burn_t = std::time::Instant::now();
+        let is_cancelled = || self.cancel.is_cancelled();
+        let outcome = burner(&plan, &is_cancelled);
+        work.add_stage_ms(AsrStage::Burning.key(), ms_of(burn_t));
+        match outcome {
+            Ok(path) => {
+                trace_log(format!("burned mp4={}", path.display()));
+                Ok(())
+            }
+            Err(crate::subtitle::burn::BurnError::Cancelled) => Err(AsrError::Cancelled),
+            Err(err) => {
+                self.cancel.check()?;
+                let msg = match err {
+                    crate::subtitle::burn::BurnError::Failed(m)
+                    | crate::subtitle::burn::BurnError::Io(m) => m,
+                    crate::subtitle::burn::BurnError::Cancelled => unreachable!(),
+                };
+                trace_log(format!("burn failed (subtitles preserved): {msg}"));
+                let warning = if msg == i18n::burn_ffmpeg_unavailable() {
+                    msg
+                } else {
+                    i18n::burn_auto_failed(&msg)
+                };
+                self.emit(StageUpdate::new(AsrStage::Burning).with_warning(warning));
+                self.cancel.check()?;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -4097,6 +4419,221 @@ mod tests {
     }
 
     #[test]
+    fn burn_plan_skips_audio_preserves_subtitles_on_error_and_propagates_cancel() {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "oneasr_burn_plan_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = Cleanup(dir.clone());
+
+        let mut store = crate::subtitle::presets::UserStylePresetStore::default();
+        store
+            .add(
+                "品牌黄",
+                crate::subtitle::styled::AssStyle {
+                    font_name: "BrandFont".into(),
+                    karaoke_enabled: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store.save_to(&dir.join("subtitle_presets.json")).unwrap();
+
+        let settings = Settings {
+            output_burn_mp4: true,
+            default_style_preset: "user:user-1".into(),
+            ..Settings::default()
+        };
+        let cancel = CancelToken::new();
+        let warnings = std::sync::Mutex::new(Vec::new());
+        let sink = |u: StageUpdate| {
+            if let Some(msg) = u.warning {
+                warnings.lock().unwrap().push((u.stage, msg));
+            }
+        };
+        let provider = crate::engine::testing::FakeProvider::new("", Vec::new());
+        let pipeline = Pipeline::new(&settings, &provider, sink).with_cancel(&cancel);
+        let measured = Timeline::from_words(
+            "clip.mp4",
+            "zh",
+            "normal",
+            Vec::new(),
+            false,
+            vec![WordToken {
+                word: "你好".into(),
+                start: 0.0,
+                end: 1.0,
+            }],
+        );
+        let rendered = timeline::render(
+            &measured,
+            &RenderOptions {
+                preset: None,
+                transcript: None,
+                script: crate::text_script::TextScript::Original,
+                srt: true,
+                vtt: false,
+                ass: false,
+                json: false,
+                min_cue_duration_ms: Some(crate::timeline::DEFAULT_MIN_CUE_DURATION_MS),
+                beautify: false,
+            },
+        )
+        .unwrap();
+
+        // 1. 音频文件与确认无视频流的纯音频 MP4 容器均静默跳过；
+        // 探测失败/超时（has_video == None）不静默跳过，仍交给 ffmpeg（-map 0:V:0）兜底。
+        let video_ok = crate::media::VideoProbeInfo {
+            width: Some(1920),
+            height: Some(1080),
+            has_video: Some(true),
+            ..Default::default()
+        };
+        let no_video = crate::media::VideoProbeInfo {
+            has_video: Some(false),
+            ..Default::default()
+        };
+        assert!(
+            pipeline
+                .build_burn_plan_with_dims(
+                    Path::new("clip.wav"),
+                    &dir,
+                    &dir,
+                    "clip",
+                    &measured,
+                    &rendered,
+                    crate::text_script::TextScript::Original,
+                    None,
+                    None,
+                    |_| video_ok,
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            pipeline
+                .build_burn_plan_with_dims(
+                    Path::new("audio_only.mp4"),
+                    &dir,
+                    &dir,
+                    "audio_only",
+                    &measured,
+                    &rendered,
+                    crate::text_script::TextScript::Original,
+                    None,
+                    None,
+                    |_| no_video,
+                )
+                .unwrap()
+                .is_none(),
+            "确认无视频流的 MP4 容器不得进入压制"
+        );
+        assert!(
+            pipeline
+                .build_burn_plan_with_dims(
+                    Path::new("probe_timeout.mp4"),
+                    &dir,
+                    &dir,
+                    "probe_timeout",
+                    &measured,
+                    &rendered,
+                    crate::text_script::TextScript::Original,
+                    None,
+                    None,
+                    |_| crate::media::VideoProbeInfo::default(),
+                )
+                .unwrap()
+                .is_some(),
+            "探测失败/超时不得静默跳过有效视频压制"
+        );
+
+        // 2. 启动时固化样式快照：任务中途删除并复用 user-1 后仍须使用启动时的 BrandFont。
+        let snap = pipeline.snapshot_burn_style(&dir);
+        store.remove("user-1");
+        store
+            .add(
+                "被替换",
+                crate::subtitle::styled::AssStyle {
+                    font_name: "WrongFont".into(),
+                    karaoke_enabled: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store.save_to(&dir.join("subtitle_presets.json")).unwrap();
+        let plan = pipeline
+            .build_burn_plan_with_dims(
+                Path::new("clip.mp4"),
+                &dir,
+                &dir,
+                "clip",
+                &measured,
+                &rendered,
+                crate::text_script::TextScript::Original,
+                None,
+                snap.as_ref(),
+                |_| video_ok,
+            )
+            .unwrap()
+            .expect("video should produce burn plan");
+        assert!(
+            plan.ass_text.contains("BrandFont") && !plan.ass_text.contains("WrongFont"),
+            "ASS 必须使用启动时固化的自定义预设快照: {}",
+            plan.ass_text
+        );
+
+        // 3. 压制失败仅发告警、保留已导出字幕并记录 Burning 耗时。
+        let srt = dir.join("clip.srt");
+        std::fs::write(&srt, b"keep").unwrap();
+        let mut work =
+            WorkStore::open(&dir, &srt, crate::task::TaskKind::Transcribe, &settings).unwrap();
+        let err_res = pipeline.run_burn_plan_with(Some(plan), &mut work, |_, _| {
+            Err(crate::subtitle::burn::BurnError::Failed("x264 boom".into()))
+        });
+        assert!(err_res.is_ok(), "burn failure must not fail the task");
+        assert!(srt.is_file(), "exported SRT must survive burn failure");
+        assert!(
+            warnings
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(stage, msg)| *stage == AsrStage::Burning && msg.contains("x264 boom"))
+        );
+
+        // 4. 压制被取消必须透传 Cancelled。
+        let plan2 = pipeline
+            .build_burn_plan_with_dims(
+                Path::new("clip.mp4"),
+                &dir,
+                &dir,
+                "clip",
+                &measured,
+                &rendered,
+                crate::text_script::TextScript::Original,
+                None,
+                snap.as_ref(),
+                |_| video_ok,
+            )
+            .unwrap();
+        let cancel_res = pipeline.run_burn_plan_with(plan2, &mut work, |_, _| {
+            Err(crate::subtitle::burn::BurnError::Cancelled)
+        });
+        assert!(matches!(cancel_res, Err(AsrError::Cancelled)));
+    }
+
+    #[test]
     fn subtitle_output_stem_distinguishes_transcription_from_matching() {
         let transcript = TranscriptInput::default();
         assert_eq!(output_stem("clip", None), "clip");
@@ -4151,10 +4688,12 @@ mod tests {
                 ExportInput {
                     input: Path::new("clip.mp4"),
                     media_name: "clip.mp4",
+                    data_root: &dir.0,
                     speech_segments: Vec::new(),
                     vad_refine: false,
                     transcript: None,
                     txt_body: Some("旧的 ASR 原文".into()),
+                    burn_style: None,
                 },
                 AlignOutput {
                     words: vec![

@@ -724,6 +724,82 @@ pub fn burn_mp4(
     burn_mp4_with_fonts(ffmpeg, video, ass_text, output, None, cancelled)
 }
 
+/// 压制默认文件名：源名 + `-hardsub.mp4`（ASCII 安全，GUI 与管线共用）。
+pub fn burn_output_name(video: &Path) -> String {
+    let stem = video
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "video".to_string());
+    format!("{stem}-hardsub.mp4")
+}
+
+/// 自动压制无覆盖分配：优先 `{stem}-hardsub.mp4`，若与源视频同路径或已存在，
+/// 依次尝试 `{stem}-hardsub-2.mp4`、`-3.mp4`……确保无人值守批处理永不覆盖已有文件。
+pub fn allocate_unique_burn_path(dir: &Path, stem: &str, video: &Path) -> PathBuf {
+    let clean_stem = if stem.trim().is_empty() {
+        "video"
+    } else {
+        stem.trim()
+    };
+    let first = dir.join(format!("{clean_stem}-hardsub.mp4"));
+    if !first.exists() && !same_path(video, &first) {
+        return first;
+    }
+    for n in 2..=9999u32 {
+        let candidate = dir.join(format!("{clean_stem}-hardsub-{n}.mp4"));
+        if !candidate.exists() && !same_path(video, &candidate) {
+            return candidate;
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    dir.join(format!("{clean_stem}-hardsub-{stamp}.mp4"))
+}
+
+/// 原子无覆盖发布临时 MP4：用 `hard_link` 抢占目标路径（NTFS/ext4/APFS 上均不覆盖），
+/// 若目标已被并发任务抢先创建（`AlreadyExists`），则始终以原始 `base_stem` 递增后缀重试。
+fn publish_no_clobber(
+    tmp_out: &Path,
+    dir: &Path,
+    base_stem: &str,
+    video: &Path,
+) -> Result<PathBuf, BurnError> {
+    let clean_stem = if base_stem.trim().is_empty() {
+        "video"
+    } else {
+        base_stem.trim()
+    };
+    for n in 1..=9999u32 {
+        let candidate = if n == 1 {
+            dir.join(format!("{clean_stem}-hardsub.mp4"))
+        } else {
+            dir.join(format!("{clean_stem}-hardsub-{n}.mp4"))
+        };
+        if same_path(video, &candidate) {
+            continue;
+        }
+        match std::fs::hard_link(tmp_out, &candidate) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(tmp_out);
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(BurnError::Io(e.to_string())),
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let candidate = dir.join(format!("{clean_stem}-hardsub-{stamp}.mp4"));
+    std::fs::hard_link(tmp_out, &candidate).map_err(|e| BurnError::Io(e.to_string()))?;
+    let _ = std::fs::remove_file(tmp_out);
+    Ok(candidate)
+}
+
 pub fn burn_mp4_with_fonts(
     ffmpeg: &Path,
     video: &Path,
@@ -732,6 +808,40 @@ pub fn burn_mp4_with_fonts(
     fonts_dir: Option<&Path>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), BurnError> {
+    burn_mp4_inner(ffmpeg, video, ass_text, output, fonts_dir, None, cancelled).map(|_| ())
+}
+
+/// 自动压制入口：不覆盖目标位置已有文件，并发下以 `hard_link` 原子抢占新后缀名。
+pub fn burn_mp4_no_clobber(
+    ffmpeg: &Path,
+    video: &Path,
+    ass_text: &str,
+    dir: &Path,
+    stem: &str,
+    fonts_dir: Option<&Path>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<PathBuf, BurnError> {
+    let output = allocate_unique_burn_path(dir, stem, video);
+    burn_mp4_inner(
+        ffmpeg,
+        video,
+        ass_text,
+        &output,
+        fonts_dir,
+        Some(stem),
+        cancelled,
+    )
+}
+
+fn burn_mp4_inner(
+    ffmpeg: &Path,
+    video: &Path,
+    ass_text: &str,
+    output: &Path,
+    fonts_dir: Option<&Path>,
+    no_clobber_stem: Option<&str>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<PathBuf, BurnError> {
     validate_burn_output(video, output).map_err(|code| BurnError::Failed(code.to_string()))?;
     let ass_path = write_temp_ass(ass_text, "burn")?;
     let parent = output
@@ -747,11 +857,15 @@ pub fn burn_mp4_with_fonts(
             .unwrap_or_default()
             .as_nanos()
     ));
-    let result = (|| -> Result<(), BurnError> {
+    let result = (|| -> Result<PathBuf, BurnError> {
         let mut cmd = ffmpeg_command(ffmpeg);
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
             .arg(video)
             .args([
+                "-map",
+                "0:V:0",
+                "-map",
+                "0:a?",
                 "-vf",
                 &ass_filter_arg_with_fontsdir(&ass_path, fonts_dir),
                 "-c:v",
@@ -769,9 +883,13 @@ pub fn burn_mp4_with_fonts(
             ])
             .arg(&tmp_out);
         run_ffmpeg(&mut cmd, cancelled)?;
-        // 同目录原子替换，失败时保持已有文件完好。
-        std::fs::rename(&tmp_out, output).map_err(|e| BurnError::Io(e.to_string()))?;
-        Ok(())
+        if let Some(base_stem) = no_clobber_stem {
+            publish_no_clobber(&tmp_out, &parent, base_stem, video)
+        } else {
+            // 同目录原子替换，失败时保持已有文件完好。
+            std::fs::rename(&tmp_out, output).map_err(|e| BurnError::Io(e.to_string()))?;
+            Ok(output.to_path_buf())
+        }
     })();
     let _ = std::fs::remove_file(&ass_path);
     if result.is_err() {
@@ -783,6 +901,53 @@ pub fn burn_mp4_with_fonts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allocate_unique_burn_path_avoids_existing_and_source() {
+        let dir = std::env::temp_dir().join(format!(
+            "oneasr_burn_unique_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+
+        let src = dir.join("clip.mp4");
+        std::fs::write(&src, b"src").unwrap();
+        assert_eq!(burn_output_name(&src), "clip-hardsub.mp4");
+        assert_eq!(burn_output_name(Path::new("a.b.mkv")), "a.b-hardsub.mp4");
+        assert_eq!(burn_output_name(Path::new("noext")), "noext-hardsub.mp4");
+
+        assert_eq!(
+            allocate_unique_burn_path(&dir, "clip", &src),
+            dir.join("clip-hardsub.mp4")
+        );
+        std::fs::write(dir.join("clip-hardsub.mp4"), b"1").unwrap();
+        std::fs::write(dir.join("clip-hardsub-2.mp4"), b"2").unwrap();
+        assert_eq!(
+            allocate_unique_burn_path(&dir, "clip", &src),
+            dir.join("clip-hardsub-3.mp4")
+        );
+
+        let tmp = dir.join(".clip.tmp.mp4");
+        std::fs::write(&tmp, b"new").unwrap();
+        let published = publish_no_clobber(&tmp, &dir, "clip", &src).unwrap();
+        assert_eq!(published, dir.join("clip-hardsub-3.mp4"));
+        assert_eq!(std::fs::read(&published).unwrap(), b"new");
+        assert_eq!(std::fs::read(dir.join("clip-hardsub.mp4")).unwrap(), b"1");
+        assert_eq!(std::fs::read(dir.join("clip-hardsub-2.mp4")).unwrap(), b"2");
+        assert!(!tmp.exists(), "publish 成功后应清理临时源文件");
+    }
 
     fn stub_named(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);

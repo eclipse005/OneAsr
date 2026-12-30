@@ -496,6 +496,8 @@ pub struct VideoProbeInfo {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub fps: Option<f64>,
+    /// `Some(true)` = 确认含视频流；`Some(false)` = 探测成功且确认无视频流；`None` = 探测失败或超时。
+    pub has_video: Option<bool>,
 }
 
 pub fn probe_video_info(input: &Path) -> VideoProbeInfo {
@@ -506,6 +508,7 @@ fn probe_info(input: &Path) -> Option<VideoProbeInfo> {
     if let Some(d) = wav_duration_sec(input) {
         return Some(VideoProbeInfo {
             duration_sec: Some(d),
+            has_video: Some(false),
             ..Default::default()
         });
     }
@@ -531,13 +534,21 @@ fn parse_video_info_from_ffmpeg_stderr(stderr: &str) -> VideoProbeInfo {
         ..Default::default()
     };
     let mut lines = stderr.lines().map(str::trim);
+    let has_audio = stderr
+        .lines()
+        .map(str::trim)
+        .any(|line| line.starts_with("Stream ") && line.contains("Audio:"));
     let Some(video) = lines
         .by_ref()
         .filter(|line| line.starts_with("Stream "))
         .find_map(|line| line.split_once("Video:").map(|(_, video)| video))
     else {
+        if has_audio {
+            info.has_video = Some(false);
+        }
         return info;
     };
+    info.has_video = Some(true);
     // 尺寸是独立字段，跳过编码标签中的 0x... 和色彩空间括号。
     let fields = video.split(',').map(str::trim);
     if let Some((w, h)) = fields
@@ -1329,7 +1340,8 @@ mod tests {
                 duration_sec: Some(90.05),
                 width: Some(1920),
                 height: Some(1080),
-                fps: Some(24.)
+                fps: Some(24.),
+                has_video: Some(true),
             }
         );
         let info = parse_video_info_from_ffmpeg_stderr(
@@ -1343,19 +1355,25 @@ mod tests {
             parse_video_info_from_ffmpeg_stderr("Duration: 00:00:10.0\nStream #0:0: Audio: aac"),
             VideoProbeInfo {
                 duration_sec: Some(10.),
+                has_video: Some(false),
                 ..Default::default()
             }
         );
-        for s in [
-            "",
-            "异常",
-            "Stream #0:0: Video: 0x123, 0x456, NaN fps, -1 tbr",
-        ] {
+        for s in ["", "异常"] {
             assert_eq!(
                 parse_video_info_from_ffmpeg_stderr(s),
                 VideoProbeInfo::default()
             );
         }
+        assert_eq!(
+            parse_video_info_from_ffmpeg_stderr(
+                "Stream #0:0: Video: 0x123, 0x456, NaN fps, -1 tbr"
+            ),
+            VideoProbeInfo {
+                has_video: Some(true),
+                ..Default::default()
+            }
+        );
     }
 
     #[test]

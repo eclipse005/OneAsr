@@ -212,7 +212,12 @@ impl JobExecutor for CoreExecutor {
         };
         let source = job.source().to_path_buf();
         let media_name = file_name(&source);
-        let settings = &job.settings;
+        let mut settings = job.settings.clone();
+        if settings.burn_style_snapshot.is_none() {
+            settings.burn_style_snapshot =
+                oneasr_core::asr::snapshot_burn_style(&settings, &data_root);
+        }
+        let settings = &settings;
         let mut clock = StageClock::new();
         let _ = oneasr_core::take_trace();
         let mut journal = begin_task_journal(&job);

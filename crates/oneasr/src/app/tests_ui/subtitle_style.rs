@@ -185,7 +185,6 @@ fn style_inspector_opens_and_preset_applies(cx: &mut TestAppContext) {
     use crate::app::subtitle_style::{StyleColorKind, StyleSliderKind, StyleToggleKind, hsla_of};
     use gpui_kit::component::color_picker::ColorPickerEvent;
     use gpui_kit::component::slider::{SliderEvent, SliderValue};
-    use oneasr_core::subtitle::styled::AssStyle;
     cx.update(|cx| {
         cx.bind_keys([gpui_kit::KeyBinding::new("ctrl-z", crate::UndoLast, None)]);
         app.update(cx, |app, cx| {
@@ -243,8 +242,11 @@ fn style_inspector_opens_and_preset_applies(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(app.read(cx).effective_style(), AssStyle::default());
-        assert_eq!(window.find("se-preset-classic").checked(), Some(false));
+        assert_eq!(
+            app.read(cx).effective_style(),
+            oneasr_core::subtitle::styled::preset_by_id("classic").unwrap()
+        );
+        assert_eq!(window.find("se-preset-classic").checked(), Some(true));
         assert_eq!(window.find("se-style-reset").disabled(), Some(true));
         app.read(cx).subtitle_focus.clone().focus(window, cx);
         window.key_down("ctrl-z", false, cx);
@@ -910,7 +912,7 @@ fn builtin_templates_and_custom_presets_persist_end_to_end(cx: &mut TestAppConte
     use gpui_kit::test::TestWindowExt as _;
     use oneasr_core::subtitle::{
         presets::UserStylePresetStore,
-        styled::{self, AssStyle},
+        styled::{self},
     };
     let app = fresh_app(cx);
     let dir = pin_data_root();
@@ -1019,7 +1021,7 @@ fn builtin_templates_and_custom_presets_persist_end_to_end(cx: &mut TestAppConte
     click(cx, "se-style-reset");
     assert_eq!(
         cx.update(|cx| app.read(cx).effective_style()),
-        AssStyle::default()
+        oneasr_core::subtitle::styled::preset_by_id("classic").unwrap()
     );
     click(cx, user);
     cx.update_window(handle, |_, window, cx| {
@@ -1032,7 +1034,7 @@ fn builtin_templates_and_custom_presets_persist_end_to_end(cx: &mut TestAppConte
     cx.run_until_parked();
     assert_eq!(
         cx.update(|cx| app.read(cx).effective_style()),
-        AssStyle::default()
+        oneasr_core::subtitle::styled::preset_by_id("classic").unwrap()
     );
     click(cx, "se-user-preset-rename-user-1");
     cx.update_window(handle, |_, window, cx| {
@@ -3038,6 +3040,80 @@ fn entering_fullscreen_while_scrubbing_finishes_active_scrub(cx: &mut TestAppCon
             app.read(cx).style_state().scrub.is_none(),
             "切换全屏前必须结束进行中的 scrub 会话，防止遗留 Timeline 拖动态"
         );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn default_style_preset_syncs_with_settings_and_burn_toggle(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let _dir = pin_data_root();
+    let srt = write_srt(
+        &_dir,
+        "burn_sync.srt",
+        "1\n00:00:00,000 --> 00:00:05,000\n同步测试\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        app.update(cx, |app, cx| {
+            app.toggle_style_inspector(w, cx);
+            app.apply_style_preset("doc", w, cx);
+        });
+        assert_eq!(app.read(cx).settings().default_style_preset, "builtin:doc");
+        // 未保存改动存在时，切预设也绝不连带落盘其它脏设置。
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| s.language = "en".into());
+            app.apply_style_preset("cinema", w, cx);
+        });
+        assert_eq!(
+            app.read(cx).settings().default_style_preset,
+            "builtin:cinema"
+        );
+        assert_eq!(app.read(cx).settings().language, "en");
+        assert!(app.read(cx).settings_dirty());
+        let saved = oneasr_core::Settings::load();
+        assert_eq!(saved.default_style_preset, "builtin:cinema");
+        assert_ne!(saved.language, "en", "切预设不得连带保存其它脏设置");
+
+        // 切到设置页：可见只读样式值、压制开关与跳转按钮。
+        app.update(cx, |app, cx| app.go_screen(Screen::Settings, w, cx));
+        w.render_frame(cx);
+        w.find("settings-default-style-value");
+        w.find("sw-burn-mp4");
+        w.find("settings-edit-style");
+        w.click("sw-burn-mp4", cx);
+        assert!(app.read(cx).settings().output_burn_mp4);
+        w.click("settings-edit-style", cx);
+        assert_eq!(app.read(cx).screen, Screen::SubtitleEdit);
+        assert!(app.read(cx).style_state().inspector_open);
+
+        // 自定义预设被删除后，全局默认样式自动回退到 builtin:classic。
+        app.update(cx, |app, cx| {
+            let mut store = app.style_state().user_presets.clone();
+            store
+                .add(
+                    "临测预设",
+                    oneasr_core::subtitle::styled::AssStyle::default(),
+                )
+                .unwrap();
+            store.save().unwrap();
+            app.subtitle_style.user_presets = store;
+            app.apply_user_style_preset("user-1", w, cx);
+            assert_eq!(app.settings().default_style_preset, "user:user-1");
+            app.delete_user_style_preset("user-1", cx);
+            assert_eq!(
+                app.settings().default_style_preset,
+                oneasr_core::subtitle::presets::DEFAULT_STYLE_PRESET_ID
+            );
+        });
     })
     .unwrap();
 }

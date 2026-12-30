@@ -10,6 +10,94 @@ use std::{
 
 pub const MAX_USER_PRESETS: usize = 50;
 pub const MAX_PRESET_NAME_CHARS: usize = 40;
+/// 全局默认字幕样式引用（带命名空间前缀，避免自定义预设与内置预设 id 碰撞）。
+pub const DEFAULT_STYLE_PRESET_ID: &str = "builtin:classic";
+const BUILTIN_PREFIX: &str = "builtin:";
+const USER_PREFIX: &str = "user:";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresetRef<'a> {
+    Builtin(&'a str),
+    User(&'a str),
+}
+
+pub fn builtin_preset_ref(id: &str) -> String {
+    format!("{BUILTIN_PREFIX}{id}")
+}
+
+pub fn user_preset_ref(id: &str) -> String {
+    format!("{USER_PREFIX}{id}")
+}
+
+pub fn parse_preset_ref(raw: &str) -> Option<PresetRef<'_>> {
+    let trimmed = raw.trim();
+    if let Some(id) = trimmed.strip_prefix(BUILTIN_PREFIX) {
+        return (!id.is_empty()).then_some(PresetRef::Builtin(id));
+    }
+    if let Some(id) = trimmed.strip_prefix(USER_PREFIX) {
+        return (!id.is_empty()).then_some(PresetRef::User(id));
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResolvedStylePreset {
+    Builtin {
+        id: &'static str,
+        style: AssStyle,
+    },
+    User {
+        id: String,
+        name: String,
+        style: AssStyle,
+    },
+}
+
+impl ResolvedStylePreset {
+    pub fn ref_id(&self) -> String {
+        match self {
+            Self::Builtin { id, .. } => builtin_preset_ref(id),
+            Self::User { id, .. } => user_preset_ref(id),
+        }
+    }
+
+    pub fn style(&self) -> &AssStyle {
+        match self {
+            Self::Builtin { style, .. } | Self::User { style, .. } => style,
+        }
+    }
+}
+
+/// 统一解析全局默认字幕样式：未知/已删除/格式非法的引用一律安全回退 `builtin:classic`。
+pub fn resolve_style_preset(raw: &str, user_store: &UserStylePresetStore) -> ResolvedStylePreset {
+    match parse_preset_ref(raw) {
+        Some(PresetRef::Builtin(id)) => {
+            if let (Some(canonical), Some(style)) = (
+                super::styled::canonical_preset_id(id),
+                super::styled::preset_by_id(id),
+            ) {
+                return ResolvedStylePreset::Builtin {
+                    id: canonical,
+                    style,
+                };
+            }
+        }
+        Some(PresetRef::User(id)) => {
+            if let Some(preset) = user_store.get(id) {
+                return ResolvedStylePreset::User {
+                    id: preset.id.clone(),
+                    name: preset.name.clone(),
+                    style: preset.style.clone(),
+                };
+            }
+        }
+        None => {}
+    }
+    ResolvedStylePreset::Builtin {
+        id: "classic",
+        style: super::styled::preset_by_id("classic").unwrap_or_default(),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct UserStylePreset {
@@ -90,6 +178,10 @@ impl UserStylePresetStore {
         } else {
             (Self::default(), None)
         }
+    }
+
+    pub fn load_from_data_root(data_root: &Path) -> (Self, Option<String>) {
+        Self::load_from(&data_root.join("subtitle_presets.json"))
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
@@ -207,6 +299,34 @@ mod tests {
         }
         assert!(s.get("user-50").is_some());
         assert_eq!(s.add("满", style), Err("limit-reached"));
+    }
+
+    #[test]
+    fn resolve_style_preset_handles_namespaces_and_fallback() {
+        let mut s = UserStylePresetStore::default();
+        let custom_style = AssStyle {
+            underline: true,
+            ..Default::default()
+        };
+        s.add("我的样式", custom_style.clone()).unwrap();
+
+        let builtin = resolve_style_preset("builtin:cinema", &s);
+        assert_eq!(builtin.ref_id(), "builtin:cinema");
+        assert_eq!(
+            builtin.style(),
+            &super::super::styled::preset_by_id("cinema").unwrap()
+        );
+
+        let user = resolve_style_preset("user:user-1", &s);
+        assert_eq!(user.ref_id(), "user:user-1");
+        assert_eq!(user.style(), &custom_style.clamped());
+        assert!(matches!(user, ResolvedStylePreset::User { name, .. } if name == "我的样式"));
+
+        // 裸 id、未知内置、已删自定义全部安全回退 classic。
+        for raw in ["cinema", "user-1", "builtin:nope", "user:user-99", ""] {
+            let fallback = resolve_style_preset(raw, &s);
+            assert_eq!(fallback.ref_id(), DEFAULT_STYLE_PRESET_ID, "raw={raw:?}");
+        }
     }
 
     #[test]

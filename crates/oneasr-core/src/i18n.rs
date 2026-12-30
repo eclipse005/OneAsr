@@ -356,6 +356,44 @@ pub fn align_chunks_fallback_more(extra: usize, total: usize) -> String {
     }
 }
 
+pub fn burn_skipped_txt_only() -> String {
+    match ui_lang() {
+        UiLang::Zh => "未导出带时间轴的字幕格式，已跳过自动压制字幕视频（TXT 已保留）".into(),
+        UiLang::En => {
+            "No timed subtitle format was exported; skipped burning subtitles into MP4 (TXT preserved)"
+                .into()
+        }
+    }
+}
+
+pub fn burn_skipped_no_cues() -> String {
+    match ui_lang() {
+        UiLang::Zh => "没有可压制的字幕条目，已跳过压制视频（已导出字幕不受影响）".into(),
+        UiLang::En => {
+            "No subtitle cues to burn; skipped MP4 burn-in (exported subtitles preserved)".into()
+        }
+    }
+}
+
+pub fn burn_ffmpeg_unavailable() -> String {
+    match ui_lang() {
+        UiLang::Zh => {
+            "未找到支持字幕压制（libass + libx264）的 ffmpeg，已跳过压制（字幕已正常导出）".into()
+        }
+        UiLang::En => {
+            "No ffmpeg with libass + libx264 was found; skipped MP4 burn-in (subtitles were exported)"
+                .into()
+        }
+    }
+}
+
+pub fn burn_auto_failed(reason: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("字幕视频压制失败（字幕文件已正常导出）: {reason}"),
+        UiLang::En => format!("Subtitle burn-in failed (subtitle files were exported): {reason}"),
+    }
+}
+
 pub fn transcript_refine_fallback(failed: usize, total: usize) -> String {
     match ui_lang() {
         UiLang::Zh => {

@@ -55,6 +55,9 @@ impl PipelinePlan {
             stages.push(AsrStage::Aligning);
         }
         stages.push(AsrStage::Exporting);
+        if settings.output_burn_mp4 && wants_timed {
+            stages.push(AsrStage::Burning);
+        }
 
         Self {
             stages,
@@ -66,13 +69,21 @@ impl PipelinePlan {
 
     /// 文稿任务：不转写，整篇音频 + 整篇文稿直接打轴。
     pub fn for_transcript() -> Self {
+        Self::for_transcript_with(&Settings::default())
+    }
+
+    pub fn for_transcript_with(settings: &Settings) -> Self {
+        let mut stages = vec![
+            AsrStage::Converting,
+            AsrStage::LoadingAligner,
+            AsrStage::Aligning,
+            AsrStage::Exporting,
+        ];
+        if settings.output_burn_mp4 {
+            stages.push(AsrStage::Burning);
+        }
         Self {
-            stages: vec![
-                AsrStage::Converting,
-                AsrStage::LoadingAligner,
-                AsrStage::Aligning,
-                AsrStage::Exporting,
-            ],
+            stages,
             timing: TimingSource::Aligner(TRANSCRIPT_ALIGNER),
             wants_timed: true,
             rough: false,
@@ -249,6 +260,25 @@ mod tests {
             !PipelinePlan::for_transcribe(&s, &ProcessExportOptions::default())
                 .runs_rough_transcribe()
         );
+    }
+
+    #[test]
+    fn output_burn_mp4_adds_burning_stage_for_timed_plans_only() {
+        let mut s = base();
+        s.output_burn_mp4 = true;
+        let timed = PipelinePlan::for_transcribe(&s, &ProcessExportOptions::default());
+        assert_eq!(timed.stages().last(), Some(&AsrStage::Burning));
+
+        let tx_plan = PipelinePlan::for_transcript_with(&s);
+        assert_eq!(tx_plan.stages().last(), Some(&AsrStage::Burning));
+
+        s.output_srt = false;
+        s.output_vtt = false;
+        s.output_ass = false;
+        s.output_json = false;
+        s.output_txt = true;
+        let txt_only = PipelinePlan::for_transcribe(&s, &ProcessExportOptions::default());
+        assert!(!txt_only.stages().contains(&AsrStage::Burning));
     }
 
     #[test]

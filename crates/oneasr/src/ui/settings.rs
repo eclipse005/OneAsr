@@ -265,6 +265,16 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 formats_control(s, enabled_formats, cx),
             ))
             .child(switch_row(
+                "burn-mp4",
+                false,
+                t(L::S_BURN_MP4),
+                Some(t(L::S_HINT_BURN_MP4)),
+                s.output_burn_mp4,
+                cx,
+                |this, on, cx| this.update_settings(cx, |s| s.output_burn_mp4 = on),
+            ))
+            .child(default_style_row(app, &ink, s, cx))
+            .child(switch_row(
                 "polish",
                 false,
                 t(L::S_POLISH),
@@ -1071,6 +1081,74 @@ fn formats_control(s: &Settings, enabled: usize, cx: &mut Context<OneAsrApp>) ->
         .child(format_toggle("vtt", "VTT", s.output_vtt, enabled, cx))
         .child(format_toggle("ass", "ASS", s.output_ass, enabled, cx))
         .child(format_toggle("json", "JSON", s.output_json, enabled, cx))
+}
+
+fn default_style_row(app: &OneAsrApp, ink: &Ink, s: &Settings, cx: &mut Context<OneAsrApp>) -> Div {
+    let style_name = app.default_style_preset_label();
+    let burn_blocked = s.output_burn_mp4 && app.burn_caps().is_some_and(|caps| !caps.ready());
+    let mut row = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .min_w_0()
+        .py(px(10.0))
+        .border_b_1()
+        .border_color(ink.border)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S3))
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_size(px(fs::BODY))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(ink.fg)
+                        .child(t(L::S_DEFAULT_STYLE)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(space::S2))
+                        .child(
+                            div()
+                                .id("settings-default-style-value")
+                                .test_support()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(fs::META))
+                                .text_color(ink.muted)
+                                .child(style_name),
+                        )
+                        .child(
+                            btn::secondary("settings-edit-style")
+                                .small()
+                                .label(t(L::S_EDIT_STYLE))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.open_subtitle_style_editor(window, cx);
+                                })),
+                        ),
+                ),
+        );
+    if burn_blocked {
+        row = row.child(
+            div()
+                .id("settings-burn-unavailable")
+                .test_support()
+                .text_size(px(fs::META))
+                .line_height(crate::design::line_meta())
+                .text_color(ink.warn)
+                .child(t(L::S_BURN_UNAVAILABLE)),
+        );
+    }
+    row
 }
 
 fn default_language_menu(

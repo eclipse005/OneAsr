@@ -121,6 +121,13 @@ pub struct Settings {
     pub output_json: bool,
 
     #[serde(default)]
+    pub output_burn_mp4: bool,
+
+    /// 字幕编辑器最近一次明确选中的样式预设引用（`builtin:<id>` 或 `user:<id>`）。
+    #[serde(default = "default_style_preset")]
+    pub default_style_preset: String,
+
+    #[serde(default)]
     pub subtitle_beautify: bool,
 
     /// 旧配置里的全局「用自带时间轴」开关。
@@ -159,6 +166,10 @@ pub struct Settings {
 
     #[serde(skip)]
     pub hotword_run: Option<crate::hotword::HotwordRun>,
+
+    /// 任务启动时固化的压制样式快照，跨 GPU→CPU 重试保持一致，避免中途预设变动烧错样式。
+    #[serde(skip)]
+    pub burn_style_snapshot: Option<crate::subtitle::styled::AssStyle>,
 
     #[serde(skip)]
     pub sensevoice_model_dir: PathBuf,
@@ -239,6 +250,10 @@ fn default_save_next_to_source() -> bool {
 
 fn default_output_srt() -> bool {
     true
+}
+
+fn default_style_preset() -> String {
+    crate::subtitle::presets::DEFAULT_STYLE_PRESET_ID.to_owned()
 }
 
 fn default_text_script() -> String {
@@ -322,6 +337,8 @@ impl Default for Settings {
             output_vtt: false,
             output_ass: false,
             output_json: false,
+            output_burn_mp4: false,
+            default_style_preset: default_style_preset(),
             subtitle_beautify: false,
             legacy_native_timestamps: None,
             asr_timing: BTreeMap::new(),
@@ -332,6 +349,7 @@ impl Default for Settings {
             sensevoice_model_dir: default_sensevoice_model_dir(),
 
             hotword_run: None,
+            burn_style_snapshot: None,
             sound: default_sound(),
             close_to_tray: default_close_to_tray(),
             vad_refine: false,
@@ -507,6 +525,10 @@ impl Settings {
         if !self.output_srt && !self.output_txt && !self.output_vtt && !self.output_ass {
             self.output_srt = true;
             notes.push("all output formats were off -> SRT restored".into());
+        }
+        if crate::subtitle::presets::parse_preset_ref(&self.default_style_preset).is_none() {
+            self.default_style_preset = default_style_preset();
+            notes.push("default style preset invalid -> builtin:classic".into());
         }
         let script = TextScript::from_id(&self.text_script).id();
         if script != self.text_script {
