@@ -49,8 +49,11 @@ pub struct FakeProvider {
 
     asr_degeneration: Option<FakeDegeneration>,
     asr_fail_chunk: Option<usize>,
+    asr_fail_all_message: Option<String>,
     asr_fail_transcribe_at: Option<(usize, String)>,
     asr_cancel_after: Option<(crate::asr::CancelToken, usize)>,
+    align_fail_at: Option<(usize, String)>,
+    align_tokens_at: Option<(usize, Vec<AlignedToken>)>,
 
     native_words: Option<Vec<AlignedToken>>,
 
@@ -73,8 +76,11 @@ impl FakeProvider {
             align_wav_durations: Arc::new(Mutex::new(Vec::new())),
             asr_degeneration: None,
             asr_fail_chunk: None,
+            asr_fail_all_message: None,
             asr_fail_transcribe_at: None,
             asr_cancel_after: None,
+            align_fail_at: None,
+            align_tokens_at: None,
             native_words: None,
             detected_language: None,
         }
@@ -100,12 +106,27 @@ impl FakeProvider {
         self
     }
 
+    pub fn with_fail_all_chunks(mut self, message: impl Into<String>) -> Self {
+        self.asr_fail_all_message = Some(message.into());
+        self
+    }
+
     pub fn with_fail_transcribe_at(
         mut self,
         call_index: usize,
         message: impl Into<String>,
     ) -> Self {
         self.asr_fail_transcribe_at = Some((call_index, message.into()));
+        self
+    }
+
+    pub fn with_fail_align_at(mut self, call_index: usize, message: impl Into<String>) -> Self {
+        self.align_fail_at = Some((call_index, message.into()));
+        self
+    }
+
+    pub fn with_align_tokens_at(mut self, call_index: usize, tokens: Vec<AlignedToken>) -> Self {
+        self.align_tokens_at = Some((call_index, tokens));
         self
     }
 
@@ -166,6 +187,7 @@ impl EngineProvider for FakeProvider {
             wav_durations: self.asr_wav_durations.clone(),
             degeneration: self.asr_degeneration,
             fail_chunk: self.asr_fail_chunk,
+            fail_all_message: self.asr_fail_all_message.clone(),
             fail_transcribe_at: self.asr_fail_transcribe_at.clone(),
             cancel_after: self.asr_cancel_after.clone(),
             native_words: self.native_words.clone(),
@@ -188,6 +210,9 @@ impl EngineProvider for FakeProvider {
             languages: self.align_languages.clone(),
             wav_durations: self.align_wav_durations.clone(),
             progress_total: self.align_progress_total,
+            fail_at: self.align_fail_at.clone(),
+            tokens_at: self.align_tokens_at.clone(),
+            calls: AtomicUsize::new(0),
         }))
     }
 
@@ -233,6 +258,7 @@ struct FakeAsr {
     wav_durations: Arc<Mutex<Vec<f64>>>,
     degeneration: Option<FakeDegeneration>,
     fail_chunk: Option<usize>,
+    fail_all_message: Option<String>,
     fail_transcribe_at: Option<(usize, String)>,
     cancel_after: Option<(crate::asr::CancelToken, usize)>,
     native_words: Option<Vec<AlignedToken>>,
@@ -258,6 +284,9 @@ impl AsrEngine for FakeAsr {
         if let Some((target, msg)) = &self.fail_transcribe_at
             && call == *target
         {
+            return Err(EngineError::new(msg.clone()));
+        }
+        if let Some(msg) = &self.fail_all_message {
             return Err(EngineError::new(msg.clone()));
         }
         let has_context = req.context.is_some_and(|c| !c.is_empty());
@@ -338,6 +367,9 @@ struct FakeAligner {
     wav_durations: Arc<Mutex<Vec<f64>>>,
 
     progress_total: usize,
+    fail_at: Option<(usize, String)>,
+    tokens_at: Option<(usize, Vec<AlignedToken>)>,
+    calls: AtomicUsize,
 }
 
 impl Aligner for FakeAligner {
@@ -346,6 +378,7 @@ impl Aligner for FakeAligner {
         req: AlignRequest<'_>,
         on_progress: Option<AlignProgress<'_>>,
     ) -> Result<Vec<AlignedToken>, EngineError> {
+        let call = self.calls.fetch_add(1, Ordering::Relaxed);
         self.log.push("aligner.align");
         self.wav_durations
             .lock()
@@ -356,10 +389,20 @@ impl Aligner for FakeAligner {
             .lock()
             .unwrap()
             .push(req.language.to_string());
+        if let Some((target, msg)) = &self.fail_at
+            && call == *target
+        {
+            return Err(EngineError::new(msg.clone()));
+        }
         if let Some(sink) = on_progress {
             for done in 1..=self.progress_total {
                 sink(done, self.progress_total);
             }
+        }
+        if let Some((target, tokens)) = &self.tokens_at
+            && call == *target
+        {
+            return Ok(tokens.clone());
         }
         Ok(self.tokens.clone())
     }

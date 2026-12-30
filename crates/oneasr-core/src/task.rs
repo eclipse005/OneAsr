@@ -688,6 +688,8 @@ pub struct ChunkSegment {
 pub struct AlignRecord {
     pub i: usize,
     pub tokens: Vec<AlignToken>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_span_fallback: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -987,6 +989,7 @@ mod tests {
                 s: i as f64,
                 e: i as f64 + 1.0,
             }],
+            whole_span_fallback: false,
         }
     }
 
@@ -1527,6 +1530,7 @@ mod tests {
                     s: 0.0,
                     e: 1.0,
                 }],
+                whole_span_fallback: false,
             },
             &Producer::default(),
         );

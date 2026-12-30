@@ -198,8 +198,8 @@ pub const ERR_NO_OUTPUT_FORMAT: Str = Str::new("未启用任何输出格式", "N
 
 pub fn empty_transcribe(n: usize) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("语音识别未产生任何有效文本（{n} 段全部为空）"),
-        UiLang::En => format!("Transcription produced no usable text ({n} segments, all empty)"),
+        UiLang::Zh => format!("语音识别未产生任何有效文本（共 {n} 段）"),
+        UiLang::En => format!("Transcription produced no usable text ({n} segments)"),
     }
 }
 
@@ -273,6 +273,86 @@ pub fn asr_span_incomplete(start: f64, end: f64) -> String {
             "{start:.0}–{end:.0}s decoded incompletely (repetition cut-off); smaller windows did not \
              recover it, so this span may be missing lines"
         ),
+    }
+}
+
+pub fn asr_chunk_skipped(start: f64, end: f64, reason: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => {
+            format!("{start:.0}–{end:.0}s 这段转写失败，已跳过继续处理（可能漏字）: {reason}")
+        }
+        UiLang::En => {
+            format!(
+                "Transcription failed for {start:.0}–{end:.0}s; skipped to continue (lines may be missing): {reason}"
+            )
+        }
+    }
+}
+
+pub fn asr_chunks_skipped_more(extra: usize, total: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => {
+            format!("另有 {extra} 处转写异常已跳过或降级（本阶段共 {total} 处），详见日志")
+        }
+        UiLang::En => {
+            format!(
+                "{extra} additional transcription issue(s) skipped or degraded ({total} total in this stage); see logs"
+            )
+        }
+    }
+}
+
+pub fn asr_all_chunks_failed(failed: usize, total: usize, first_error: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => {
+            format!(
+                "全部 {total} 段中有 {failed} 处转写失败，未获得可用文本；首个错误: {first_error}"
+            )
+        }
+        UiLang::En => {
+            format!(
+                "{failed} transcription error(s) across {total} segment(s) left no usable text; first error: {first_error}"
+            )
+        }
+    }
+}
+
+pub fn asr_hotword_retry_skipped(start: f64, end: f64, reason: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => {
+            format!("{start:.0}–{end:.0}s 去热词重试失败，保留原结果继续切分恢复: {reason}")
+        }
+        UiLang::En => {
+            format!(
+                "Hotword-free retry failed for {start:.0}–{end:.0}s; keeping initial text and continuing recovery: {reason}"
+            )
+        }
+    }
+}
+
+pub fn align_chunk_fallback(start: f64, end: f64) -> String {
+    match ui_lang() {
+        UiLang::Zh => {
+            format!(
+                "{start:.0}–{end:.0}s 时间轴对齐失败或返回空，已按整段粗时间保留文字（精度较低）"
+            )
+        }
+        UiLang::En => {
+            format!(
+                "Alignment failed or returned empty for {start:.0}–{end:.0}s; kept text with whole-span timing (lower precision)"
+            )
+        }
+    }
+}
+
+pub fn align_chunks_fallback_more(extra: usize, total: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("另有 {extra} 段已降级为整段粗时间（本阶段共 {total} 段），详见日志"),
+        UiLang::En => {
+            format!(
+                "{extra} additional segment(s) fell back to whole-span timing ({total} total in this stage); see logs"
+            )
+        }
     }
 }
 

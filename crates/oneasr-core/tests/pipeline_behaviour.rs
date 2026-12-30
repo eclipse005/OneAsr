@@ -311,10 +311,15 @@ fn one_failing_chunk_does_not_lose_the_others() {
 
     let failing = FakeProvider::new("你好世界。", tokens()).with_failing_chunk(1);
     let (stages, first) = run.run(&failing);
-    let err = first.expect_err("one chunk failed, so the task fails");
+    let srt = first.expect("non-fatal single chunk failure should skip and finish");
+    let body = std::fs::read_to_string(&srt).unwrap();
     assert!(
-        err.contains('2'),
-        "the error names the failing chunk: {err}"
+        body.contains("你好世界。"),
+        "healthy chunks survive: {body}"
+    );
+    assert!(
+        stages.iter().any(|s| s.warning.is_some()),
+        "skipped chunk must emit a warning: {stages:?}"
     );
     let sent = batch_sizes(&failing.log().entries());
     assert_eq!(sent.len(), 1, "one call per pending group: {sent:?}");
@@ -325,6 +330,25 @@ fn one_failing_chunk_does_not_lose_the_others() {
             .iter()
             .any(|s| s.chunk == Some((n, n)) && s.stage == oneasr_core::AsrStage::Transcribing),
         "the healthy chunks still report progress: {stages:?}"
+    );
+}
+
+#[test]
+fn gpu_fatal_chunk_aborts_and_preserves_settled_chunks() {
+    let mut run = Run::new("asr_gpu_fatal_fail", false);
+    write_master_wav(&run.input, 70.0);
+    run.settings.chunk_target_seconds = 30;
+    run.settings.asr_batch = 4;
+    run.settings.backend = "gpu".into();
+
+    let failing =
+        FakeProvider::new("你好世界。", tokens()).with_fail_transcribe_at(1, "gpu device lost");
+    let (_stages, first) = run.run(&failing);
+    let err = first.expect_err("gpu fatal chunk must abort under explicit gpu backend");
+    assert!(err.contains("gpu device lost"), "{err}");
+    assert!(
+        err.contains('2'),
+        "the error names the failing chunk: {err}"
     );
 
     let clean = FakeProvider::new("你好世界。", tokens());
@@ -339,6 +363,269 @@ fn one_failing_chunk_does_not_lose_the_others() {
         again.iter().filter(|e| *e == "asr.transcribe").count(),
         1,
         "only the chunk that never settled is decoded again: {again:?}"
+    );
+}
+
+#[test]
+fn gpu_fatal_chunk_retries_on_cpu_in_auto_mode() {
+    let mut run = Run::new("asr_gpu_auto_retry", false);
+    write_master_wav(&run.input, 70.0);
+    run.settings.chunk_target_seconds = 30;
+    run.settings.asr_batch = 4;
+    run.settings.backend = "auto".into();
+
+    let provider =
+        FakeProvider::new("你好世界。", tokens()).with_fail_transcribe_at(1, "gpu device lost");
+    let attempts = std::cell::Cell::new(0usize);
+    let backends = std::cell::RefCell::new(Vec::new());
+    let srt = oneasr_core::retry_on_cpu(&run.settings, |effective| {
+        attempts.set(attempts.get() + 1);
+        backends.borrow_mut().push(effective.backend.clone());
+        let cancel = oneasr_core::asr::CancelToken::new();
+        oneasr_core::asr::process_media_file_with_provider_cancel(
+            &run.input,
+            "sample.wav",
+            effective,
+            &run.app_root,
+            &provider,
+            |_| {},
+            oneasr_core::asr::ProcessExportOptions::default(),
+            &cancel,
+        )
+    })
+    .expect("auto backend retries gpu fatal error on CPU");
+    assert_eq!(
+        attempts.get(),
+        2,
+        "must fail once on auto then retry on cpu"
+    );
+    assert_eq!(&*backends.borrow(), &["auto", "cpu"]);
+    assert!(
+        std::fs::read_to_string(&srt)
+            .unwrap()
+            .contains("你好世界。")
+    );
+}
+
+#[test]
+fn all_failed_chunks_emit_summary_warning_before_empty_transcribe() {
+    let mut run = Run::new("asr_all_fail", false);
+    write_master_wav(&run.input, 100.0);
+    run.settings.chunk_target_seconds = 30;
+    run.settings.asr_batch = 4;
+
+    let provider = FakeProvider::new("你好世界。", tokens()).with_fail_all_chunks("decoder boom");
+    let (stages, result) = run.run(&provider);
+    assert!(result.is_err(), "zero surviving text must still return Err");
+    let calls = provider
+        .log()
+        .entries()
+        .iter()
+        .filter(|e| *e == "asr.transcribe")
+        .count();
+    assert!(
+        calls >= 4,
+        "expected >=4 failing chunks to test warning cap: {calls}"
+    );
+    let warnings: Vec<&str> = stages.iter().filter_map(|s| s.warning.as_deref()).collect();
+    assert!(
+        !warnings
+            .iter()
+            .any(|w| w.contains("另有") || w.contains("additional transcription")),
+        "全失败时只允许一条汇总告警，不得再吐 skipped_more: {warnings:?}"
+    );
+    let summary = warnings
+        .iter()
+        .rev()
+        .find(|w| w.contains("decoder boom") && (w.contains("全部") || w.contains("across")))
+        .expect("must emit summary warning with first engine error before EmptyTranscribe");
+    assert!(
+        summary.contains(&calls.to_string()),
+        "summary warning should report failure count {calls}: {summary}"
+    );
+    assert_eq!(warnings.len(), 4, "3 条明细 + 1 条终端汇总: {warnings:?}");
+}
+
+#[test]
+fn skipped_chunk_is_retried_after_later_cancel_on_resume() {
+    let mut run = Run::new("asr_skip_cancel_resume", false);
+    write_master_wav(&run.input, 100.0);
+    run.settings.chunk_target_seconds = 30;
+    run.settings.asr_batch = 4;
+
+    let cancel = oneasr_core::asr::CancelToken::new();
+    let failing = FakeProvider::new("你好世界。", tokens()).with_failing_chunk(1);
+    let mut saw_skip_warning = false;
+    let result = oneasr_core::asr::process_media_file_with_provider_cancel(
+        &run.input,
+        "sample.wav",
+        &run.settings,
+        &run.app_root,
+        &failing,
+        |update: StageUpdate| {
+            if update.warning.is_some() {
+                saw_skip_warning = true;
+            }
+            if update.stage == oneasr_core::AsrStage::LoadingAligner {
+                cancel.cancel();
+            }
+        },
+        oneasr_core::asr::ProcessExportOptions::default(),
+        &cancel,
+    );
+    assert!(matches!(result, Err(oneasr_core::AsrError::Cancelled)));
+    assert!(
+        saw_skip_warning,
+        "必须先走完跳过分支并观察到告警，再于 LoadingAligner 触发取消"
+    );
+
+    let clean = FakeProvider::new("你好世界。", tokens());
+    let (_, resumed) = run.run(&clean);
+    let srt = resumed.expect("resume should finish");
+    let entries = clean.log().entries();
+    assert!(
+        batch_sizes(&entries).is_empty(),
+        "续跑应只剩跳过未落盘的 1 块: {entries:?}"
+    );
+    assert_eq!(
+        entries.iter().filter(|e| *e == "asr.transcribe").count(),
+        1,
+        "仅未落盘的 chunk 1 应被重跑: {entries:?}"
+    );
+    let expected_segments = failing
+        .log()
+        .entries()
+        .iter()
+        .filter(|e| *e == "asr.transcribe")
+        .count()
+        + 1;
+    let body = std::fs::read_to_string(&srt).unwrap();
+    assert_eq!(
+        body.matches("你好世界。").count(),
+        expected_segments,
+        "所有分块文本均应保留: {body}"
+    );
+}
+
+#[test]
+fn align_error_and_empty_tokens_fall_back_to_whole_span() {
+    // 1. 非致命对齐错误：回落整段粗时间并告警，不中断任务，且不得剥掉前缀符号（如 -12°C）。
+    let run_err = Run::new("align_recoverable_err", false);
+    write_master_wav(&run_err.input, 10.0);
+    let p_err = FakeProvider::new("-12°C 降温。", tokens()).with_fail_align_at(0, "alignment oops");
+    let (stages_err, res_err) = run_err.run(&p_err);
+    let srt_err = res_err.expect("recoverable align error should fall back");
+    let body_err = std::fs::read_to_string(&srt_err).unwrap();
+    assert!(
+        body_err.contains("-12°C 降温。"),
+        "whole_span_fallback 必须跳过标点恢复以保留前导符号: {body_err}"
+    );
+    assert!(stages_err.iter().any(|s| s.warning.is_some()));
+
+    // 2. 对齐仅返回空白 token：过滤为空后同样回落整段粗时间，不得丢文本。
+    let run_empty = Run::new("align_blank_tokens", false);
+    write_master_wav(&run_empty.input, 10.0);
+    let p_empty = FakeProvider::new("你好世界。", tokens()).with_align_tokens_at(
+        0,
+        vec![AlignedToken {
+            text: "   ".into(),
+            start_sec: 0.0,
+            end_sec: 0.5,
+        }],
+    );
+    let (stages_empty, res_empty) = run_empty.run(&p_empty);
+    let srt_empty = res_empty.expect("blank align output should fall back");
+    assert!(
+        std::fs::read_to_string(&srt_empty)
+            .unwrap()
+            .contains("你好世界。")
+    );
+    assert!(stages_empty.iter().any(|s| s.warning.is_some()));
+
+    // 3. 显式 GPU 后端下对齐遇到 GPU 致命错误：必须如实报错。
+    let mut run_gpu = Run::new("align_gpu_fatal", false);
+    write_master_wav(&run_gpu.input, 10.0);
+    run_gpu.settings.backend = "gpu".into();
+    let p_gpu = FakeProvider::new("你好世界。", tokens()).with_fail_align_at(0, "gpu device lost");
+    let (_, res_gpu) = run_gpu.run(&p_gpu);
+    let err = res_gpu.expect_err("gpu fatal align error must propagate");
+    assert!(err.contains("gpu device lost"), "{err}");
+}
+
+#[test]
+fn cached_empty_align_record_is_rejected_on_resume() {
+    let run = Run::new("align_reject_empty_cache", false);
+    write_master_wav(&run.input, 10.0);
+    let duration = 10.0;
+    {
+        let mut store = oneasr_core::task::WorkStore::open(
+            &run.app_root,
+            &run.input,
+            oneasr_core::task::TaskKind::Transcribe,
+            &run.settings,
+        )
+        .unwrap();
+        let src_wav = store.wav();
+        std::fs::copy(&run.input, &src_wav).unwrap();
+        store.set_duration(duration);
+        store.save_plan(&oneasr_core::task::PlanRecord {
+            duration_secs: duration,
+            chunk_sec: run
+                .settings
+                .chunk_target_seconds_of(run.settings.selected_asr_id()),
+            chunks: vec![(0.0, duration as f32)],
+            speech_segments: vec![(0.0, duration)],
+            multi_chunk: false,
+            vad_refine: false,
+        });
+        let producer = oneasr_core::task::Producer::default();
+        assert!(store.commit_bytes(
+            oneasr_core::task::StageKey::chunk(0),
+            &oneasr_core::task::ChunkRecord {
+                i: 0,
+                segments: vec![oneasr_core::task::ChunkSegment {
+                    start: 0.0,
+                    end: duration,
+                    text: "必须保留。".into(),
+                    lang: "zh".into(),
+                    words: None,
+                }],
+            },
+            &producer,
+        ));
+        assert!(store.commit_bytes(
+            oneasr_core::task::StageKey::align(0),
+            &oneasr_core::task::AlignRecord {
+                i: 0,
+                tokens: Vec::new(),
+                whole_span_fallback: false,
+            },
+            &producer,
+        ));
+    }
+
+    let provider = FakeProvider::new(
+        "不会用到",
+        vec![AlignedToken {
+            text: "必须保留。".into(),
+            start_sec: 0.2,
+            end_sec: 1.2,
+        }],
+    );
+    let (_, result) = run.run(&provider);
+    let srt = result.expect("resume should realign empty cached record");
+    assert!(
+        std::fs::read_to_string(&srt)
+            .unwrap()
+            .contains("必须保留。")
+    );
+    assert!(
+        provider
+            .log()
+            .entries()
+            .iter()
+            .any(|e| e == "aligner.align"),
+        "cached empty align record for nonempty text must trigger aligner"
     );
 }
 
@@ -1632,6 +1919,7 @@ fn fully_resumed_transcribe_and_align_skip_loading_engines() {
                         e: 1.5,
                     },
                 ],
+                whole_span_fallback: false,
             },
             &producer,
         ));
@@ -1728,6 +2016,7 @@ fn recomputing_corrupt_earlier_chunk_invalidates_stale_alignment() {
                     s: 0.1,
                     e: 1.0,
                 }],
+                whole_span_fallback: false,
             },
             &producer,
         ));

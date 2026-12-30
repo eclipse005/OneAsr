@@ -656,15 +656,89 @@ fn run_local_with_device_loss_retry<T>(
     })
 }
 
+const MAX_DETAILED_STAGE_WARNINGS: usize = 3;
+
+/// 同一阶段内的异常告警限流器：日志逐条落盘，界面最多吐前 3 条明细、收尾补 1 条汇总。
+struct StageWarningLimiter {
+    stage: AsrStage,
+    total: usize,
+    suppressed: usize,
+    first_error: Option<String>,
+}
+
+impl StageWarningLimiter {
+    fn new(stage: AsrStage) -> Self {
+        Self {
+            stage,
+            total: 0,
+            suppressed: 0,
+            first_error: None,
+        }
+    }
+
+    fn record(
+        &mut self,
+        pipeline: &Pipeline<'_>,
+        settled: usize,
+        total_items: usize,
+        message: String,
+        error: Option<&str>,
+    ) -> Result<(), AsrError> {
+        self.total += 1;
+        if self.first_error.is_none()
+            && let Some(err) = error
+        {
+            self.first_error = Some(err.to_owned());
+        }
+        if self.total <= MAX_DETAILED_STAGE_WARNINGS {
+            pipeline.emit(
+                StageUpdate::with_chunk(self.stage, settled, total_items).with_warning(message),
+            );
+            pipeline.cancel.check()?;
+        } else {
+            self.suppressed += 1;
+        }
+        Ok(())
+    }
+
+    fn finish(
+        &self,
+        pipeline: &Pipeline<'_>,
+        settled: usize,
+        total_items: usize,
+        summary: impl FnOnce(usize, usize) -> String,
+    ) -> Result<(), AsrError> {
+        if self.suppressed > 0 {
+            pipeline.emit(
+                StageUpdate::with_chunk(self.stage, settled, total_items)
+                    .with_warning(summary(self.suppressed, self.total)),
+            );
+            pipeline.cancel.check()?;
+        }
+        Ok(())
+    }
+}
+
+struct RemoveOnDrop(Option<PathBuf>);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn is_gpu_fatal_error(message: &str) -> bool {
+    crate::engine::is_device_lost(message) || crate::engine::is_out_of_device_memory(message)
+}
+
 fn should_retry_on_cpu(message: &str, settings: &Settings) -> bool {
     // 资格表必须和 resolve_compute_backend 同一张：只有 "cpu" / "gpu" 是
     // 显式选择，其余（含 "auto" 与无法识别的字符串）都解析成 Auto。
     // 只认字面 "auto" 会让手改写错的后端在设备丢失时等不到 CPU 回退。
     let backend = settings.backend.trim().to_ascii_lowercase();
-    backend != "gpu"
-        && backend != "cpu"
-        && (crate::engine::is_device_lost(message)
-            || crate::engine::is_out_of_device_memory(message))
+    backend != "gpu" && backend != "cpu" && is_gpu_fatal_error(message)
 }
 
 fn warn_device_lost_retry(
@@ -836,6 +910,8 @@ struct AsrOutput {
 
 struct AlignOutput {
     words: Vec<WordToken>,
+    /// 与 `words` 等长：标记由错误或空对齐回落的整段粗时间词，避免 VAD 精修误删。
+    protected: Vec<bool>,
 }
 
 struct ExportInput<'a> {
@@ -962,8 +1038,13 @@ impl<'a> Pipeline<'a> {
             TimingSource::Aligner(id) => self.stage_align_all(id, &conv, &vad, &asr, work)?,
         };
         if vad.vad_refine {
-            align.words = Self::refine_words(align.words, &vad.speech_segments);
+            align.words = Self::refine_words_with_protected(
+                align.words,
+                &vad.speech_segments,
+                &align.protected,
+            );
         }
+        self.cancel.check()?;
         let t = std::time::Instant::now();
         let output = self.stage_export(
             ExportInput {
@@ -1114,14 +1195,27 @@ impl<'a> Pipeline<'a> {
 
     /// VAD 精修（词级）：按规划阶段的语音段把词归属到窗口，丢弃落在长静音区
     /// 的词（多为幻觉），保留词的时间戳夹进窗口。无语音段时原样保留。
+    #[cfg(test)]
     fn refine_words(words: Vec<WordToken>, segments: &[(f64, f64)]) -> Vec<WordToken> {
+        Self::refine_words_with_protected(words, segments, &[])
+    }
+
+    fn refine_words_with_protected(
+        words: Vec<WordToken>,
+        segments: &[(f64, f64)],
+        protected: &[bool],
+    ) -> Vec<WordToken> {
         let total = words.len();
         let times: Vec<(f64, f64)> = words.iter().map(|w| (w.start, w.end)).collect();
         let refined = vad::refine_word_times(&times, segments);
         let kept: Vec<WordToken> = words
             .into_iter()
             .zip(refined)
-            .filter_map(|(w, t)| {
+            .enumerate()
+            .filter_map(|(idx, (w, t))| {
+                if protected.get(idx).copied().unwrap_or(false) {
+                    return Some(w);
+                }
                 t.map(|(s, e)| WordToken {
                     word: w.word,
                     start: s,
@@ -1157,7 +1251,8 @@ impl<'a> Pipeline<'a> {
                 }
             }
         }
-        AlignOutput { words }
+        let protected = vec![false; words.len()];
+        AlignOutput { words, protected }
     }
 
     fn txt_body(&self, asr: &AsrOutput) -> Option<String> {
@@ -1613,6 +1708,8 @@ impl<'a> Pipeline<'a> {
         };
         let take = materialize_group_size(width);
         let mut empty_chunks: Vec<usize> = Vec::new();
+        let mut failed_chunks: Vec<usize> = Vec::new();
+        let mut warning_limiter = StageWarningLimiter::new(AsrStage::Transcribing);
         let mut settled = resumed;
         // 精修压缩映射按块登记（下标=chunk 号），结算/修复时把压缩域时间映回原始域。
         let mut maps: Vec<Option<vad::CompressionMap>> = vec![None; vad.chunks.len()];
@@ -1785,6 +1882,28 @@ impl<'a> Pipeline<'a> {
             };
 
             let cancelled = self.cancel.is_cancelled();
+            // 先整批扫描 GPU 致命错误（同时核查 slots 与返回值 results，防引擎漏调 on_item），
+            // 确保修复或跳过单块之前就能把设备丢失/显存不足交回 retry_on_cpu。
+            for (at, slot) in slots.iter().enumerate() {
+                let i = active_indices[at];
+                let gpu_err = match slot {
+                    Some(ChunkOutcome::Failed(e)) if is_gpu_fatal_error(e.message()) => {
+                        Some(e.message().to_string())
+                    }
+                    _ => match results.get(at) {
+                        Some(Err(e)) if is_gpu_fatal_error(e.message()) => {
+                            Some(e.message().to_string())
+                        }
+                        _ => None,
+                    },
+                };
+                if let Some(msg) = gpu_err {
+                    remove_owned_wavs(&wavs, &conv.wav_path);
+                    self.cancel.check()?;
+                    return Err(AsrError::TranscribeChunk(i + 1, msg));
+                }
+            }
+
             let mut failure: Option<AsrError> = None;
             for (at, slot) in slots.into_iter().enumerate() {
                 let i = active_indices[at];
@@ -1813,6 +1932,7 @@ impl<'a> Pipeline<'a> {
                             maps[i].as_ref(),
                             vad.vad_refine,
                             &vad.speech_segments,
+                            &mut warning_limiter,
                         ) {
                             Ok(segments) => segments,
                             Err(err) => {
@@ -1836,9 +1956,33 @@ impl<'a> Pipeline<'a> {
                     }
                     Some(ChunkOutcome::Repair(..)) => {}
                     Some(ChunkOutcome::Failed(e)) => {
-                        if !cancelled && failure.is_none() {
-                            failure =
-                                Some(AsrError::TranscribeChunk(i + 1, e.message().to_string()));
+                        if !cancelled {
+                            let chunk = &vad.chunks[i];
+                            let msg = e.message().to_string();
+                            trace_log(format!(
+                                "asr chunk {}/{} span {:.3}-{:.3}s failed and skipped: {msg}",
+                                i + 1,
+                                total,
+                                chunk.start,
+                                chunk.end,
+                            ));
+                            // 非致命单块错误只留空在内存、不落盘 commit：成功时 work 会被清理，
+                            // 若后续取消或 GPU 故障触发续跑，跳过块仍有机会重试。
+                            failed_chunks.push(i);
+                            if let Err(err) = warning_limiter.record(
+                                self,
+                                settled,
+                                total,
+                                i18n::asr_chunk_skipped(
+                                    f64::from(chunk.start),
+                                    f64::from(chunk.end),
+                                    &msg,
+                                ),
+                                Some(&msg),
+                            ) {
+                                remove_owned_wavs(&wavs, &conv.wav_path);
+                                return Err(err);
+                            }
                         }
                     }
                     None => {
@@ -1860,13 +2004,33 @@ impl<'a> Pipeline<'a> {
             }
         }
 
+        self.cancel.check()?;
         let transcripts: Vec<ChunkTranscript> = by_chunk
             .into_iter()
             .flatten()
             .map(chunk_transcript)
             .collect();
         if transcripts.is_empty() {
+            if let Some(first_error) = warning_limiter.first_error.as_deref() {
+                self.emit(
+                    StageUpdate::with_chunk(AsrStage::Transcribing, settled, total).with_warning(
+                        i18n::asr_all_chunks_failed(warning_limiter.total, total, first_error),
+                    ),
+                );
+                self.cancel.check()?;
+            } else {
+                warning_limiter.finish(self, settled, total, i18n::asr_chunks_skipped_more)?;
+            }
             return Err(AsrError::EmptyTranscribe(total));
+        }
+        warning_limiter.finish(self, settled, total, i18n::asr_chunks_skipped_more)?;
+        if !failed_chunks.is_empty() {
+            failed_chunks.sort_unstable();
+            trace_log(format!(
+                "asr skipped failed chunks: {}/{} indices={failed_chunks:?}",
+                failed_chunks.len(),
+                total,
+            ));
         }
         if !empty_chunks.is_empty() {
             empty_chunks.sort_unstable();
@@ -1891,16 +2055,33 @@ impl<'a> Pipeline<'a> {
         report: &Transcript,
         map: Option<&vad::CompressionMap>,
     ) -> Vec<ChunkSegment> {
+        self.settle_chunk_with_commit(work, producer, i, chunk, force_lang, report, map, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn settle_chunk_with_commit(
+        &self,
+        work: &mut WorkStore,
+        producer: &Producer,
+        i: usize,
+        chunk: &vad::Chunk,
+        force_lang: &str,
+        report: &Transcript,
+        map: Option<&vad::CompressionMap>,
+        commit: bool,
+    ) -> Vec<ChunkSegment> {
         let text = clean_asr_text(&report.text);
         if text.is_empty() {
-            work.commit_bytes(
-                StageKey::chunk(i),
-                &ChunkRecord {
-                    i,
-                    segments: Vec::new(),
-                },
-                producer,
-            );
+            if commit {
+                work.commit_bytes(
+                    StageKey::chunk(i),
+                    &ChunkRecord {
+                        i,
+                        segments: Vec::new(),
+                    },
+                    producer,
+                );
+            }
             return Vec::new();
         }
         trace_log(format!(
@@ -1957,14 +2138,16 @@ impl<'a> Pipeline<'a> {
             lang: segment_lang(force_lang, report),
             words,
         };
-        work.commit_bytes(
-            StageKey::chunk(i),
-            &ChunkRecord {
-                i,
-                segments: vec![segment.clone()],
-            },
-            producer,
-        );
+        if commit {
+            work.commit_bytes(
+                StageKey::chunk(i),
+                &ChunkRecord {
+                    i,
+                    segments: vec![segment.clone()],
+                },
+                producer,
+            );
+        }
         vec![segment]
     }
 
@@ -1988,6 +2171,7 @@ impl<'a> Pipeline<'a> {
         map: Option<&vad::CompressionMap>,
         vad_refine: bool,
         speech_segments: &[(f64, f64)],
+        warning_limiter: &mut StageWarningLimiter,
     ) -> Result<Vec<ChunkSegment>, AsrError> {
         self.cancel.check()?;
         if had_context && degenerate_transcript(&report) {
@@ -2012,21 +2196,44 @@ impl<'a> Pipeline<'a> {
                 context: None,
             }) {
                 Ok(retry) if !degenerate_transcript(&retry) => {
+                    self.cancel.check()?;
                     trace_log(format!("asr#{} recovered without context", i + 1));
                     report = retry;
                 }
-                Ok(_) => trace_log(format!(
-                    "asr#{} still degenerate without context; keeping the hotword result",
-                    i + 1
-                )),
+                Ok(_) => {
+                    self.cancel.check()?;
+                    trace_log(format!(
+                        "asr#{} still degenerate without context; keeping the hotword result",
+                        i + 1
+                    ));
+                }
                 Err(e) => {
                     self.cancel.check()?;
-                    return Err(AsrError::TranscribeChunk(i + 1, e.message().to_string()));
+                    let msg = e.message().to_string();
+                    if is_gpu_fatal_error(&msg) {
+                        return Err(AsrError::TranscribeChunk(i + 1, msg));
+                    }
+                    trace_log(format!(
+                        "asr#{} hotword-free retry failed ({msg}); keeping initial text",
+                        i + 1
+                    ));
+                    warning_limiter.record(
+                        self,
+                        settled,
+                        total,
+                        i18n::asr_hotword_retry_skipped(
+                            f64::from(chunk.start),
+                            f64::from(chunk.end),
+                            &msg,
+                        ),
+                        Some(&msg),
+                    )?;
                 }
             }
             self.cancel.check()?;
         }
         let text = clean_asr_text(&report.text);
+        let mut had_decode_error = false;
 
         if degenerate_transcript(&report) {
             let chunk_tmp = conv.chunk_tmp();
@@ -2078,16 +2285,43 @@ impl<'a> Pipeline<'a> {
                 }
                 let cap = split_retry_max_tokens(self.settings.max_new_tokens, hi - lo);
                 self.cancel.check()?;
-                let res = asr
-                    .transcribe(TranscribeRequest {
-                        wav: chunk_tmp.as_path(),
-                        language: force_lang,
-                        max_new_tokens: cap,
-                        context: None,
-                    })
-                    .map_err(|e| AsrError::TranscribeChunk(i + 1, e.message().to_string()));
+                let res = asr.transcribe(TranscribeRequest {
+                    wav: chunk_tmp.as_path(),
+                    language: force_lang,
+                    max_new_tokens: cap,
+                    context: None,
+                });
                 self.cancel.check()?;
-                res
+                match res {
+                    Ok(transcript) => Ok(transcript),
+                    Err(e) => {
+                        let msg = e.message().to_string();
+                        if is_gpu_fatal_error(&msg) {
+                            return Err(AsrError::TranscribeChunk(i + 1, msg));
+                        }
+                        had_decode_error = true;
+                        trace_log(format!(
+                            "asr#{} split span {:.3}-{:.3}s failed and skipped: {msg}",
+                            i + 1,
+                            lo,
+                            hi,
+                        ));
+                        warning_limiter.record(
+                            self,
+                            settled,
+                            total,
+                            i18n::asr_chunk_skipped(f64::from(lo), f64::from(hi), &msg),
+                            Some(&msg),
+                        )?;
+                        Ok(Transcript {
+                            text: String::new(),
+                            raw_output: String::new(),
+                            stop_reason: crate::engine::StopReason::Eos,
+                            words: None,
+                            detected_language: None,
+                        })
+                    }
+                }
             };
             let split_deadline =
                 std::time::Instant::now() + std::time::Duration::from_secs(MAX_SPLIT_WALL_SEC);
@@ -2102,32 +2336,43 @@ impl<'a> Pipeline<'a> {
             );
             let _ = std::fs::remove_file(&chunk_tmp);
             if let Some(parts) = split_res? {
+                if !had_decode_error || !parts.is_empty() {
+                    trace_log(format!(
+                        "asr#{} degenerate (stop={:?}, {} chars) → recovered as {} piece(s) (partial_error={had_decode_error})",
+                        i + 1,
+                        report.stop_reason,
+                        text.chars().count(),
+                        parts.len(),
+                    ));
+                    let segments: Vec<ChunkSegment> = parts
+                        .into_iter()
+                        .map(|(lo, hi, piece)| ChunkSegment {
+                            start: lo as f64,
+                            end: hi as f64,
+                            text: piece,
+                            lang: segment_lang(force_lang, &report),
+                            words: None,
+                        })
+                        .collect();
+                    // 若切分途中丢过失败子段，仅在内存保留健康子段、不落盘 commit，
+                    // 以免后续续跑把缺失子段永久固化。
+                    if !had_decode_error {
+                        work.commit_bytes(
+                            StageKey::chunk(i),
+                            &ChunkRecord {
+                                i,
+                                segments: segments.clone(),
+                            },
+                            producer,
+                        );
+                    }
+                    return Ok(segments);
+                }
                 trace_log(format!(
-                    "asr#{} degenerate (stop={:?}, {} chars) → recovered as {} piece(s)",
+                    "asr#{} all split children failed; retaining usable parent text ({} chars)",
                     i + 1,
-                    report.stop_reason,
                     text.chars().count(),
-                    parts.len(),
                 ));
-                let segments: Vec<ChunkSegment> = parts
-                    .into_iter()
-                    .map(|(lo, hi, piece)| ChunkSegment {
-                        start: lo as f64,
-                        end: hi as f64,
-                        text: piece,
-                        lang: segment_lang(force_lang, &report),
-                        words: None,
-                    })
-                    .collect();
-                work.commit_bytes(
-                    StageKey::chunk(i),
-                    &ChunkRecord {
-                        i,
-                        segments: segments.clone(),
-                    },
-                    producer,
-                );
-                return Ok(segments);
             }
             trace_log(format!(
                 "asr#{} degenerate and unrecoverable (stop={:?}, {} chars)",
@@ -2135,14 +2380,25 @@ impl<'a> Pipeline<'a> {
                 report.stop_reason,
                 text.chars().count(),
             ));
-            self.emit(
-                StageUpdate::with_chunk(AsrStage::Transcribing, settled, total).with_warning(
-                    i18n::asr_span_incomplete(chunk.start as f64, chunk.end as f64),
-                ),
-            );
+            warning_limiter.record(
+                self,
+                settled,
+                total,
+                i18n::asr_span_incomplete(chunk.start as f64, chunk.end as f64),
+                None,
+            )?;
         }
 
-        Ok(self.settle_chunk(work, producer, i, chunk, force_lang, &report, map))
+        Ok(self.settle_chunk_with_commit(
+            work,
+            producer,
+            i,
+            chunk,
+            force_lang,
+            &report,
+            map,
+            !had_decode_error,
+        ))
     }
 
     fn stage_align_all(
@@ -2154,13 +2410,18 @@ impl<'a> Pipeline<'a> {
         work: &mut WorkStore,
     ) -> Result<AlignOutput, AsrError> {
         let mut all_words: Vec<WordToken> = Vec::new();
+        let mut protected: Vec<bool> = Vec::new();
         let mut preloaded: Vec<AlignRecord> = Vec::new();
         while preloaded.len() < asr.transcripts.len() {
             self.cancel.check()?;
             let idx = preloaded.len();
             match work.read_committed::<AlignRecord>(StageKey::align(idx)) {
-                Some(record) => preloaded.push(record),
-                None => break,
+                Some(record)
+                    if !record.tokens.is_empty() || asr.transcripts[idx].text.trim().is_empty() =>
+                {
+                    preloaded.push(record)
+                }
+                _ => break,
             }
         }
         let done = preloaded.len();
@@ -2205,12 +2466,15 @@ impl<'a> Pipeline<'a> {
         }
         for record in preloaded {
             self.cancel.check()?;
+            let flag = record.whole_span_fallback;
+            protected.extend(std::iter::repeat_n(flag, record.tokens.len()));
             all_words.extend(record.tokens.into_iter().map(|token| WordToken {
                 word: token.t,
                 start: token.s,
                 end: token.e,
             }));
         }
+        let mut align_limiter = StageWarningLimiter::new(AsrStage::Aligning);
         for (offset, seg) in asr.transcripts.iter().skip(done).enumerate() {
             let i = done + offset;
             self.cancel.check()?;
@@ -2235,6 +2499,7 @@ impl<'a> Pipeline<'a> {
             ));
 
             let mut segment_words = Vec::new();
+            let mut whole_span_fallback = false;
             if seg_dur < MIN_ALIGN_SEC || !has_alignable_word(&seg.text) {
                 trace_log(format!(
                     "align#{} degenerate chunk → whole-span fallback",
@@ -2257,6 +2522,7 @@ impl<'a> Pipeline<'a> {
                 let whole_file =
                     Self::span_is_whole_file(seg.start_sec, seg.end_sec, f64::from(conv.duration));
                 let wrote_tmp = map.is_some() || !whole_file;
+                let _cleanup = RemoveOnDrop(wrote_tmp.then(|| chunk_tmp.clone()));
                 let chunk_path = if let Some(m) = &map {
                     Self::build_compressed_chunk_wav(&conv.wav_path, m, &chunk_tmp)?;
                     chunk_tmp.as_path()
@@ -2272,54 +2538,98 @@ impl<'a> Pipeline<'a> {
                     conv.wav_path.as_path()
                 };
 
-                let result = aligner
-                    .align(
-                        AlignRequest {
-                            wav: chunk_path,
-                            text: &seg.text,
-                            language: &seg.language,
-                        },
-                        None,
-                    )
-                    .map_err(|e| {
-                        AsrError::AlignChunk(
-                            i + 1,
-                            format!("{seg_dur:.1}s"),
-                            e.message().to_string(),
-                        )
-                    })?;
-                trace_log(format!("align#{} ok words={}", i + 1, result.len()));
-
-                if wrote_tmp {
-                    let _ = std::fs::remove_file(chunk_path);
-                }
-
-                for AlignedToken {
-                    text,
-                    start_sec,
-                    end_sec,
-                } in result
-                {
-                    let word = text.trim();
-                    if word.is_empty() {
-                        continue;
+                self.cancel.check()?;
+                let aligned = aligner.align(
+                    AlignRequest {
+                        wav: chunk_path,
+                        text: &seg.text,
+                        language: &seg.language,
+                    },
+                    None,
+                );
+                self.cancel.check()?;
+                match aligned {
+                    Ok(result) => {
+                        trace_log(format!("align#{} ok words={}", i + 1, result.len()));
+                        for AlignedToken {
+                            text,
+                            start_sec,
+                            end_sec,
+                        } in result
+                        {
+                            let word = text.trim();
+                            if word.is_empty() {
+                                continue;
+                            }
+                            let (rel_s, rel_e) = match &map {
+                                Some(m) => (
+                                    m.map_start(start_sec) - seg.start_sec,
+                                    m.map_end(end_sec) - seg.start_sec,
+                                ),
+                                None => (start_sec, end_sec),
+                            };
+                            segment_words.push(timeline::place_aligned(
+                                word,
+                                seg.start_sec,
+                                rel_s,
+                                rel_e,
+                            ));
+                        }
+                        if segment_words.is_empty() && !seg.text.trim().is_empty() {
+                            whole_span_fallback = true;
+                            trace_log(format!(
+                                "align#{} returned no usable words → whole-span fallback",
+                                i + 1
+                            ));
+                            align_limiter.record(
+                                self,
+                                i,
+                                asr.transcripts.len(),
+                                i18n::align_chunk_fallback(seg.start_sec, seg.end_sec),
+                                None,
+                            )?;
+                            segment_words.push(timeline::place_whole(
+                                seg.text.trim(),
+                                seg.start_sec,
+                                seg.end_sec,
+                            ));
+                        }
                     }
-                    let (rel_s, rel_e) = match &map {
-                        Some(m) => (
-                            m.map_start(start_sec) - seg.start_sec,
-                            m.map_end(end_sec) - seg.start_sec,
-                        ),
-                        None => (start_sec, end_sec),
-                    };
-                    segment_words.push(timeline::place_aligned(word, seg.start_sec, rel_s, rel_e));
+                    Err(e) => {
+                        let msg = e.message().to_string();
+                        if is_gpu_fatal_error(&msg) {
+                            return Err(AsrError::AlignChunk(i + 1, format!("{seg_dur:.1}s"), msg));
+                        }
+                        whole_span_fallback = true;
+                        trace_log(format!(
+                            "align#{} failed ({msg}) → whole-span fallback",
+                            i + 1
+                        ));
+                        align_limiter.record(
+                            self,
+                            i,
+                            asr.transcripts.len(),
+                            i18n::align_chunk_fallback(seg.start_sec, seg.end_sec),
+                            Some(&msg),
+                        )?;
+                        let word = seg.text.trim();
+                        if !word.is_empty() {
+                            segment_words.push(timeline::place_whole(
+                                word,
+                                seg.start_sec,
+                                seg.end_sec,
+                            ));
+                        }
+                    }
                 }
             }
 
-            let restored = if self.settings.aligner_strips_punctuation() {
+            let restored = if !whole_span_fallback && self.settings.aligner_strips_punctuation() {
                 attach_transcript_punctuation(&seg.text, &segment_words)
             } else {
                 segment_words
             };
+            self.cancel.check()?;
             work.commit_bytes(
                 StageKey::align(i),
                 &AlignRecord {
@@ -2332,14 +2642,26 @@ impl<'a> Pipeline<'a> {
                             e: word.end,
                         })
                         .collect(),
+                    whole_span_fallback,
                 },
                 &producer,
             );
+            protected.extend(std::iter::repeat_n(whole_span_fallback, restored.len()));
             all_words.extend(restored);
             work.add_stage_ms(AsrStage::Aligning.key(), ms_of(seg_started));
         }
 
-        Ok(AlignOutput { words: all_words })
+        self.cancel.check()?;
+        align_limiter.finish(
+            self,
+            asr.transcripts.len(),
+            asr.transcripts.len(),
+            i18n::align_chunks_fallback_more,
+        )?;
+        Ok(AlignOutput {
+            words: all_words,
+            protected,
+        })
     }
 
     /// 精修二遍对齐：粗对齐只用来定词序和块归属，每块用原始音频切片和块内文本
@@ -2421,10 +2743,7 @@ impl<'a> Pipeline<'a> {
                     ));
                     use_rough = true;
                 }
-                Err(msg)
-                    if crate::engine::is_device_lost(&msg)
-                        || crate::engine::is_out_of_device_memory(&msg) =>
-                {
+                Err(msg) if is_gpu_fatal_error(&msg) => {
                     return Err(AsrError::AlignChunk(
                         bi + 1,
                         format!("{:.1}s", be - bs),
@@ -2579,7 +2898,8 @@ impl<'a> Pipeline<'a> {
             return Err(AsrError::EmptyAlignment);
         }
         work.add_stage_ms(AsrStage::Aligning.key(), ms_of(t));
-        Ok(AlignOutput { words })
+        let protected = vec![false; words.len()];
+        Ok(AlignOutput { words, protected })
     }
 
     /// 正文：断句后的句子文本按句末标点分行（一句一行），与字幕同源、同字符。
@@ -3552,6 +3872,231 @@ mod tests {
     }
 
     #[test]
+    fn refine_words_with_protected_keeps_fallback_outside_speech() {
+        let words = vec![
+            WordToken {
+                word: "fallback".into(),
+                start: 10.0,
+                end: 15.0,
+            },
+            WordToken {
+                word: "hallucination".into(),
+                start: 10.0,
+                end: 15.0,
+            },
+            WordToken {
+                word: "spanning".into(),
+                start: 0.0,
+                end: 10.0,
+            },
+            WordToken {
+                word: "speech".into(),
+                start: 20.2,
+                end: 21.0,
+            },
+        ];
+        let kept = Pipeline::refine_words_with_protected(
+            words,
+            &[(0.0, 2.0), (4.0, 6.0), (20.0, 22.0)],
+            &[true, false, true, false],
+        );
+        let texts: Vec<&str> = kept.iter().map(|w| w.word.as_str()).collect();
+        assert_eq!(texts, vec!["fallback", "spanning", "speech"]);
+        assert_eq!((kept[0].start, kept[0].end), (10.0, 15.0));
+        assert_eq!(
+            (kept[1].start, kept[1].end),
+            (0.0, 10.0),
+            "跨多个语音窗的兜底词不得被压缩进中点所在单个窗口"
+        );
+    }
+
+    #[test]
+    fn stage_warning_limiter_caps_detailed_warnings_and_summarizes() {
+        let updates = std::sync::Mutex::new(Vec::new());
+        let cancel = CancelToken::new();
+        let settings = Settings::default();
+        let sink = |u: StageUpdate| updates.lock().unwrap().push(u);
+        let provider = crate::engine::testing::FakeProvider::new("", Vec::new());
+        let pipeline = Pipeline::new(&settings, &provider, sink).with_cancel(&cancel);
+        let mut limiter = StageWarningLimiter::new(AsrStage::Transcribing);
+        for i in 0..5 {
+            limiter
+                .record(&pipeline, i, 5, format!("warn {i}"), Some("boom"))
+                .unwrap();
+        }
+        limiter
+            .finish(&pipeline, 5, 5, i18n::asr_chunks_skipped_more)
+            .unwrap();
+        drop(pipeline);
+        let list = updates.into_inner().unwrap();
+        assert_eq!(list.len(), 4, "3 条明细 + 1 条汇总");
+        assert_eq!(limiter.total, 5);
+        assert_eq!(limiter.suppressed, 2);
+        assert!(
+            list[3].warning.as_deref().unwrap_or("").contains('2'),
+            "汇总告警需包含被合并数量: {:?}",
+            list[3].warning
+        );
+    }
+
+    #[test]
+    fn repair_chunk_partial_and_total_split_errors_keep_usable_text_without_committing() {
+        struct ScriptedAsr {
+            calls: std::sync::atomic::AtomicUsize,
+            fail_both: bool,
+        }
+        impl AsrEngine for ScriptedAsr {
+            fn transcribe(&self, _req: TranscribeRequest<'_>) -> Result<Transcript, EngineError> {
+                let n = self
+                    .calls
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if self.fail_both || n == 0 {
+                    return Err(EngineError::new("bad audio span"));
+                }
+                Ok(ok_transcript("健康右半段"))
+            }
+        }
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "oneasr_repair_skip_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = Cleanup(dir.clone());
+        let master = dir.join("master.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&master, spec).unwrap();
+        for i in 0..(16_000 * 30) {
+            let s = ((i as f32 * 0.05).sin() * 4000.0) as i16;
+            w.write_sample(s).unwrap();
+        }
+        w.finalize().unwrap();
+        let conv = ConvertedAudio {
+            wav_path: master.clone(),
+            duration: 30.0,
+            work_dir: dir.clone(),
+            chunk_sec: 30.0,
+            owns_scratch: false,
+        };
+        let chunk = vad::Chunk {
+            start: 0.0,
+            end: 30.0,
+        };
+        let parent = Transcript {
+            text: "可用父文本".into(),
+            raw_output: "x ".repeat(200),
+            stop_reason: crate::engine::StopReason::MaxTokens,
+            words: None,
+            detected_language: None,
+        };
+        let settings = Settings::default();
+        let cancel = CancelToken::new();
+        let warnings = std::sync::Mutex::new(Vec::new());
+        let sink = |u: StageUpdate| {
+            if let Some(msg) = u.warning {
+                warnings.lock().unwrap().push(msg);
+            }
+        };
+        let provider = crate::engine::testing::FakeProvider::new("", Vec::new());
+        let pipeline = Pipeline::new(&settings, &provider, sink).with_cancel(&cancel);
+        let producer = Producer::default();
+
+        // 1. 左半段非致命失败，右半段健康：保留健康右半段，但不落盘 commit。
+        let mut work1 =
+            WorkStore::open(&dir, &master, crate::task::TaskKind::Transcribe, &settings).unwrap();
+        let asr_partial = ScriptedAsr {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            fail_both: false,
+        };
+        let mut lim1 = StageWarningLimiter::new(AsrStage::Transcribing);
+        let segs1 = pipeline
+            .repair_chunk(
+                &asr_partial,
+                &conv,
+                &mut work1,
+                &producer,
+                0,
+                1,
+                0,
+                0.0,
+                30.0,
+                &chunk,
+                "zh",
+                parent.clone(),
+                false,
+                &master,
+                None,
+                false,
+                &[],
+                &mut lim1,
+            )
+            .unwrap();
+        assert_eq!(segs1.len(), 1);
+        assert_eq!(segs1[0].text, "健康右半段");
+        assert!(
+            work1
+                .read_committed::<ChunkRecord>(StageKey::chunk(0))
+                .is_none(),
+            "切分丢过失败子段时不得持久化固化缺失"
+        );
+
+        // 2. 左右两半均非致命失败：保留可用的父文本，同样不落盘 commit。
+        let mut work2 =
+            WorkStore::open(&dir, &master, crate::task::TaskKind::Transcribe, &settings).unwrap();
+        let asr_total = ScriptedAsr {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            fail_both: true,
+        };
+        let mut lim2 = StageWarningLimiter::new(AsrStage::Transcribing);
+        let segs2 = pipeline
+            .repair_chunk(
+                &asr_total,
+                &conv,
+                &mut work2,
+                &producer,
+                0,
+                1,
+                0,
+                0.0,
+                30.0,
+                &chunk,
+                "zh",
+                parent,
+                false,
+                &master,
+                None,
+                false,
+                &[],
+                &mut lim2,
+            )
+            .unwrap();
+        assert_eq!(segs2.len(), 1);
+        assert_eq!(segs2[0].text, "可用父文本");
+        assert!(
+            work2
+                .read_committed::<ChunkRecord>(StageKey::chunk(0))
+                .is_none(),
+            "全部子段失败回落父文本时也不得固化缺失"
+        );
+        assert!(!warnings.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn subtitle_output_stem_distinguishes_transcription_from_matching() {
         let transcript = TranscriptInput::default();
         assert_eq!(output_stem("clip", None), "clip");
@@ -3624,6 +4169,7 @@ mod tests {
                             end: 1.0,
                         },
                     ],
+                    protected: vec![false; 2],
                 },
                 ProcessExportOptions::default(),
             )
