@@ -1,6 +1,9 @@
 use gpui_kit::AppContext as _;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestEventExt as _;
+use gpui_kit::{
+    InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, px,
+};
 
 use super::shared::*;
 use crate::app::subtitle_edit::SubtitleOpenRequest;
@@ -2521,6 +2524,520 @@ fn fullscreen_hud_exiting_passes_clicks_and_drops_focus(cx: &mut TestAppContext)
         app.update(cx, |app, cx| app.exit_preview_fullscreen(w, cx));
         w.render_frame(cx);
         assert!(!app.read(cx).preview_fullscreen());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn inline_preview_scrubber_sits_between_stage_and_transport_and_seeks_globally(
+    cx: &mut TestAppContext,
+) {
+    use crate::app::subtitle_style::LinkedVideo;
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "inline_scrub.srt",
+        "1\n00:00:00,000 --> 00:00:04,000\n第一句\n\n2\n00:01:00,000 --> 00:01:05,000\n第二句\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("clip.mp4"),
+                dimensions: Some((16, 9)),
+                duration_sec: Some(120.),
+                fps: Some(24.),
+            });
+            app.subtitle_style.timeline.view_start_ms = 0;
+            app.subtitle_style.timeline.view_len_ms = Some(10_000);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let stage = w.find("se-preview-frame").bounds();
+        let bar = w.find("se-preview-scrubber").bounds();
+        let clock = w.find("se-transport-clock").bounds();
+        assert!(
+            bar.top() >= stage.bottom() - px(0.5),
+            "进度条必须在视频舞台下方: bar={bar:?} stage={stage:?}"
+        );
+        assert!(
+            bar.bottom() <= clock.top() + px(0.5),
+            "进度条必须在播控栏上方: bar={bar:?} clock={clock:?}"
+        );
+        for (frac, expected) in [(0.25_f32, 30_000_u64), (0.5, 60_000), (0.999, 120_000)] {
+            let p = point(bar.left() + bar.size.width * frac, bar.center().y);
+            w.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: p,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            w.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: p,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            w.render_frame(cx);
+            assert!(
+                app.read(cx).style_state().position_ms.abs_diff(expected) < 500,
+                "frac={frac} 应按全片 120s 定位到 {expected}ms，实际 {}ms",
+                app.read(cx).style_state().position_ms
+            );
+            assert!(app.read(cx).style_state().scrub.is_none());
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn preview_scrub_drag_over_timeline_keeps_global_mapping(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::LinkedVideo;
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "scrub_source.srt",
+        "1\n00:00:00,000 --> 00:00:04,000\n第一句\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("clip.mp4"),
+                dimensions: Some((16, 9)),
+                duration_sec: Some(120.),
+                fps: Some(24.),
+            });
+            app.subtitle_style.timeline.view_start_ms = 0;
+            app.subtitle_style.timeline.view_len_ms = Some(10_000);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let bar = w.find("se-preview-scrubber").bounds();
+        let timeline = w.find("se-timeline").bounds();
+        let start = point(bar.left() + bar.size.width * 0.25, bar.center().y);
+        let drag_over_timeline = point(bar.left() + bar.size.width * 0.75, timeline.center().y);
+        w.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(app.read(cx).style_state().is_preview_scrubbing());
+        w.dispatch_event(
+            MouseMoveEvent {
+                position: drag_over_timeline,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        let mid_pos = app.read(cx).style_state().position_ms;
+        assert!(
+            mid_pos.abs_diff(90_000) < 1_000,
+            "拖到底部局部时间轴上方时仍必须按全片 120s 映射到 ~90s，实际 {mid_pos}ms"
+        );
+        w.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: drag_over_timeline,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(app.read(cx).style_state().scrub.is_none());
+        assert!(app.read(cx).style_state().position_ms.abs_diff(90_000) < 1_000);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn inline_preview_scrub_to_end_stops_instead_of_wrapping(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::LinkedVideo;
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "scrub_end.srt",
+        "1\n00:00:00,000 --> 00:00:06,000\n结尾\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("clip.mp4"),
+                dimensions: Some((16, 9)),
+                duration_sec: Some(6.),
+                fps: Some(24.),
+            });
+            app.subtitle_style.playing = true;
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let bar = w.find("se-preview-scrubber").bounds();
+        let start = point(bar.left() + bar.size.width * 0.25, bar.center().y);
+        let end = point(bar.right() + px(12.), bar.center().y);
+        w.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.dispatch_event(
+            MouseMoveEvent {
+                position: end,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: end,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.render_frame(cx);
+        assert_eq!(app.read(cx).style_state().position_ms, 6_000);
+        assert!(
+            !app.read(cx).style_state().playing,
+            "播放中拖到 100% 应停在结尾，不得绕回 0:00 重播"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn inline_preview_scrubber_disabled_when_empty_and_enabled_for_srt_only(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            cx.notify();
+        });
+        w.render_frame(cx);
+        let bar = w.find("se-preview-scrubber").bounds();
+        w.click("se-preview-scrubber", cx);
+        w.render_frame(cx);
+        assert_eq!(app.read(cx).style_state().position_ms, 0);
+        assert!(app.read(cx).style_state().scrub.is_none());
+        assert!(bar.size.height >= px(19.));
+
+        let dir = pin_data_root();
+        let srt = write_srt(
+            &dir,
+            "srt_only.srt",
+            "1\n00:00:00,000 --> 00:00:10,000\n纯字幕\n",
+        );
+        app.update(cx, |app, cx| {
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+        w.render_frame(cx);
+        let bar = w.find("se-preview-scrubber").bounds();
+        let mid = point(bar.left() + bar.size.width * 0.5, bar.center().y);
+        w.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: mid,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: mid,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.render_frame(cx);
+        assert!(
+            app.read(cx).style_state().position_ms.abs_diff(5_000) < 200,
+            "纯 SRT 有字幕时也应允许拖到 50%"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn inline_speed_popover_does_not_overlap_scrubber(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::LinkedVideo;
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "speed_pop.srt",
+        "1\n00:00:00,000 --> 00:00:10,000\n倍速\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("clip.mp4"),
+                dimensions: Some((16, 9)),
+                duration_sec: Some(10.),
+                fps: Some(24.),
+            });
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("se-speed-toggle", cx);
+        w.render_frame(cx);
+        let bar = w.find("se-preview-scrubber").bounds();
+        let pop = w.find("se-speed-popover").bounds();
+        assert!(
+            pop.bottom() <= bar.top() + px(0.5),
+            "普通模式倍速弹层不得压住进度条: pop={pop:?} bar={bar:?}"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn timeline_scrub_drag_over_preview_keeps_local_mapping(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::LinkedVideo;
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "timeline_over_preview.srt",
+        "1\n00:00:00,000 --> 00:00:04,000\n局部\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("clip.mp4"),
+                dimensions: Some((16, 9)),
+                duration_sec: Some(120.),
+                fps: Some(24.),
+            });
+            app.subtitle_style.timeline.view_start_ms = 0;
+            app.subtitle_style.timeline.view_len_ms = Some(10_000);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let timeline = w.find("se-timeline").bounds();
+        let bar = w.find("se-preview-scrubber").bounds();
+        let start = point(
+            timeline.left() + timeline.size.width * 0.2,
+            timeline.bottom() - px(24.),
+        );
+        let drag_to_preview = point(timeline.left() + timeline.size.width * 0.8, bar.center().y);
+        w.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(app.read(cx).style_state().is_timeline_scrubbing());
+        w.dispatch_event(
+            MouseMoveEvent {
+                position: drag_to_preview,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        let pos = app.read(cx).style_state().position_ms;
+        assert!(
+            pos <= 10_000 && pos.abs_diff(8_000) < 1_000,
+            "底部波形拖到预览条上方时必须保持局部 10s 映射，不得被 Preview 捕获抢走，实际 {pos}ms"
+        );
+        w.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: drag_to_preview,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(app.read(cx).style_state().scrub.is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn inline_preview_scrub_resumes_when_released_before_end_and_clears_hover(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::LinkedVideo;
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "scrub_resume.srt",
+        "1\n00:00:00,000 --> 00:00:10,000\n继续\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("clip.mp4"),
+                dimensions: Some((16, 9)),
+                duration_sec: Some(10.),
+                fps: Some(24.),
+            });
+            app.subtitle_style.playing = true;
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let bar = w.find("se-preview-scrubber").bounds();
+        let start = point(bar.left() + bar.size.width * 0.2, bar.center().y);
+        let mid = point(bar.left() + bar.size.width * 0.5, bar.center().y);
+        // 先悬停 20%，再拖到 50% 松手，松手后不得回跳到 20% 气泡
+        w.dispatch_event(
+            MouseMoveEvent {
+                position: start,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.dispatch_event(
+            MouseMoveEvent {
+                position: mid,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: mid,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(app.read(cx).style_state().position_ms.abs_diff(5_000) < 300);
+        assert!(
+            app.read(cx).style_state().playing,
+            "未拖到终点松手时应恢复播放"
+        );
+        assert!(
+            app.read(cx)
+                .style_state()
+                .preview_scrub_hover_x
+                .get()
+                .is_none(),
+            "松手后应清掉 hover 坐标，避免气泡回跳到拖动起点"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn entering_fullscreen_while_scrubbing_finishes_active_scrub(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::{LinkedVideo, ScrubSession, ScrubSource};
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "scrub_fs.srt",
+        "1\n00:00:00,000 --> 00:00:10,000\n全屏\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("clip.mp4"),
+                dimensions: Some((16, 9)),
+                duration_sec: Some(10.),
+                fps: Some(24.),
+            });
+            app.subtitle_style.scrub = Some(ScrubSession {
+                source: ScrubSource::Timeline,
+                resume: false,
+            });
+            app.subtitle_style.position_ms = 3_000;
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        let focus = app.read(cx).subtitle_focus.clone();
+        focus.focus(w, cx);
+        w.render_frame(cx);
+        w.key_down("f", false, cx);
+        w.render_frame(cx);
+        assert!(app.read(cx).preview_fullscreen());
+        assert!(
+            app.read(cx).style_state().scrub.is_none(),
+            "切换全屏前必须结束进行中的 scrub 会话，防止遗留 Timeline 拖动态"
+        );
     })
     .unwrap();
 }

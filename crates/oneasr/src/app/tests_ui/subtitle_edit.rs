@@ -3373,7 +3373,10 @@ fn subtitle_close_clears_doc_and_media_with_confirm(cx: &mut TestAppContext) {
                 fps: None,
             });
             app.subtitle_style.playing = true;
-            app.subtitle_style.scrub = Some((0, false));
+            app.subtitle_style.scrub = Some(crate::app::subtitle_style::ScrubSession {
+                source: crate::app::subtitle_style::ScrubSource::Timeline,
+                resume: false,
+            });
         });
     });
     let handle = open_sized_window(cx, &app, 1360., 760.);
@@ -3460,7 +3463,10 @@ fn unlink_video_buttons_clear_preview_media(cx: &mut TestAppContext) {
                 fps: Some(24.),
             });
             app.subtitle_style.playing = true;
-            app.subtitle_style.scrub = Some((0, false));
+            app.subtitle_style.scrub = Some(crate::app::subtitle_style::ScrubSession {
+                source: crate::app::subtitle_style::ScrubSource::Timeline,
+                resume: false,
+            });
             app.subtitle_style.position_ms = 900;
             app.subtitle_style.frame_error = true;
         });

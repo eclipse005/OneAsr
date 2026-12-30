@@ -22,8 +22,8 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::app::subtitle_style::{
-    CapsState, StyleColorKind, StyleSliderKind, StyleToggleKind, format_transport_clock,
-    fullscreen_scrub_ms,
+    CapsState, ScrubSession, ScrubSource, StyleColorKind, StyleSliderKind, StyleToggleKind,
+    cue_coverage_runs, format_scrub_tip, format_transport_clock, fullscreen_scrub_ms,
 };
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{ink, motion};
@@ -34,6 +34,8 @@ use crate::ui::btn;
 use oneasr_core::i18n::ui_lang;
 
 pub(crate) const PANEL_W: f32 = 300.0;
+/// 普通预览底部全局进度条行高（倍速浮层要避开它）。
+const INLINE_SCRUBBER_H: f32 = 20.0;
 /// 全屏预览底部进度条行高（倍速浮层要避开它）。
 const FULLSCREEN_SCRUBBER_H: f32 = 22.0;
 /// 播控栏行高（倍速浮层按控件垂直居中算抬升量）。
@@ -418,9 +420,11 @@ pub(super) fn preview(
 ) -> AnyElement {
     let ink = ink(cx);
     let name = video_name(app);
+    let capture_view = cx.entity();
     div()
         .id("se-preview-card")
         .test_support()
+        .relative()
         .h_full()
         .min_w_0()
         .flex()
@@ -428,6 +432,17 @@ pub(super) fn preview(
         .bg(ink.surface)
         .border_r_1()
         .border_color(ink.border)
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    register_preview_scrub_capture(window, capture_view.clone());
+                },
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        )
         .child(
             div()
                 .flex()
@@ -471,7 +486,21 @@ pub(super) fn preview(
                 }),
         )
         .child(preview_stage(app, cx))
-        .child(transport_controls(app, false, layout, true, window, cx))
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .bg(ink.surface)
+                .child(preview_scrubber(
+                    app,
+                    ScrubberSurface::Inline,
+                    true,
+                    window,
+                    cx,
+                ))
+                .child(transport_controls(app, false, layout, true, window, cx)),
+        )
         .into_any_element()
 }
 
@@ -1169,13 +1198,14 @@ fn speed_popover(
     let margin = px(8.);
     let max_x = (window.viewport_size().width - px(CAPSULE_W) - margin).max(margin);
     let x = (trigger.center().x - px(CAPSULE_W * 0.5)).clamp(margin, max_x);
-    // 全屏时播控条上方还有 22px 进度条，且倍速按钮在 42px 播控行里垂直居中：
+    // 播控条上方常驻进度条（普通 20px / 全屏 22px），且倍速按钮在 42px 播控行里垂直居中：
     // 把胶囊抬过进度条整行，避免盖住可拖动的滑块轨道。
-    let lift = if fullscreen {
-        px(FULLSCREEN_SCRUBBER_H + (TRANSPORT_ROW_H - TRANSPORT_ICON) * 0.5)
+    let scrubber_h = if fullscreen {
+        FULLSCREEN_SCRUBBER_H
     } else {
-        px(0.)
+        INLINE_SCRUBBER_H
     };
+    let lift = px(scrubber_h + (TRANSPORT_ROW_H - TRANSPORT_ICON) * 0.5);
     let attach = Bounds::new(point(x, trigger.top() - lift), size(px(0.), px(0.)));
 
     let segments: Vec<AnyElement> = SPEEDS
@@ -1277,58 +1307,171 @@ fn speed_popover(
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScrubberSurface {
+    Inline,
+    Fullscreen,
+}
+
 fn scrub_to(app: &mut OneAsrApp, x: Pixels, cx: &mut Context<OneAsrApp>) {
-    let (left, width) = app.style_state().fs_scrub_bounds.get();
+    let (left, width) = app.style_state().preview_scrub_bounds.get();
+    let rel_x = (f32::from(x) - left).clamp(0., width.max(0.));
+    app.subtitle_style.preview_scrub_hover_x.set(Some(rel_x));
     app.subtitle_style.suppress_karaoke = false;
     app.subtitle_style.position_ms =
         fullscreen_scrub_ms(x.into(), left, width, app.transport_duration());
     app.schedule_frame(cx);
-    app.bump_fullscreen_hud(cx);
+    if app.preview_fullscreen() {
+        app.bump_fullscreen_hud(cx);
+    }
     cx.notify();
     cx.stop_propagation();
 }
+
 fn end_scrub(
     app: &mut OneAsrApp,
     _: &MouseUpEvent,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) {
-    if app.style_state().scrub.is_some() {
+    if app.style_state().is_preview_scrubbing() {
+        let was_fullscreen = app.preview_fullscreen();
         app.finish_scrub(window, cx);
-        app.bump_fullscreen_hud(cx);
+        if was_fullscreen {
+            app.bump_fullscreen_hud(cx);
+        }
         cx.stop_propagation();
     }
 }
-fn fullscreen_scrubber(
+
+fn preview_scrubber(
     app: &OneAsrApp,
+    surface: ScrubberSurface,
     interactive: bool,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let ink = ink(cx);
-    let bounds = app.style_state().fs_scrub_bounds.clone();
+    let state = app.style_state();
+    let bounds = state.preview_scrub_bounds.clone();
     let duration_ms = app.transport_duration();
-    let fraction = (app.style_state().position_ms as f32 / duration_ms.max(1) as f32).min(1.);
-    let hover = window.use_keyed_state("se-fs-scrub-thumb-hover", cx, |_, _| Cell::new(false));
-    let hovered = interactive && hover.read(cx).get();
-    let scrubbing = interactive && app.style_state().scrub.is_some();
-    let target_d = if hovered || scrubbing { 14.0 } else { 10.0 };
+    let enabled = duration_ms > 0;
+    let fraction = (state.position_ms as f32 / duration_ms.max(1) as f32).min(1.);
+    let (el_id, spring_id, height) = match surface {
+        ScrubberSurface::Inline => (
+            "se-preview-scrubber",
+            "se-preview-scrub-thumb",
+            INLINE_SCRUBBER_H,
+        ),
+        ScrubberSurface::Fullscreen => {
+            ("se-fs-scrubber", "se-fs-scrub-thumb", FULLSCREEN_SCRUBBER_H)
+        }
+    };
+    let hover_x_state = state.preview_scrub_hover_x.clone();
+    let hover_x = if interactive && enabled {
+        hover_x_state.get()
+    } else {
+        None
+    };
+    let scrubbing = interactive && enabled && state.is_preview_scrubbing();
+    let target_d = if hover_x.is_some() || scrubbing {
+        14.0
+    } else {
+        10.0
+    };
     // 官方 spring 自带 reduce-motion 落位与静止零帧；直径变化只改绝对定位绘制，不占布局。
     let thumb_d = spring(
-        "se-fs-scrub-thumb",
+        spring_id,
         px(target_d),
         motion::spring_control(cx),
         window,
         cx,
     );
     let d = f32::from(thumb_d);
-    let track_center_y = 9.0 + 2.0;
+    let track_h = 4.0;
+    let track_top = (height - track_h) * 0.5;
+    let track_center_y = height * 0.5;
+    let coverage = if enabled {
+        app.subtitle_state()
+            .map(|doc| {
+                cue_coverage_runs(
+                    doc.doc.cues().iter().map(|c| (c.start_ms, c.end_ms)),
+                    duration_ms,
+                    160,
+                )
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
 
-    let base = div()
+    let track_bg = if enabled {
+        ink.fg.alpha(0.14)
+    } else {
+        ink.fg.alpha(0.08)
+    };
+    let mut track = div()
+        .absolute()
+        .top(px(track_top))
+        .w_full()
+        .h(px(track_h))
+        .rounded_full()
+        .overflow_hidden()
+        .bg(track_bg);
+    for (s, e) in coverage {
+        track = track.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative(s))
+                .w(relative((e - s).max(0.002)))
+                .bg(ink.fg.alpha(0.20)),
+        );
+    }
+    if enabled {
+        track = track.child(
+            div()
+                .relative()
+                .h_full()
+                .w(relative(fraction))
+                .rounded_full()
+                .bg(ink.accent),
+        );
+    }
+
+    let (_, track_w) = bounds.get();
+    let tip = if interactive
+        && enabled
+        && !state.speed_popover_open
+        && (scrubbing || hover_x.is_some())
+    {
+        let (tip_ms, raw_x) = if scrubbing {
+            (state.position_ms, fraction * track_w)
+        } else {
+            let hx = hover_x.unwrap_or(0.).clamp(0., track_w.max(0.));
+            let ms = if track_w > 0. {
+                fullscreen_scrub_ms(hx, 0., track_w, duration_ms)
+            } else {
+                state.position_ms
+            };
+            (ms, hx)
+        };
+        let text = format_scrub_tip(tip_ms, scrubbing);
+        let est_w = (text.len() as f32 * 7.5 + 16.0).max(46.0);
+        let left = (raw_x - est_w * 0.5).clamp(0., (track_w - est_w).max(0.));
+        Some((text, left, est_w))
+    } else {
+        None
+    };
+
+    let mut base = div()
         .relative()
-        .h(px(FULLSCREEN_SCRUBBER_H))
+        .h(px(height))
         .mx(px(space::S3))
-        .child(
+        .child(track);
+    if interactive {
+        base = base.child(
             canvas(
                 move |b, _, _| bounds.set((b.origin.x.into(), b.size.width.into())),
                 |_, _, _, _| {},
@@ -1336,24 +1479,10 @@ fn fullscreen_scrubber(
             .absolute()
             .inset_0()
             .size_full(),
-        )
-        .child(
-            div()
-                .absolute()
-                .top(px(9.))
-                .w_full()
-                .h(px(4.))
-                .rounded_full()
-                .bg(ink.fg.alpha(0.22))
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(fraction))
-                        .rounded_full()
-                        .bg(ink.accent),
-                ),
-        )
-        .child(
+        );
+    }
+    if enabled {
+        base = base.child(
             div()
                 .absolute()
                 .top(px(track_center_y - d * 0.5))
@@ -1363,34 +1492,84 @@ fn fullscreen_scrubber(
                 .rounded_full()
                 .bg(ink.accent),
         );
+    }
+    if let Some((text, left, est_w)) = tip {
+        base = base.child(
+            div()
+                .absolute()
+                .bottom(px(height + 2.))
+                .left(px(left))
+                .min_w(px(est_w))
+                .h(px(22.))
+                .px(px(space::S2))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(radius::CONTROL))
+                .bg(ink.raised)
+                .border_1()
+                .border_color(ink.border)
+                .shadow_sm()
+                .text_size(px(fs::META))
+                .text_color(ink.fg)
+                .whitespace_nowrap()
+                .font_features(crate::design::tabular())
+                .child(text),
+        );
+    }
 
     if !interactive {
         return base.into_any_element();
     }
 
-    let hover_for_cb = hover.clone();
-    base.id("se-fs-scrubber")
+    let hover_for_cb = state.preview_scrub_hover_x.clone();
+    let hover_for_move = state.preview_scrub_hover_x.clone();
+    let bounds_for_move = state.preview_scrub_bounds.clone();
+    let entity = cx.entity_id();
+    let is_inline = surface == ScrubberSurface::Inline;
+    base.id(el_id)
         .test_support()
         .aria_label(t(L::SE_FS_PROGRESS))
-        .when(duration_ms > 0, |el| el.cursor_ew_resize())
+        .when(enabled, |el| el.cursor_ew_resize())
         .on_hover(move |is_hover, _, cx| {
-            hover_for_cb.update(cx, |cell, _| cell.set(*is_hover));
+            if !*is_hover && hover_for_cb.get().is_some() {
+                hover_for_cb.set(None);
+                cx.notify(entity);
+            }
         })
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, e: &MouseDownEvent, _, cx| {
+            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                 if this.transport_duration() == 0 {
+                    return;
+                }
+                if is_inline && !this.commit_and_focus_subtitles(window, cx) {
+                    cx.stop_propagation();
                     return;
                 }
                 let resume = this.style_state().playing;
                 this.stop_preview();
-                this.subtitle_style.scrub = Some((this.style_state().position_ms, resume));
+                this.subtitle_style.scrub = Some(ScrubSession {
+                    source: ScrubSource::Preview,
+                    resume,
+                });
                 scrub_to(this, e.position.x, cx);
             }),
         )
-        .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-            if this.style_state().scrub.is_some() && e.pressed_button == Some(MouseButton::Left) {
+        .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+            let (left, width) = bounds_for_move.get();
+            let rel_x = (f32::from(e.position.x) - left).clamp(0., width.max(0.));
+            if this.style_state().is_preview_scrubbing()
+                && e.pressed_button == Some(MouseButton::Left)
+            {
+                hover_for_move.set(Some(rel_x));
                 scrub_to(this, e.position.x, cx);
+            } else if this.transport_duration() > 0 {
+                let prev = hover_for_move.get();
+                if prev.is_none_or(|p| (p - rel_x).abs() > 0.5) {
+                    hover_for_move.set(Some(rel_x));
+                    cx.notify();
+                }
             }
         }))
         .on_mouse_up(MouseButton::Left, cx.listener(end_scrub))
@@ -1398,9 +1577,9 @@ fn fullscreen_scrubber(
         .into_any_element()
 }
 
-/// 全屏进度条拖动时的窗口级捕获：指针拖出窗口、在外面松手也要收尾，
-/// 不能把 `scrub` 留成 `Some(...)`。
-fn register_fullscreen_scrub_capture(window: &mut Window, view: Entity<OneAsrApp>) {
+/// 预览进度条拖动时的窗口级捕获：指针拖出控件或拖出窗口松手也要收尾，
+/// 并且只处理 `ScrubSource::Preview`，绝不抢占底部局部波形时间轴的拖动。
+fn register_preview_scrub_capture(window: &mut Window, view: Entity<OneAsrApp>) {
     window.on_mouse_event({
         let view = view.clone();
         move |event: &MouseMoveEvent, phase, window, cx| {
@@ -1408,14 +1587,17 @@ fn register_fullscreen_scrub_capture(window: &mut Window, view: Entity<OneAsrApp
                 return;
             }
             view.update(cx, |this, cx| {
-                if this.style_state().scrub.is_none() {
+                if !this.style_state().is_preview_scrubbing() {
                     return;
                 }
                 if event.pressed_button == Some(MouseButton::Left) {
                     scrub_to(this, event.position.x, cx);
                 } else {
+                    let was_fullscreen = this.preview_fullscreen();
                     this.finish_scrub(window, cx);
-                    this.bump_fullscreen_hud(cx);
+                    if was_fullscreen {
+                        this.bump_fullscreen_hud(cx);
+                    }
                     cx.stop_propagation();
                 }
             });
@@ -1426,9 +1608,12 @@ fn register_fullscreen_scrub_capture(window: &mut Window, view: Entity<OneAsrApp
             return;
         }
         view.update(cx, |this, cx| {
-            if this.style_state().scrub.is_some() {
+            if this.style_state().is_preview_scrubbing() {
+                let was_fullscreen = this.preview_fullscreen();
                 this.finish_scrub(window, cx);
-                this.bump_fullscreen_hud(cx);
+                if was_fullscreen {
+                    this.bump_fullscreen_hud(cx);
+                }
                 cx.stop_propagation();
             }
         });
@@ -1507,7 +1692,13 @@ pub(crate) fn fullscreen_preview(
             .bottom(bottom_offset)
             .opacity(bottom_sample.progress.clamp(0.0, 1.0))
             .flex_col()
-            .child(fullscreen_scrubber(app, hud_visible, window, cx))
+            .child(preview_scrubber(
+                app,
+                ScrubberSurface::Fullscreen,
+                hud_visible,
+                window,
+                cx,
+            ))
             .child(transport_controls(
                 app,
                 true,
@@ -1532,7 +1723,7 @@ pub(crate) fn fullscreen_preview(
         // 独立上下文，避免 main.rs 绑给 SubtitleEdit 的 Up/Down 行选择劫持全屏音量快捷键。
         .key_context("SubtitleFullscreen")
         .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
-            if this.style_state().scrub.is_some() {
+            if this.style_state().is_preview_scrubbing() {
                 if e.pressed_button == Some(MouseButton::Left) {
                     scrub_to(this, e.position.x, cx);
                 } else {
@@ -1572,7 +1763,7 @@ pub(crate) fn fullscreen_preview(
             canvas(
                 |_, _, _| {},
                 move |_, _, window, _| {
-                    register_fullscreen_scrub_capture(window, capture_view.clone());
+                    register_preview_scrub_capture(window, capture_view.clone());
                 },
             )
             .absolute()

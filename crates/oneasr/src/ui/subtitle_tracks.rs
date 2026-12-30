@@ -5,7 +5,10 @@ use crate::app::subtitle_timeline::{
     CueDragKind, MiddleDragAxis, PanDragState, TimelineSpan, visible_cue_indices,
 };
 use crate::app::subtitle_waveform::WaveSample;
-use crate::app::{OneAsrApp, subtitle_style::format_clock};
+use crate::app::{
+    OneAsrApp,
+    subtitle_style::{ScrubSession, ScrubSource, format_clock},
+};
 use crate::design::{
     ink,
     tokens::{fs, radius, space},
@@ -526,7 +529,7 @@ fn on_timeline_drag_move(
         on_cue_drag_move(this, event, cx, interaction);
         return;
     }
-    if this.subtitle_style.scrub.is_some() {
+    if this.subtitle_style.is_timeline_scrubbing() {
         on_scrub_drag_move(this, event, window, cx, interaction);
     }
 }
@@ -684,7 +687,7 @@ fn on_timeline_drag_up(
         cx.stop_propagation();
         return;
     }
-    if this.subtitle_style.scrub.is_some() {
+    if this.subtitle_style.is_timeline_scrubbing() {
         interaction.drag_repaint_pending.set(false);
         this.finish_scrub(window, cx);
         cx.stop_propagation();
@@ -1244,7 +1247,10 @@ pub(super) fn tracks(
                 let origin = f32::from(bounds.origin.x);
                 let w = f32::from(bounds.size.width).max(1.);
                 let span = this.subtitle_style.timeline.resolved_span(duration);
-                this.subtitle_style.scrub = Some((now, resume));
+                this.subtitle_style.scrub = Some(ScrubSession {
+                    source: ScrubSource::Timeline,
+                    resume,
+                });
                 this.subtitle_style.suppress_karaoke = false;
                 this.subtitle_style.position_ms = span.time((f32::from(e.position.x) - origin) / w);
                 this.schedule_frame(cx);

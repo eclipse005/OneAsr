@@ -242,6 +242,97 @@ impl SubtitleStyleState {
         self.font_suggest.close();
     }
 }
+/// 拖动进度条的发起源：防止预览全片进度条与底部局部波形时间轴在共享窗口级
+/// 鼠标捕获时互相抢映射。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScrubSource {
+    Preview,
+    Timeline,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScrubSession {
+    pub(crate) source: ScrubSource,
+    pub(crate) resume: bool,
+}
+
+/// 逻辑播放头可以停在 `duration` 终点，但 FFmpeg `-ss <duration>` 往往没有
+/// 可解码帧；静帧抽取位置需钳到末帧附近，避免终点报 `frame_error` 并卡在旧画面。
+pub(crate) fn frame_extract_ms(
+    position_ms: u64,
+    duration_sec: Option<f64>,
+    fps: Option<f64>,
+) -> u64 {
+    let Some(dur_sec) = duration_sec.filter(|d| d.is_finite() && *d > 0.) else {
+        return position_ms;
+    };
+    let dur_ms = (dur_sec * 1_000.0).round() as u64;
+    let step = frame_step_ms(fps).max(1);
+    position_ms.min(dur_ms.saturating_sub(step))
+}
+
+pub(crate) fn format_scrub_tip(ms: u64, show_millis: bool) -> String {
+    let total_secs = ms / 1000;
+    let hours = total_secs / 3600;
+    let mins = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    let millis = ms % 1000;
+    if hours > 0 {
+        if show_millis {
+            format!("{hours}:{mins:02}:{secs:02}.{millis:03}")
+        } else {
+            format!("{hours}:{mins:02}:{secs:02}")
+        }
+    } else if show_millis {
+        format!("{mins}:{secs:02}.{millis:03}")
+    } else {
+        format!("{mins}:{secs:02}")
+    }
+}
+
+/// 将字幕区间按固定桶数聚合成归一化 `[start, end]` 连续段，避免长视频上千条字幕
+/// 逐条画 tick 糊成一片，同时清晰显现大段无字幕空隙。
+pub(crate) fn cue_coverage_runs(
+    cues: impl IntoIterator<Item = (u64, u64)>,
+    duration_ms: u64,
+    max_buckets: usize,
+) -> Vec<(f32, f32)> {
+    if duration_ms == 0 || max_buckets == 0 {
+        return Vec::new();
+    }
+    let mut occupied = vec![false; max_buckets];
+    let dur = duration_ms as f64;
+    let n = max_buckets as f64;
+    for (s, e) in cues {
+        if e <= s || s >= duration_ms {
+            continue;
+        }
+        let s_clamped = s.min(duration_ms) as f64;
+        let e_clamped = e.min(duration_ms) as f64;
+        let b0 = ((s_clamped / dur) * n).floor() as usize;
+        let b1 = ((e_clamped / dur) * n).ceil() as usize;
+        let lo = b0.min(max_buckets - 1);
+        let hi = b1.max(lo + 1).min(max_buckets);
+        for slot in &mut occupied[lo..hi] {
+            *slot = true;
+        }
+    }
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < max_buckets {
+        if !occupied[i] {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < max_buckets && occupied[i] {
+            i += 1;
+        }
+        runs.push((start as f32 / n as f32, i as f32 / n as f32));
+    }
+    runs
+}
+
 pub(crate) struct SubtitleStyleState {
     pub(crate) prefs: oneasr_core::subtitle::ui_prefs::PresetUiPrefs,
     pub(crate) gallery: bool,
@@ -279,7 +370,7 @@ pub(crate) struct SubtitleStyleState {
     pub(crate) selection_playback: Option<(u64, u64)>,
     /// 整组拖动时被拖的条目下标（连续选区）；空表示单条拖动。
     pub(crate) drag_group: Vec<usize>,
-    pub(crate) scrub: Option<(u64, bool)>,
+    pub(crate) scrub: Option<ScrubSession>,
     stream: Option<VideoFrameStream>,
     pub(crate) fullscreen_preview: bool,
     /// 仅当影院模式主动切入原生全屏时，退出才负责还原。
@@ -288,7 +379,8 @@ pub(crate) struct SubtitleStyleState {
     pub(crate) fullscreen_hud_pinned: bool,
     fullscreen_hud_hovered: bool,
     fullscreen_hud_gen: u64,
-    pub(crate) fs_scrub_bounds: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    pub(crate) preview_scrub_bounds: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    pub(crate) preview_scrub_hover_x: std::rc::Rc<std::cell::Cell<Option<f32>>>,
     pub(crate) speed_popover_open: bool,
     pub(crate) speed_trigger_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub(crate) preview_max_width: u32,
@@ -311,6 +403,13 @@ impl SubtitleStyleState {
     #[cfg(test)]
     pub(crate) fn preview_frame_gen(&self) -> u64 {
         self.frame_gen
+    }
+    pub(crate) fn is_preview_scrubbing(&self) -> bool {
+        self.scrub.is_some_and(|s| s.source == ScrubSource::Preview)
+    }
+    pub(crate) fn is_timeline_scrubbing(&self) -> bool {
+        self.scrub
+            .is_some_and(|s| s.source == ScrubSource::Timeline)
     }
     pub(crate) fn audio_only(&self) -> bool {
         self.video
@@ -359,7 +458,8 @@ impl Default for SubtitleStyleState {
             fullscreen_hud_pinned: false,
             fullscreen_hud_hovered: false,
             fullscreen_hud_gen: 0,
-            fs_scrub_bounds: Default::default(),
+            preview_scrub_bounds: Default::default(),
+            preview_scrub_hover_x: Default::default(),
             speed_popover_open: false,
             speed_trigger_bounds: Default::default(),
             preview_max_width: PREVIEW_MAX_WIDTH,
@@ -711,6 +811,10 @@ impl OneAsrApp {
         }
         if self.subtitle.is_none() && self.subtitle_style.video.is_none() {
             return;
+        }
+        // 切换全屏前先收尾当前 scrub，防止 Timeline 会话被遗留或 Preview 坐标系突变。
+        if self.subtitle_style.scrub.is_some() {
+            self.finish_scrub(window, cx);
         }
         self.sync_native_fullscreen_exit(window);
         let s = &mut self.subtitle_style;
@@ -1688,6 +1792,7 @@ impl OneAsrApp {
         let state = &mut self.subtitle_style;
         state.audio.clear();
         state.scrub = None;
+        state.preview_scrub_hover_x.set(None);
         state.speed_popover_open = false;
         state.timeline.reset();
         state.media_gen = state.media_gen.wrapping_add(1);
@@ -1859,7 +1964,17 @@ impl OneAsrApp {
             .and_then(|doc| doc.highlight_range(cue, now))
     }
 
-    pub(crate) fn seek_to_ms(&mut self, ms: i64, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn seek_to_ms(&mut self, ms: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.seek_to_ms_inner(ms, true, window, cx);
+    }
+
+    fn seek_to_ms_inner(
+        &mut self,
+        ms: i64,
+        schedule_frame: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.subtitle_style.suppress_karaoke = false;
         let duration = self
             .subtitle_style
@@ -1893,7 +2008,9 @@ impl OneAsrApp {
             self.subtitle_scroll
                 .scroll_to_item(ix, ScrollStrategy::Center);
         }
-        self.schedule_frame_now(cx);
+        if schedule_frame {
+            self.schedule_frame_now(cx);
+        }
         cx.notify();
     }
 
@@ -1948,6 +2065,7 @@ impl OneAsrApp {
         state.stream = None;
         state.audio.pause();
         state.scrub = None;
+        state.preview_scrub_hover_x.set(None);
         state.timeline.pan_drag = None;
         state.timeline.wave_resize_drag = None;
         state.timeline.middle_drag = None;
@@ -1958,9 +2076,22 @@ impl OneAsrApp {
     }
 
     pub(crate) fn finish_scrub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, resume)) = self.subtitle_style.scrub.take() {
-            self.seek_to_ms(self.subtitle_style.position_ms as i64, window, cx);
-            if resume {
+        if let Some(session) = self.subtitle_style.scrub.take() {
+            self.subtitle_style.preview_scrub_hover_x.set(None);
+            let end = self.transport_duration();
+            // 播放中直接拖到终点时停在最后一帧，避免 toggle_play 又从 0:00 重播；
+            // 若拖动期间已手动开播（!playing 为假），不再反向调用 toggle_play 停播；
+            // 确认恢复播放时跳过中间静帧抽取，由 toggle_play 直接建立播放流。
+            let will_resume = session.resume
+                && !self.subtitle_style.playing
+                && self.subtitle_style.position_ms < end;
+            self.seek_to_ms_inner(
+                self.subtitle_style.position_ms as i64,
+                !will_resume,
+                window,
+                cx,
+            );
+            if will_resume {
                 self.toggle_play(cx);
             }
         }
@@ -3018,7 +3149,9 @@ impl OneAsrApp {
             self.subtitle_style.stream = Some(VideoFrameStream::new(receiver));
             return;
         }
-        let at_sec = self.subtitle_style.position_ms as f64 / 1_000.0;
+        let at_sec = frame_extract_ms(self.subtitle_style.position_ms, link.duration_sec, link.fps)
+            as f64
+            / 1_000.0;
         self.subtitle_style.frame_loading = true;
         self.subtitle_style.frame_error = false;
         let tx = self.tx.clone();
@@ -3439,9 +3572,10 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        FontGroup, FontGroupEntry, alpha_of_pct, burn_output_name, clamp_position, cue_ix_at,
-        font_child_index_for_flat, font_match_score, format_clock, format_transport_clock,
-        fullscreen_scrub_ms, hsla_of, neighbor_cue_start, opacity_pct, rgba_of,
+        FontGroup, FontGroupEntry, alpha_of_pct, burn_output_name, clamp_position,
+        cue_coverage_runs, cue_ix_at, font_child_index_for_flat, font_match_score, format_clock,
+        format_scrub_tip, format_transport_clock, frame_extract_ms, fullscreen_scrub_ms, hsla_of,
+        neighbor_cue_start, opacity_pct, rgba_of,
     };
     use oneasr_core::subtitle::styled::Rgba8;
 
@@ -3489,6 +3623,35 @@ mod tests {
         }
         assert_eq!(fullscreen_scrub_ms(60., f32::NEG_INFINITY, 100., 1000), 0);
         assert_eq!(fullscreen_scrub_ms(60., 10., 100., 0), 0);
+    }
+
+    #[test]
+    fn format_scrub_tip_switches_precision_and_hours() {
+        assert_eq!(format_scrub_tip(4_500, false), "0:04");
+        assert_eq!(format_scrub_tip(4_500, true), "0:04.500");
+        assert_eq!(format_scrub_tip(283_509, false), "4:43");
+        assert_eq!(format_scrub_tip(283_509, true), "4:43.509");
+        assert_eq!(format_scrub_tip(3_661_042, false), "1:01:01");
+        assert_eq!(format_scrub_tip(3_661_042, true), "1:01:01.042");
+    }
+
+    #[test]
+    fn cue_coverage_runs_merges_adjacent_and_preserves_gaps() {
+        let runs = cue_coverage_runs([(0, 1000), (1000, 2000), (8000, 9000)], 10_000, 10);
+        assert_eq!(runs, vec![(0.0, 0.2), (0.8, 0.9)]);
+        assert!(cue_coverage_runs([(0, 1000)], 0, 10).is_empty());
+        assert!(cue_coverage_runs([], 10_000, 10).is_empty());
+        // 极短有效字幕仍应落在至少 1 格里而不是彻底消失
+        let tiny = cue_coverage_runs([(100, 105)], 100_000, 100);
+        assert_eq!(tiny.len(), 1);
+    }
+
+    #[test]
+    fn frame_extract_ms_clamps_before_video_end() {
+        assert_eq!(frame_extract_ms(6_000, Some(6.0), Some(25.0)), 5_960);
+        assert_eq!(frame_extract_ms(3_000, Some(6.0), Some(25.0)), 3_000);
+        assert_eq!(frame_extract_ms(10, Some(0.01), Some(25.0)), 0);
+        assert_eq!(frame_extract_ms(6_000, None, Some(25.0)), 6_000);
     }
     fn cue(start_ms: u64, end_ms: u64) -> oneasr_core::Cue {
         oneasr_core::Cue {
