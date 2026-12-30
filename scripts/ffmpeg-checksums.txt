@@ -9,10 +9,10 @@
 # 表现为 `curl: (3) URL using bad/illegal format`。现在两个脚本都要求整行
 # 匹配 `# base-url <https://…>`，多一个字符就报错而不是悄悄取错。
 #
-# base-url https://github.com/eclipse005/oneasr-ffmpeg/releases/download/7.1.2-gpl
+# base-url https://github.com/eclipse005/oneasr-ffmpeg/releases/download/7.1.2-r2-gpl
 #
 # 来源是本项目的 FFmpeg 构建仓库 `eclipse005/oneasr-ffmpeg` 的**版本化 tag**
-# （7.1.2-gpl 统一 GPL 预编译构建），而不是本仓库的 release：打包时直接下该
+# （7.1.2-r2-gpl 统一 GPL 预编译构建，含平台 H.264 硬件编码与 pad 滤镜），而不是本仓库的 release：打包时直接下该
 # release 归档、解压出需要的那枚可执行文件，不重编译、不二次下载。GPL 许可文本
 # 随产物分发：仓库根 `licenses/FFMPEG-GPLv2.txt`（取自官方 FFmpeg 7.1.2 源码的
 # COPYING.GPLv2），打包时与一份由本文件 base-url 推导的来源说明一并放进产物的
@@ -35,15 +35,15 @@
 # 换 ffmpeg 版本的做法：改上面这行 base-url 里的 tag，再跑
 # `python3 scripts/verify-ffmpeg-manifest.py --print-manifest` 重写下面的哈希。
 #
-# ffmpeg 版本：7.1.2-gpl（统一 GPL 预编译构建，随产物分发）
-# 哈希取自 GitHub API（repos/eclipse005/oneasr-ffmpeg/releases/tags/7.1.2-gpl → assets[].digest），
-# 2026-12-13 核对。
+# ffmpeg 版本：7.1.2-r2-gpl（统一 GPL 预编译构建，含硬件编码与 pad，随产物分发）
+# 哈希取自 GitHub API（repos/eclipse005/oneasr-ffmpeg/releases/tags/7.1.2-r2-gpl → assets[].digest），
+# 2026-12-30 核对。
 #
 # 格式与 `sha256sum` 兼容：<sha256>  <资产名>（两个空格）；`#` 起头为注释，
 # 其中 `# base-url <URL>` 是**机器可读**的来源声明（不带冒号，方便 awk/sed 取第 3 列）。
 # 下面这段由 scripts/verify-ffmpeg-manifest.py --print-manifest 生成，请勿手改哈希。
-8e258db335eaa1c2e6e22432fbda6102e54c81a6f55dc7c1435d4e2986fc93e0  ffmpeg-windows-x64.zip
-1544865c4dbc6b471b3332edb73883f7387e56c43e58c1b9e2508012bcbb197b  ffmpeg-linux-x64.zip
-8f7cb25a05ff471fb9bdce9045db339968013e8700e83262a075b0a917bd910d  ffmpeg-linux-arm64.zip
-9215f1cea338a2bc2ed2fa050f83713d34f71a21d181bd2082f9daa6a30b6316  ffmpeg-osx-x64.zip
-d9b917a85315c2843aa136c9c7d13b172bdb6b3dea22f56245f624d296fd1392  ffmpeg-osx-arm64.zip
+095c7855c6dab8336b1f602108b5cfb7e4373d44588f9af7121c29fcc6357b09  ffmpeg-windows-x64.zip
+c46c07e1c5b99677bd25fa0ab3b65d090ba141a2fd1754f29295fa7af9ff21e9  ffmpeg-linux-x64.zip
+571b503254a0dc04d9f74aa2a4c4eb9a69c2bad3bcd9e8b6aaf1bdc2d3f7272e  ffmpeg-linux-arm64.zip
+df35df7154a2d7cf34a5fe60fbc4f2f0e2410bda74578d3937214cf68c4eff6d  ffmpeg-osx-x64.zip
+418e2c7b0a538651834bc16b40c08955741d08697887afd3e95f9eb1bf347777  ffmpeg-osx-arm64.zip
