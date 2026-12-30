@@ -376,6 +376,10 @@ fn preset_classic() -> AssStyle {
         font_name: "Noto Sans SC".into(),
         font_size: 60.0,
         bold: true,
+        outline_color: [0x16, 0x18, 0x1D, 0xFF],
+        outline_width: 3.2,
+        shadow: 1.5,
+        shadow_color: [0x00, 0x00, 0x00, 0xB8],
         karaoke_enabled: false,
         ..AssStyle::default()
     }
@@ -387,10 +391,10 @@ fn preset_streaming() -> AssStyle {
         font_size: 54.0,
         bold: false,
         primary: WHITE,
-        outline_color: OUTLINE_DARK,
-        outline_width: 3.0,
-        shadow: 1.5,
-        shadow_color: SHADOW_DARK,
+        outline_color: [0x10, 0x12, 0x16, 0xFF],
+        outline_width: 2.0,
+        shadow: 2.0,
+        shadow_color: [0x00, 0x00, 0x00, 0xCC],
         margin_v: 64.0,
         karaoke_enabled: false,
         ..AssStyle::default()
@@ -402,11 +406,11 @@ fn preset_cinema() -> AssStyle {
         font_name: "Noto Serif SC".into(),
         font_size: 52.0,
         bold: false,
-        primary: [0xF5, 0xF2, 0xE9, 0xFF],
-        outline_color: [0x18, 0x16, 0x14, 0xFF],
-        outline_width: 2.0,
+        primary: [0xF7, 0xF4, 0xEC, 0xFF],
+        outline_color: [0x14, 0x12, 0x10, 0xFF],
+        outline_width: 2.2,
         shadow: 2.5,
-        shadow_color: SHADOW_DARK,
+        shadow_color: [0x00, 0x00, 0x00, 0xC8],
         margin_v: 56.0,
         karaoke_enabled: false,
         ..AssStyle::default()
@@ -423,12 +427,12 @@ fn preset_doc() -> AssStyle {
         shadow: 0.0,
         background: AssBackground {
             enabled: true,
-            color: [0x0E, 0x14, 0x18, 0xB8],
-            padding_x: 26.0,
+            color: [0x0A, 0x0F, 0x14, 0xCC],
+            padding_x: 22.0,
             padding_y: 12.0,
-            radius: 6.0,
+            radius: 8.0,
         },
-        margin_v: 48.0,
+        margin_v: 52.0,
         karaoke_enabled: false,
         ..AssStyle::default()
     }
@@ -440,8 +444,8 @@ fn preset_online() -> AssStyle {
         font_size: 62.0,
         bold: true,
         primary: WHITE,
-        outline_color: [0x14, 0x1A, 0x26, 0xFF],
-        outline_width: 4.0,
+        outline_color: [0x12, 0x16, 0x20, 0xFF],
+        outline_width: 3.6,
         shadow: 2.0,
         shadow_color: [0x00, 0x00, 0x00, 0xC0],
         margin_v: 72.0,
@@ -458,10 +462,10 @@ fn preset_vertical() -> AssStyle {
         primary: WHITE,
         karaoke_enabled: true,
         karaoke_color: [0xFF, 0xE0, 0x59, 0xFF],
-        outline_color: [0x12, 0x12, 0x16, 0xFF],
+        outline_color: [0x10, 0x10, 0x16, 0xFF],
         outline_width: 3.5,
         shadow: 2.0,
-        shadow_color: SHADOW_DARK,
+        shadow_color: [0x00, 0x00, 0x00, 0xC0],
         margin_h: 64.0,
         // 竖屏底部操作区占位：避开平台按钮与评论区。
         margin_v: 156.0,
@@ -477,9 +481,9 @@ fn preset_talking() -> AssStyle {
         primary: WHITE,
         karaoke_enabled: true,
         karaoke_color: [0x5B, 0xF3, 0xFF, 0xFF],
-        outline_color: [0x18, 0x16, 0x26, 0xFF],
-        outline_width: 3.5,
-        shadow: 2.5,
+        outline_color: [0x14, 0x12, 0x22, 0xFF],
+        outline_width: 3.2,
+        shadow: 2.2,
         shadow_color: [0x00, 0x00, 0x00, 0xC8],
         margin_h: 54.0,
         margin_v: 160.0,
@@ -495,9 +499,9 @@ fn preset_variety() -> AssStyle {
         primary: [0xFF, 0xE1, 0x36, 0xFF],
         karaoke_enabled: true,
         karaoke_color: [0x4A, 0xF0, 0xFF, 0xFF],
-        outline_color: [0x1D, 0x14, 0x38, 0xFF],
-        outline_width: 4.0,
-        shadow: 3.0,
+        outline_color: [0x1B, 0x12, 0x34, 0xFF],
+        outline_width: 3.8,
+        shadow: 2.8,
         shadow_color: [0x00, 0x00, 0x00, 0xCC],
         margin_v: 76.0,
         ..AssStyle::default()
@@ -510,10 +514,10 @@ fn preset_course() -> AssStyle {
         font_size: 60.0,
         bold: false,
         primary: WHITE,
-        outline_color: [0x10, 0x18, 0x22, 0xFF],
-        outline_width: 3.0,
-        shadow: 1.0,
-        shadow_color: SHADOW_DARK,
+        outline_color: [0x0E, 0x15, 0x20, 0xFF],
+        outline_width: 2.2,
+        shadow: 1.8,
+        shadow_color: [0x00, 0x00, 0x00, 0xC0],
         margin_v: 60.0,
         karaoke_enabled: false,
         ..AssStyle::default()
@@ -526,16 +530,14 @@ fn preset_news() -> AssStyle {
         font_size: 58.0,
         bold: true,
         primary: WHITE,
-        outline_color: [0x0E, 0x14, 0x1A, 0xFF],
-        outline_width: 2.5,
-        shadow: 1.0,
-        shadow_color: SHADOW_DARK,
+        outline_width: 0.0,
+        shadow: 0.0,
         background: AssBackground {
             enabled: true,
-            color: [0x0B, 0x1B, 0x2B, 0xB3],
-            padding_x: 24.0,
+            color: [0x0A, 0x19, 0x2A, 0xD6],
+            padding_x: 20.0,
             padding_y: 10.0,
-            radius: 4.0,
+            radius: 6.0,
         },
         margin_v: 52.0,
         karaoke_enabled: false,
@@ -549,10 +551,10 @@ fn preset_vlog() -> AssStyle {
         font_size: 54.0,
         bold: false,
         primary: [0xFF, 0xFA, 0xEE, 0xFF],
-        outline_color: [0x2A, 0x22, 0x1A, 0xFF],
-        outline_width: 2.0,
-        shadow: 1.5,
-        shadow_color: SHADOW_DARK,
+        outline_color: [0x24, 0x1C, 0x14, 0xFF],
+        outline_width: 2.4,
+        shadow: 1.8,
+        shadow_color: [0x00, 0x00, 0x00, 0xB8],
         margin_v: 56.0,
         karaoke_enabled: false,
         ..AssStyle::default()
@@ -568,9 +570,9 @@ fn preset_karaoke() -> AssStyle {
         karaoke_enabled: true,
         karaoke_color: [0xFF, 0x4E, 0xA6, 0xFF],
         outline_color: [0x18, 0x10, 0x28, 0xFF],
-        outline_width: 3.5,
-        shadow: 3.0,
-        shadow_color: [0x00, 0x00, 0x00, 0xCC],
+        outline_width: 3.4,
+        shadow: 2.6,
+        shadow_color: [0x00, 0x00, 0x00, 0xC8],
         margin_v: 92.0,
         ..AssStyle::default()
     }
@@ -951,27 +953,14 @@ pub fn parse_ass_colour(raw: &str) -> Option<Rgba8> {
     ])
 }
 
-/// 单字宽度估算（单位：em，乘字号得 PlayRes 宽）。
-///
-/// 没有把字体度量表搬进来（那要按字体逐字查 cmap/advance，是另一个量级）。
-/// 这里按可写性切分：全角（CJK/假名/谚文）1.0em、空格 0.3em、窄字符
-/// （i l j .,:;!'|）0.28em、宽拉丁字母（m w M W）0.85em、其余 0.55em。
-/// 用来估算折行位置和背景宽度——偏差只会让盒子的内边距宽窄几像素，文字本身由 libass
-/// 按真实字体排版、不会被裁（内边距另有安全量垫底）。界面预览侧的量测另走
-/// GPUI 文本布局量真值（见 GUI 预览），两边都不是拿字符数冒充像素宽。
+/// 换行估算用的旧单字宽度（em）。保留与既有竖屏断行测试一致的阈值；
+/// 背景框宽度不再走这里，改用 `font_metrics` 的内置字体精确度量表。
 fn char_width_em(ch: char) -> f32 {
     if ch == ' ' || ch == '\t' {
         return 0.30;
     }
     let cp = ch as u32;
-    // 全角区段：CJK 统一表意、假名、谚文、全角标点与全角 ASCII。
-    if (0x1100..=0x11FF).contains(&cp)
-        || (0x2E80..=0x9FFF).contains(&cp)
-        || (0xAC00..=0xD7AF).contains(&cp)
-        || (0xF900..=0xFAFF).contains(&cp)
-        || (0xFF00..=0xFF60).contains(&cp)
-        || (0xFFE0..=0xFFE6).contains(&cp)
-    {
+    if super::font_metrics::is_fullwidth_cjk(cp) {
         return 1.0;
     }
     match ch {
@@ -981,15 +970,20 @@ fn char_width_em(ch: char) -> f32 {
     }
 }
 
-/// libass/VSFilter 中 ASS `Fontsize` 按字体完整单元高度（ascent + descent，常见
-/// CJK/无衬线约 1.25–1.32× em）缩放，字形实际前进宽约为 `0.76–0.80 × em × font_size`。
-/// 取 0.82 兼顾 CJK 与粗斜体拉丁字宽，既不裁字也不让背景盒两侧虚胖。
-const LIBASS_EM_SCALE: f32 = 0.82;
-
-/// 一行文本的估算宽度（PlayRes 单位）。多行文本只量最宽的一行在 `measure_box`。
+/// 一行文本的通用估算宽度（PlayRes 单位）。无样式上下文时使用回落字体表；
+/// 已知字体/字重时请使用 [`measure_text_width_for_style`]。
 pub fn measure_text_width(text: &str, font_size: f32) -> f32 {
-    let em: f32 = text.chars().map(char_width_em).sum();
-    em * font_size * LIBASS_EM_SCALE
+    let em: f32 = text
+        .chars()
+        .map(super::font_metrics::fallback_char_width_em)
+        .sum();
+    em * font_size * super::font_metrics::FALLBACK_LIBASS_EM_SCALE
+}
+
+/// 按样式指定的字体、字重与斜体量测单行宽度（PlayRes 单位）。
+/// 内置 5 家族（7 个字面）走从字体文件提取的精确前进宽表，消除背景框两侧虚胖。
+pub fn measure_text_width_for_style(text: &str, style: &AssStyle) -> f32 {
+    super::font_metrics::measure_line_px(text, style)
 }
 
 /// 一行字幕的行高（PlayRes）：libass 单元高与 `Fontsize` 基本 1:1（实测 64px 下
@@ -1011,13 +1005,13 @@ pub fn measure_text_block(text: &str, font_size: f32) -> (f32, f32) {
     (width, lines as f32 * line_height(font_size))
 }
 
-/// 背景盒尺寸：文本块 + 两侧内边距。安全量（每侧 +2、上下 +2）垫在估算误差
-/// 之下——估算偏窄时盒子会贴着字、偏宽时只是空隙大一点，都不裁字。
-fn measure_box(text: &str, style: &AssStyle) -> (f32, f32) {
-    let (tw, th) = measure_text_block(text, style.font_size);
+/// 背景盒尺寸与尾标点右移补偿：文本块 + 两侧内边距 + 少量抗舍入安全量（左右各 +2，上下各 +1）。
+fn measure_box(text: &str, style: &AssStyle) -> (f32, f32, f32) {
+    let (tw, th, trim_x) = super::font_metrics::measure_boxed_text(text, style);
     (
         tw + 2.0 * style.background.padding_x + 4.0,
-        th + 2.0 * style.background.padding_y + 4.0,
+        th + 2.0 * style.background.padding_y + 2.0,
+        trim_x,
     )
 }
 
@@ -1089,23 +1083,25 @@ fn ass_colour_alpha(alpha: u8) -> String {
 }
 
 /// 文字事件在背景盒下的定位标签：盒子本身已由 `box_origin` 贴到画布对应边，
-/// 盒内文字统一用垂直居中锚点（4/5/6）落在盒高正中，水平方向按左/中/右对齐，
-/// 保证不同字体度量下上下内边距对称（不再在底部对齐时把多余高度全堆到上方）。
+/// 盒内文字统一用垂直居中锚点（4/5/6）落在盒高正中，并叠加字体的光学垂直微调，
+/// 抵消 `winAscent`/`winDescent` 不对称造成的偏下；`trim_x` 为收敛尾随全宽标点
+/// 右侧留白后所需的水平补偿，使墨迹视觉居中。
 fn text_tags(
     box_x: f32,
     box_y: f32,
     box_w: f32,
     box_h: f32,
+    trim_x: f32,
     style: &AssStyle,
     anim: &str,
 ) -> String {
-    let inner_x = box_x + style.background.padding_x;
-    let inner_w = (box_w - 2.0 * style.background.padding_x).max(0.0);
-    let center_y = box_y + box_h / 2.0;
+    let inner_left = box_x + style.background.padding_x + 2.0;
+    let inner_right = box_x + box_w - style.background.padding_x - 2.0;
+    let center_y = box_y + box_h / 2.0 + super::font_metrics::optical_y_offset_px(style);
     let (anchor, px) = match style.alignment.horizontal() {
-        0 => (4, inner_x),
-        2 => (6, inner_x + inner_w),
-        _ => (5, box_x + box_w / 2.0),
+        0 => (4, inner_left),
+        2 => (6, inner_right + trim_x),
+        _ => (5, box_x + box_w / 2.0 + trim_x / 2.0),
     };
     format!("{{\\pos({px:.0},{center_y:.0})\\an{anchor}{anim}}}")
 }
@@ -1410,7 +1406,7 @@ pub fn render_styled_ass_for_video(
             .and_then(|segments| karaoke_body(cue, &segments, style, &breaks))
             .unwrap_or_else(|| ass_body_piece(text, 0, &breaks));
         if style.background_visible() {
-            let (box_w, box_h) = measure_box(&insert_breaks(text, &breaks), style);
+            let (box_w, box_h, trim_x) = measure_box(&insert_breaks(text, &breaks), style);
             let (box_x, box_y) = box_origin(canvas_width as f32, box_w, box_h, style);
             let box_anim = format!(
                 "{q}{}",
@@ -1423,7 +1419,7 @@ pub fn render_styled_ass_for_video(
             ));
             out.push_str(&format!(
                 "Dialogue: 1,{start},{end},{name},,0,0,0,,{}{body}\n",
-                text_tags(box_x, box_y, box_w, box_h, style, &anim_tags)
+                text_tags(box_x, box_y, box_w, box_h, trim_x, style, &anim_tags)
             ));
         } else {
             out.push_str(&format!(
@@ -2071,9 +2067,68 @@ mod tests {
             line_height(64.0),
             "空文本按一行"
         );
-        // 空格比窄字符宽、宽字母 m 比普通字母宽（估算规则本身的回归守卫）。
+        // 宽字母 m 比普通字母宽，大写宽于小写（估算规则回归守卫）。
         assert!(measure_text_width("m", 10.0) > measure_text_width("i", 10.0));
-        assert!(measure_text_width(" ", 10.0) > measure_text_width(".", 10.0));
+        assert!(measure_text_width("A", 10.0) > measure_text_width("a", 10.0));
+        assert!(measure_text_width("t", 10.0) < measure_text_width("n", 10.0));
+    }
+
+    #[test]
+    fn builtin_font_metrics_tighten_english_and_trim_trailing_cjk_punct_safely() {
+        let news = preset_news();
+        let en_long = "and contain huge amounts of information in how\nits wavelengths are distributed across a spectrum.";
+        let (nw, nh, ntrim) = measure_box(en_long, &news);
+        let text_w = nw - 2.0 * news.background.padding_x - 4.0;
+        // 旧估算对 Noto Serif SC 58 Bold 的英文行虚胖到 ~1201px，现应紧贴真实字形 ~1030px。
+        assert!(
+            (1025.0..=1050.0).contains(&text_w),
+            "news 英文宽应紧贴真实字形（1030px），实得 {text_w}"
+        );
+        assert_eq!(ntrim, 0.0, "英文结尾不触发 CJK 标点收敛");
+        assert!((nh - (2.0 * 58.0 + 2.0 * news.background.padding_y + 2.0)).abs() < 0.01);
+
+        // doc 同样应紧贴 Noto Serif SC Regular 56 真实字形（实测 ~947px，旧估算 ~1160px）。
+        let doc = preset_doc();
+        let (dw, _, _) = measure_box(en_long, &doc);
+        let doc_text_w = dw - 2.0 * doc.background.padding_x - 4.0;
+        assert!(
+            (945.0..=975.0).contains(&doc_text_w),
+            "doc 英文宽应紧贴真实字形（947px），实得 {doc_text_w}"
+        );
+
+        // 得意黑比思源宋体更窄，但仍需计入倾斜外探余量不裁字。
+        let talking = preset_talking();
+        let talking_w = measure_text_width_for_style("我们怎么观察宇宙", &talking);
+        let serif_same = AssStyle {
+            font_name: "Noto Serif SC".into(),
+            ..talking.clone()
+        };
+        assert!(talking_w < measure_text_width_for_style("我们怎么观察宇宙", &serif_same));
+
+        // 混排乘号 `×` 在 Noto CJK 中为全角宽（1em），不能按半角 0.55em 或回落 0.85em 低估。
+        let mixed = "使用 OneAsr 生成 4K 字幕，速度提升 8.2×。";
+        let mixed_no_x = "使用 OneAsr 生成 4K 字幕，速度提升 8.2a。";
+        assert!(
+            measure_text_width_for_style(mixed, &news)
+                > measure_text_width_for_style(mixed_no_x, &news) + 15.0
+        );
+
+        // 单行或最宽行独享尾随全宽标点时收敛右侧留白，并保留视觉居中补偿。
+        let cjk_1 = "我们怎么观察宇宙，";
+        let (bw_punct, _, trim_1) = measure_box(cjk_1, &news);
+        let raw_w = measure_text_width_for_style(cjk_1, &news);
+        assert!(trim_1 > 15.0, "尾随全宽逗号应触发收敛：{trim_1}");
+        assert!((bw_punct - (raw_w - trim_1 + 2.0 * news.background.padding_x + 4.0)).abs() < 0.01);
+
+        // 安全守卫：若邻近无标点行宽度落在 (max_w - trim, max_w] 之间，不收敛以防误裁该行。
+        let cjk_no_punct = "我们怎么观察宇宙天";
+        let guarded = format!("{cjk_no_punct}\n{cjk_1}");
+        let (_, _, trim_guarded) = measure_box(&guarded, &news);
+        assert_eq!(trim_guarded, 0.0, "存在等宽无标点行时不得收敛");
+
+        // 两个内置带背景预设都不保留会被遮蔽的死描边/死阴影。
+        assert_eq!((news.outline_width, news.shadow), (0.0, 0.0));
+        assert_eq!((doc.outline_width, doc.shadow), (0.0, 0.0));
     }
 
     #[test]
@@ -2142,19 +2197,21 @@ mod tests {
             ass.contains(",1,0,0,2,"),
             "BorderStyle=1, Outline=0, Shadow=0, Alignment=2：{ass}"
         );
-        // 两行文字的盒子高 = 2 行高 + 内边距*2 + 安全量：路径最高点应到这个高度。
-        let (box_w, box_h) = measure_box("第一行\n第二行更长", &style);
+        // 两行文字的盒子高 = 2 行高 + 内边距*2 + 2px 抗舍入安全量：路径最高点应到这个高度。
+        let (box_w, box_h, trim_x) = measure_box("第一行\n第二行更长", &style);
         let (box_x, box_y) = box_origin(PLAY_RES_X as f32, box_w, box_h, &style);
         let path = rounded_rect_path(box_w, box_h, 14.0);
         assert!(
             path.contains(&format!("l 14 {}", box_h.round() as i64)),
             "下边应到盒高：{path}"
         );
-        // 盒内文字应按垂直居中锚点落在盒子正中，避免底部对齐时上方留空黑带。
+        // 盒内文字应按垂直居中锚点落在盒子正中并叠加光学垂直微调。
+        let expected_y =
+            box_y + box_h / 2.0 + super::super::font_metrics::optical_y_offset_px(&style);
         let expected_pos = format!(
             "\\pos({:.0},{:.0})\\an5",
-            box_x + box_w / 2.0,
-            box_y + box_h / 2.0
+            box_x + box_w / 2.0 + trim_x / 2.0,
+            expected_y
         );
         assert!(
             ass.contains(&expected_pos),
@@ -2174,14 +2231,30 @@ mod tests {
             (AssAlignment::BottomRight, "\\an6"),
         ] {
             let mut style = legacy_box_style();
+            style.font_name = "LXGW WenKai Lite Medium".into();
             style.alignment = align;
-            let tags = text_tags(100.0, 200.0, 400.0, 120.0, &style, "");
+            let tags = text_tags(100.0, 200.0, 400.0, 120.0, 20.0, &style, "");
             assert!(tags.contains(expect_an), "{align:?} -> {tags}");
             assert!(
                 tags.contains(",260)"),
                 "{align:?} 纵坐标应在盒高正中 260：{tags}"
             );
+            let expect_x = match align.horizontal() {
+                0 => "\\pos(132,",
+                2 => "\\pos(488,",
+                _ => "\\pos(310,",
+            };
+            assert!(
+                tags.contains(expect_x),
+                "{align:?} 横坐标应按对齐与尾标点补偿（期望 {expect_x}）：{tags}"
+            );
         }
+        // Noto Serif SC 光学上移抵消 winAscent/winDescent 不对称偏下。
+        let news = preset_news();
+        let tags = text_tags(100.0, 200.0, 400.0, 120.0, 0.0, &news, "");
+        let expect_y =
+            (260.0 + super::super::font_metrics::optical_y_offset_px(&news)).round() as i64;
+        assert!(tags.contains(&format!(",{expect_y})")), "news -> {tags}");
     }
 
     #[test]

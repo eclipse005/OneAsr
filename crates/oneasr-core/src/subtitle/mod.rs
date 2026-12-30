@@ -3,6 +3,7 @@ pub mod ass;
 pub mod beautify;
 pub mod burn;
 pub mod finished;
+mod font_metrics;
 pub mod fonts;
 pub mod local;
 pub mod polish;
