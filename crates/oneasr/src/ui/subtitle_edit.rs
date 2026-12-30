@@ -283,7 +283,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     }
     let layout = subtitle_style::editor_body_layout(app, window);
     let toolbar = render_toolbar(app, width, &ink, window, cx);
-    let list_area = render_cue_list_area(app, &layout, &ink, tw, window, cx);
+    let list_area = if layout.show_list {
+        render_cue_list_area(app, &layout, &ink, tw, window, cx)
+    } else {
+        div().into_any_element()
+    };
     let body_row = render_body_row(app, &layout, list_area, window, cx);
     render_editor_root(app, toolbar, body_row, window, cx)
 }
@@ -839,41 +843,73 @@ fn empty_cue_list(cx: &mut Context<OneAsrApp>) -> AnyElement {
 const ISSUE_HEIGHT: f32 = 26.;
 type IssueRows = std::collections::BTreeMap<usize, Vec<QualityIssueKind>>;
 
-fn cue_item_sizes(
-    issues: &IssueRows,
-    app: &OneAsrApp,
-    state: &crate::app::subtitle_edit::SubtitleDocState,
-    window: &Window,
-    tw: f32,
-) -> Rc<Vec<Size<Pixels>>> {
-    Rc::new(
-        state
-            .doc
-            .cues()
-            .iter()
-            .enumerate()
-            .map(|(ix, cue)| {
-                // 编辑态与展示态同口径按原文折行算高，多行条目不缩行。
-                let lines = wrapped_line_count(&cue.text, cue_text_width_px(app, window, tw));
-                size(
-                    px(0.0),
-                    px(cue_row_height(lines)
-                        + if issues.contains_key(&ix) {
-                            ISSUE_HEIGHT
-                        } else {
-                            0.
-                        }),
-                )
-            })
-            .collect(),
-    )
+struct FindRenderCtx {
+    query: String,
+    total: usize,
+    current_ix: usize,
+    current: Option<oneasr_core::subtitle::search::FindMatch>,
+    ranges_by_cue: std::collections::HashMap<usize, Vec<(usize, usize)>>,
 }
 
+fn build_find_render_ctx(
+    app: &OneAsrApp,
+    find: &crate::app::subtitle_edit::SubtitleFindState,
+    index_by_cue: bool,
+    cx: &App,
+) -> Rc<FindRenderCtx> {
+    let query = find.query.read(cx).value().to_string();
+    if query.is_empty() {
+        return Rc::new(FindRenderCtx {
+            query,
+            total: 0,
+            current_ix: 0,
+            current: None,
+            ranges_by_cue: std::collections::HashMap::new(),
+        });
+    }
+    let matches = app.subtitle_find_matches(cx);
+    let total = matches.len();
+    let current_ix = find.current.min(total.saturating_sub(1));
+    let current = matches.get(current_ix).cloned();
+    let mut ranges_by_cue: std::collections::HashMap<usize, Vec<(usize, usize)>> =
+        std::collections::HashMap::new();
+    if index_by_cue {
+        for m in matches {
+            ranges_by_cue
+                .entry(m.cue_ix)
+                .or_default()
+                .push((m.start, m.end));
+        }
+    }
+    Rc::new(FindRenderCtx {
+        query,
+        total,
+        current_ix,
+        current,
+        ranges_by_cue,
+    })
+}
+
+fn cue_item_sizes(
+    issues: &IssueRows,
+    state: &crate::app::subtitle_edit::SubtitleDocState,
+    text_w: f32,
+) -> (Rc<Vec<Size<Pixels>>>, Rc<Vec<f32>>) {
+    state.cached_cue_sizes(text_w, issues, ISSUE_HEIGHT, |text, avail_px| {
+        // 编辑态与展示态同口径按原文折行算高，多行条目不缩行。
+        cue_row_height(wrapped_line_count(text, avail_px))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn cue_virtual_list(
     issues: IssueRows,
+    find_ctx: Option<Rc<FindRenderCtx>>,
     app: &OneAsrApp,
     tw: f32,
+    compact: bool,
     item_sizes: Rc<Vec<Size<Pixels>>>,
+    row_heights: Rc<Vec<f32>>,
     ink: &crate::design::Ink,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
@@ -889,7 +925,17 @@ fn cue_virtual_list(
                 move |app, range, window, cx| {
                     let mut rows = Vec::with_capacity(range.len());
                     for ix in range {
-                        let row = cue_row(app, ix, tw, window, cx);
+                        let cached_h = row_heights.get(ix).copied();
+                        let row = cue_row(
+                            app,
+                            ix,
+                            tw,
+                            compact,
+                            cached_h,
+                            find_ctx.as_deref(),
+                            window,
+                            cx,
+                        );
                         if let Some(kinds) = issues.get(&ix) {
                             let ink = crate::design::ink(cx);
                             let label = kinds
@@ -959,7 +1005,21 @@ fn populated_cue_list(
         .flex()
         .flex_col()
         .child(selection_bar(app, layout, window, cx));
-    if let Some(card) = find_card(app, window, cx) {
+    let find_slide = app.subtitle_find.as_ref().map(|find| {
+        (
+            find.open,
+            overlay_slide("se-find-presence", find.open, window, cx),
+        )
+    });
+    let find_ctx = match (&app.subtitle_find, find_slide) {
+        (Some(find), Some((open, (mounted, _, _)))) if mounted => {
+            Some(build_find_render_ctx(app, find, open, cx))
+        }
+        _ => None,
+    };
+    if let (Some((open, (mounted, progress, offset))), Some(ctx)) = (find_slide, find_ctx.as_ref())
+        && let Some(card) = find_card(app, ctx, open, mounted, progress, offset, window, cx)
+    {
         list_wrap = list_wrap.child(card);
     }
     let mut issues = IssueRows::new();
@@ -970,10 +1030,25 @@ fn populated_cue_list(
         }
         list_wrap = list_wrap.child(quality_panel(app, &issues, all.len(), cx));
     }
-    let item_sizes = cue_item_sizes(&issues, app, state, window, tw);
+    let text_w = cue_text_width(layout, tw);
+    let compact = layout.compact_list;
+    let (item_sizes, row_heights) = cue_item_sizes(&issues, state, text_w);
+    let highlight_ctx = find_slide
+        .and_then(|(open, _)| open.then(|| find_ctx.clone()))
+        .flatten();
     list_wrap = list_wrap
-        .child(header_row(ink, tw, char_based, layout.compact_list))
-        .child(cue_virtual_list(issues, app, tw, item_sizes, ink, cx));
+        .child(header_row(ink, tw, char_based, compact))
+        .child(cue_virtual_list(
+            issues,
+            highlight_ctx,
+            app,
+            tw,
+            compact,
+            item_sizes,
+            row_heights,
+            ink,
+            cx,
+        ));
     if let Some(card) = offset_card(app, window, cx) {
         list_wrap = list_wrap.child(card);
     }
@@ -1493,24 +1568,22 @@ fn karaoke_highlight_range(enabled: bool, range: Option<Range<usize>>) -> Option
 }
 
 fn cue_find_highlights(
-    app: &OneAsrApp,
+    find_ctx: Option<&FindRenderCtx>,
     ix: usize,
-    cue: &oneasr_core::Cue,
     ink: &crate::design::Ink,
-    cx: &App,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    let Some(find) = app.subtitle_find.as_ref().filter(|find| find.open) else {
+    let Some(find_ctx) = find_ctx else {
         return Vec::new();
     };
-    let query = find.query.read(cx).value().to_string();
-    if query.is_empty() {
+    let Some(ranges) = find_ctx.ranges_by_cue.get(&ix) else {
         return Vec::new();
-    }
-    let current = app.subtitle_find_current_match(cx);
-    oneasr_core::subtitle::search::find_in_text(&cue.text, &query, find.case_sensitive)
-        .into_iter()
+    };
+    ranges
+        .iter()
+        .copied()
         .map(|(start, end)| {
-            let is_current = current
+            let is_current = find_ctx
+                .current
                 .as_ref()
                 .is_some_and(|m| m.cue_ix == ix && m.start == start && m.end == end);
             (
@@ -1581,10 +1654,14 @@ fn cue_row_base(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cue_row(
     app: &OneAsrApp,
     ix: usize,
     tw: f32,
+    compact: bool,
+    cached_height: Option<f32>,
+    find_ctx: Option<&FindRenderCtx>,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
@@ -1615,17 +1692,18 @@ fn cue_row(
         )]
     })
     .unwrap_or_default();
-    highlights.extend(cue_find_highlights(app, ix, &cue, &ink, cx));
+    highlights.extend(cue_find_highlights(find_ctx, ix, &ink));
     let editing = app
         .subtitle_edit
         .as_ref()
         .filter(|(at, _, _, _)| *at == ix)
         .map(|(_, start, end, text)| (start.clone(), end.clone(), text.clone()));
-    let compact = subtitle_style::editor_body_layout(app, window).compact_list;
-    let height = cue_row_height(wrapped_line_count(
-        &cue.text,
-        cue_text_width_px(app, window, tw),
-    ));
+    let height = cached_height.unwrap_or_else(|| {
+        cue_row_height(wrapped_line_count(
+            &cue.text,
+            cue_text_width_px(app, window, tw),
+        ))
+    });
     let chrome = crate::ui::policy::cue_chrome(editing.is_some(), active, selected);
     let bg = match chrome.fill {
         crate::ui::policy::CueFill::Raised => ink.raised,
@@ -2463,23 +2541,25 @@ fn card_field(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn find_card(
     app: &OneAsrApp,
+    find_ctx: &FindRenderCtx,
+    open: bool,
+    mounted: bool,
+    progress: f32,
+    offset: Pixels,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Option<AnyElement> {
     let find = app.subtitle_find.as_ref()?;
-    let open = find.open;
-    let (mounted, progress, offset) = overlay_slide("se-find-presence", open, window, cx);
     if !mounted {
         return None;
     }
     let ink = ink(cx);
-    let query = find.query.read(cx).value().to_string();
-    let matches = app.subtitle_find_matches(cx);
-    let total = matches.len();
-    let current = find.current.min(total.saturating_sub(1));
-    let count_text = if query.is_empty() {
+    let total = find_ctx.total;
+    let current = find_ctx.current_ix;
+    let count_text = if find_ctx.query.is_empty() {
         String::new()
     } else if total == 0 {
         t(L::SE_FIND_NO_MATCH).to_owned()

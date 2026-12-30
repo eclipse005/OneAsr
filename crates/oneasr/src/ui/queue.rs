@@ -47,6 +47,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
 
     // 行高表由队列状态按视图任务数缓存：渲染只借 Rc，不再每帧重建上千项。
     let item_sizes = app.queue_item_sizes_for(TaskPageKind::Auto);
+    let multi_mode = app.selected_count_for(TaskPageKind::Auto) >= 2;
+    let batch_menu = multi_mode.then(|| batch_row_menu_spec(app, TaskPageKind::Auto, cx));
     let selected_start = app
         .selected_task()
         .map(|task| StartAction::resolve(app, task));
@@ -72,10 +74,13 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .child(
             v_virtual_list(cx.entity(), "queue-list", item_sizes, {
                 let selected_start = selected_start.clone();
+                let batch_menu = batch_menu.clone();
                 move |app, range, window, cx| {
                     // 行高表在多选时多一条尾留白。回调必须按可见下标逐个返回，
                     // 虚拟列表是按下标 zip 的，少返回一项后面的行就会错位。
                     let row_count = indices.len();
+                    let selected_id = app.selected_id();
+                    let mut blocker_memo = BlockerMemo::new();
                     let mut rows = Vec::with_capacity(range.len());
                     for view_ix in range {
                         if view_ix >= row_count {
@@ -93,12 +98,22 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             continue;
                         };
                         let start = match &selected_start {
-                            Some(start) if Some(task.id.as_str()) == app.selected_id() => {
-                                start.clone()
-                            }
-                            _ => StartAction::resolve(app, task),
+                            Some(start) if Some(task.id.as_str()) == selected_id => start.clone(),
+                            _ => StartAction::resolve_memo(app, task, &mut blocker_memo),
                         };
-                        rows.push(row(app, task, start, compact, window, cx).into_any_element());
+                        rows.push(
+                            row(
+                                app,
+                                task,
+                                start,
+                                multi_mode,
+                                batch_menu.as_ref(),
+                                compact,
+                                window,
+                                cx,
+                            )
+                            .into_any_element(),
+                        );
                     }
                     rows
                 }
@@ -826,11 +841,7 @@ fn multi_detail_body(
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let lang = app.ui_lang();
-    let ids = app.selected_ids_for(TaskPageKind::Auto);
-    let tasks: Vec<&Task> = ids
-        .iter()
-        .filter_map(|id| app.tasks().iter().find(|t| t.id == *id))
-        .collect();
+    let tasks = selected_tasks_for(app, TaskPageKind::Auto);
     let count = tasks.len();
     let total_bytes: u64 = tasks.iter().map(|t| t.size_bytes).sum();
     let total_secs: f64 = tasks.iter().filter_map(|t| t.duration_seconds()).sum();
@@ -1092,10 +1103,7 @@ fn queue_batch_bar(
         None
     };
     if visible {
-        let tasks: Vec<&Task> = ids
-            .iter()
-            .filter_map(|id| app.tasks().iter().find(|t| t.id == *id))
-            .collect();
+        let tasks = selected_tasks_for(app, TaskPageKind::Auto);
         let startable = tasks
             .iter()
             .copied()
@@ -1324,9 +1332,39 @@ fn start_verb(task: &Task) -> &'static str {
     }
 }
 
-fn start_block(app: &OneAsrApp, task: &Task) -> Option<String> {
-    app.start_blocker_for(task)
-        .map(|reason| i18n::short_reason_in(app.ui_lang(), &reason))
+type BlockerMemo<'a> = std::collections::HashMap<(&'a str, Option<&'a str>, bool), Option<String>>;
+
+fn blocker_for_memo<'a>(
+    app: &OneAsrApp,
+    task: &'a Task,
+    memo: &mut BlockerMemo<'a>,
+) -> Option<String> {
+    if task.needs_script() {
+        return Some(t(L::WHY_NO_SCRIPT).to_owned());
+    }
+    let key = (
+        task.language.as_str(),
+        task.hotword_group.as_deref(),
+        task.has_script(),
+    );
+    memo.entry(key)
+        .or_insert_with(|| app.start_blocker_for(task))
+        .clone()
+}
+
+fn selected_tasks_for(app: &OneAsrApp, page: TaskPageKind) -> Vec<&Task> {
+    app.tasks()
+        .iter()
+        .filter(|t| t.page_kind() == page && app.is_row_selected(page, &t.id))
+        .collect()
+}
+
+fn start_block_memo<'a>(
+    app: &OneAsrApp,
+    task: &'a Task,
+    memo: &mut BlockerMemo<'a>,
+) -> Option<String> {
+    blocker_for_memo(app, task, memo).map(|reason| i18n::short_reason_in(app.ui_lang(), &reason))
 }
 
 #[derive(Clone)]
@@ -1338,8 +1376,13 @@ struct StartAction {
 
 impl StartAction {
     fn resolve(app: &OneAsrApp, task: &Task) -> Self {
+        let mut memo = BlockerMemo::new();
+        Self::resolve_memo(app, task, &mut memo)
+    }
+
+    fn resolve_memo<'a>(app: &OneAsrApp, task: &'a Task, memo: &mut BlockerMemo<'a>) -> Self {
         let verb = start_verb(task);
-        let blocked = start_block(app, task);
+        let blocked = start_block_memo(app, task, memo);
         Self {
             blocked: blocked.is_some(),
             why: blocked.unwrap_or_else(|| verb.to_owned()),
@@ -1413,10 +1456,13 @@ fn error_detail(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn row(
     app: &OneAsrApp,
     task: &Task,
     start: StartAction,
+    multi_mode: bool,
+    batch_menu: Option<&Rc<BatchRowMenuSpec>>,
     compact: bool,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
@@ -1433,7 +1479,6 @@ fn row(
         STATUS_GAP
     };
     let selected = app.is_row_selected(TaskPageKind::Auto, &task.id);
-    let multi_mode = app.selected_count_for(TaskPageKind::Auto) >= 2;
     // 单选和多选同一套框：浅强调底 + 1px 内描边。复选框仍在行首，不再另画一条色条。
     let row_chrome = crate::ui::policy::list_row_chrome(selected);
     let bg = if row_chrome.accent_fill {
@@ -1451,8 +1496,9 @@ fn row(
     let status = status_text(task, app);
     let menu = row_menu_spec(app, task, &start, cx);
     let context = menu.clone();
-    let batch_menu =
-        (multi_mode && selected).then(|| batch_row_menu_spec(app, TaskPageKind::Auto, cx));
+    let batch_menu = (multi_mode && selected)
+        .then(|| batch_menu.cloned())
+        .flatten();
 
     let icon = if oneasr_core::media::is_video_ext(&task.format) {
         IconName::Video
@@ -2186,11 +2232,7 @@ fn batch_row_menu_spec(
     page: TaskPageKind,
     cx: &mut Context<OneAsrApp>,
 ) -> Rc<BatchRowMenuSpec> {
-    let ids = app.selected_ids_for(page);
-    let tasks: Vec<&Task> = ids
-        .iter()
-        .filter_map(|id| app.tasks().iter().find(|t| t.id == *id))
-        .collect();
+    let tasks = selected_tasks_for(app, page);
     let count = tasks.len();
     let has_startable = tasks
         .iter()
@@ -2562,22 +2604,24 @@ fn first_start_blocker<'a>(
     app: &OneAsrApp,
     tasks: impl IntoIterator<Item = &'a Task>,
 ) -> Option<String> {
+    let mut memo = BlockerMemo::new();
     tasks
         .into_iter()
         .filter(|t| {
             !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued) && !t.needs_script()
         })
-        .find_map(|t| app.start_blocker_for(t))
+        .find_map(|t| blocker_for_memo(app, t, &mut memo))
 }
 
 fn first_pending_blocker<'a>(
     app: &OneAsrApp,
     tasks: impl IntoIterator<Item = &'a Task>,
 ) -> Option<String> {
+    let mut memo = BlockerMemo::new();
     tasks
         .into_iter()
         .filter(|t| t.status == TaskStatus::Pending && !t.needs_script())
-        .find_map(|t| app.start_blocker_for(t))
+        .find_map(|t| blocker_for_memo(app, t, &mut memo))
 }
 
 pub(crate) fn queue_primary(statuses: impl IntoIterator<Item = TaskStatus>) -> QueuePrimary {

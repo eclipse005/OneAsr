@@ -1282,7 +1282,14 @@ impl QueueState {
     }
 
     pub(crate) fn selected_count(&self, page: TaskPageKind) -> usize {
-        self.selected_ids(page).len()
+        let set = self.multi_set(page);
+        let primary = self.selected_for(page);
+        self.tasks
+            .iter()
+            .filter(|t| {
+                t.page_kind() == page && (set.contains(&t.id) || primary == Some(t.id.as_str()))
+            })
+            .count()
     }
 
     pub(crate) fn all_selected(&self, page: TaskPageKind) -> bool {
@@ -3248,14 +3255,18 @@ mod tests {
         q.select("b.wav");
         q.select_match("s1.wav");
         assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["b.wav"]);
+        assert_eq!(q.selected_count(TaskPageKind::Auto), 1);
         assert_eq!(q.selected_ids(TaskPageKind::Script), vec!["s1.wav"]);
+        assert_eq!(q.selected_count(TaskPageKind::Script), 1);
 
         // Ctrl+Click 切换增加与移除，移除主选中时自动落到剩余选中项。
         q.toggle_select(TaskPageKind::Auto, "d.wav");
         assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["b.wav", "d.wav"]);
+        assert_eq!(q.selected_count(TaskPageKind::Auto), 2);
         assert_eq!(q.selected_id(), Some("d.wav"));
         q.toggle_select(TaskPageKind::Auto, "d.wav");
         assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["b.wav"]);
+        assert_eq!(q.selected_count(TaskPageKind::Auto), 1);
         assert_eq!(q.selected_id(), Some("b.wav"));
 
         // Shift+Click 围绕固定锚点前后框选。
@@ -3264,6 +3275,7 @@ mod tests {
             q.selected_ids(TaskPageKind::Auto),
             vec!["b.wav", "c.wav", "d.wav"]
         );
+        assert_eq!(q.selected_count(TaskPageKind::Auto), 3);
         q.range_select(TaskPageKind::Auto, "a.wav");
         assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["a.wav", "b.wav"]);
 

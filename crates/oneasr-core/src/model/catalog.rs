@@ -716,6 +716,13 @@ pub fn model_total_bytes(id: ModelId) -> u64 {
     (spec(id).files)().iter().map(|file| file.size).sum()
 }
 
+pub fn model_required_files(id: ModelId) -> Vec<&'static str> {
+    (spec(id).files)()
+        .into_iter()
+        .map(|f| f.file_name)
+        .collect()
+}
+
 pub fn model_definition(id: ModelId) -> ModelDefinition {
     let spec = spec(id);
     let files = (spec.files)();
@@ -1999,6 +2006,19 @@ mod tests {
             assert_eq!(id.has_native_timestamps(), caps.native_timestamps);
             assert_eq!(id.supports_batch_decode(), caps.batch_decode);
             assert_eq!(id.supports_clean_mode(), caps.clean_mode);
+        }
+    }
+
+    #[test]
+    fn model_required_files_match_model_definition_for_every_model() {
+        for id in ModelId::all() {
+            let def = model_definition(id);
+            let expected: Vec<&str> = def
+                .download_files
+                .iter()
+                .map(|f| f.file_name.as_str())
+                .collect();
+            assert_eq!(model_required_files(id), expected, "{id:?}");
         }
     }
 }

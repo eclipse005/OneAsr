@@ -88,6 +88,7 @@ pub struct FinishedDoc {
     // 纯文本另存改变条数时保留完整的 ASS 基线，避免截掉末尾覆盖。
     ass_baseline: Option<Vec<Option<AssStyle>>>,
     history: History,
+    rev: u64,
 }
 
 impl FinishedDoc {
@@ -124,7 +125,13 @@ impl FinishedDoc {
             saved_style: style.clone(),
             style,
             history: History::new(),
+            rev: 0,
         }
+    }
+
+    /// 文档内容或样式每次实际发生修改（含撤销/重做）时单调递增。
+    pub fn revision(&self) -> u64 {
+        self.rev
     }
 
     /// 当前文档样式（只读）。要改样式走 [`Self::set_style`]，那条路带撤销。
@@ -142,6 +149,7 @@ impl FinishedDoc {
         let patch = Patch::style(self.style.clone(), after);
         patch.apply_forward(&mut self.cues, &mut self.style, &mut self.cue_styles);
         self.history.record(patch);
+        self.rev = self.rev.wrapping_add(1);
         true
     }
 
@@ -263,13 +271,23 @@ impl FinishedDoc {
     }
 
     pub fn undo(&mut self) -> bool {
-        self.history
-            .undo(&mut self.cues, &mut self.style, &mut self.cue_styles)
+        let changed = self
+            .history
+            .undo(&mut self.cues, &mut self.style, &mut self.cue_styles);
+        if changed {
+            self.rev = self.rev.wrapping_add(1);
+        }
+        changed
     }
 
     pub fn redo(&mut self) -> bool {
-        self.history
-            .redo(&mut self.cues, &mut self.style, &mut self.cue_styles)
+        let changed = self
+            .history
+            .redo(&mut self.cues, &mut self.style, &mut self.cue_styles);
+        if changed {
+            self.rev = self.rev.wrapping_add(1);
+        }
+        changed
     }
 
     /// 执行一处已组装好的局部补丁并记入历史：应用与记录走同一条路，
@@ -279,6 +297,7 @@ impl FinishedDoc {
     fn apply_patch(&mut self, patch: Patch) {
         patch.apply_forward(&mut self.cues, &mut self.style, &mut self.cue_styles);
         self.history.record(patch);
+        self.rev = self.rev.wrapping_add(1);
     }
 
     /// 改一条文字（逐字采用，不做任何文本加工）。
@@ -2568,5 +2587,32 @@ mod tests {
         );
         let joined: String = segments.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(joined, cue.text);
+    }
+
+    #[test]
+    fn revision_tracks_actual_mutations_only() {
+        let mut doc = FinishedDoc::new(vec![cue(0, 1000, "hello")]);
+        let r0 = doc.revision();
+        assert!(doc.set_text(0, "hello"));
+        assert_eq!(doc.revision(), r0, "同文编辑不得递增 revision");
+        assert!(doc.set_style(doc.style().clone()));
+        assert_eq!(doc.revision(), r0, "同样式编辑不得递增 revision");
+        assert!(!doc.undo());
+        assert!(!doc.redo());
+        assert_eq!(doc.revision(), r0, "空栈撤销/重做不得递增 revision");
+
+        assert!(doc.set_text(0, "world"));
+        let r1 = doc.revision();
+        assert!(r1 > r0);
+        let mut next_style = doc.style().clone();
+        next_style.italic = !next_style.italic;
+        assert!(doc.set_style(next_style));
+        let r2 = doc.revision();
+        assert!(r2 > r1);
+        assert!(doc.undo());
+        let r3 = doc.revision();
+        assert!(r3 > r2);
+        assert!(doc.redo());
+        assert!(doc.revision() > r3);
     }
 }

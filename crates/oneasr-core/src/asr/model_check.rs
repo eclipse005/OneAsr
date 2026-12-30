@@ -102,11 +102,9 @@ fn check_model_dir_as(id: ModelId, role: i18n::Str, dir: &Path) -> Result<(), As
 }
 
 fn catalog_files_present(id: ModelId, dir: &Path) -> bool {
-    let definition = crate::model::model_definition(id);
-    definition
-        .download_files
-        .iter()
-        .all(|file| dir.join(&file.file_name).is_file())
+    crate::model::model_required_files(id)
+        .into_iter()
+        .all(|file_name| dir.join(file_name).is_file())
 }
 
 /// 只查「注册表登记的文件在不在」，不比大小也不看内容。
@@ -118,12 +116,10 @@ fn check_against_catalog(role: i18n::Str, dir: &Path, id: ModelId) -> Result<(),
     if !dir.is_dir() {
         return Err(AsrError::Other(i18n::model_dir_missing(role, dir)));
     }
-    let definition = crate::model::model_definition(id);
-    let missing: Vec<String> = definition
-        .download_files
-        .iter()
-        .filter(|file| !dir.join(&file.file_name).is_file())
-        .map(|file| i18n::file_missing(&file.file_name))
+    let missing: Vec<String> = crate::model::model_required_files(id)
+        .into_iter()
+        .filter(|file_name| !dir.join(file_name).is_file())
+        .map(i18n::file_missing)
         .collect();
     if missing.is_empty() {
         Ok(())

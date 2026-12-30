@@ -210,6 +210,8 @@ fn match_list_panel(
     let wide = viewport >= TWO_PANE_MIN;
     let body = {
         let sizes = app.queue_item_sizes_for(TaskPageKind::Script);
+        let multi_mode = app.selected_count_for(TaskPageKind::Script) >= 2;
+        let batch_ctx = multi_mode.then(|| build_match_batch_ctx(app, cx));
         div()
             .relative()
             .flex_1()
@@ -220,10 +222,13 @@ fn match_list_panel(
             .child(
                 v_virtual_list(cx.entity(), "match-list", sizes, {
                     move |app, range, window, cx| {
-                        let multi_mode = app.selected_count_for(TaskPageKind::Script) >= 2;
                         // 与队列页同一条尾留白：行高表多出来的下标要还一个空行，
                         // 否则虚拟列表按下标 zip 时后面的行会错位。
                         let row_count = indices.len();
+                        let mut blocker_memo = std::collections::HashMap::<
+                            (&str, Option<&str>, bool),
+                            Option<String>,
+                        >::new();
                         let mut rows = Vec::with_capacity(range.len());
                         for view_ix in range {
                             if view_ix >= row_count {
@@ -243,7 +248,16 @@ fn match_list_panel(
                                 continue;
                             };
                             let selected = app.is_row_selected(TaskPageKind::Script, &task.id);
-                            rows.push(match_row(app, task, selected, multi_mode, window, cx));
+                            rows.push(match_row(
+                                app,
+                                task,
+                                selected,
+                                multi_mode,
+                                batch_ctx.as_ref(),
+                                &mut blocker_memo,
+                                window,
+                                cx,
+                            ));
                         }
                         rows
                     }
@@ -656,11 +670,82 @@ mod motion_tests {
     }
 }
 
-fn match_row(
+struct MatchBatchCtx {
+    count: usize,
+    start_disabled: bool,
+    has_active: bool,
+    remove_disabled: bool,
+    start: ActionHandler,
+    stop: ActionHandler,
+    remove: ActionHandler,
+}
+
+fn match_blocker_memo<'a>(
     app: &OneAsrApp,
-    task: &Task,
+    task: &'a Task,
+    memo: &mut std::collections::HashMap<(&'a str, Option<&'a str>, bool), Option<String>>,
+) -> Option<String> {
+    if task.needs_script() {
+        return Some(t(L::WHY_NO_SCRIPT).to_owned());
+    }
+    let key = (
+        task.language.as_str(),
+        task.hotword_group.as_deref(),
+        task.has_script(),
+    );
+    memo.entry(key)
+        .or_insert_with(|| app.start_blocker_for(task))
+        .clone()
+}
+
+fn build_match_batch_ctx(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Rc<MatchBatchCtx> {
+    let mut memo = std::collections::HashMap::new();
+    let mut count = 0usize;
+    let mut has_startable = false;
+    let mut has_blocker = false;
+    let mut has_active = false;
+    let mut removable = false;
+    for task in app.tasks().iter().filter(|t| {
+        t.page_kind() == TaskPageKind::Script && app.is_row_selected(TaskPageKind::Script, &t.id)
+    }) {
+        count += 1;
+        if matches!(task.status, TaskStatus::Processing | TaskStatus::Queued) {
+            has_active = true;
+        } else if task.has_script() {
+            has_startable = true;
+            if !has_blocker && match_blocker_memo(app, task, &mut memo).is_some() {
+                has_blocker = true;
+            }
+        }
+        if !task.status.locks_row_actions() {
+            removable = true;
+        }
+    }
+    Rc::new(MatchBatchCtx {
+        count,
+        start_disabled: !has_startable || has_blocker,
+        has_active,
+        remove_disabled: !removable,
+        start: Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.start_selected_on_page(TaskPageKind::Script, cx);
+        })),
+        stop: Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.stop_selected_on_page(TaskPageKind::Script, cx);
+        })),
+        remove: Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.remove_selected_on_page(TaskPageKind::Script, cx);
+        })),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn match_row<'a>(
+    app: &OneAsrApp,
+    task: &'a Task,
     selected: bool,
     multi_mode: bool,
+    batch_ctx: Option<&Rc<MatchBatchCtx>>,
+    blocker_memo: &mut std::collections::HashMap<(&'a str, Option<&'a str>, bool), Option<String>>,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
@@ -801,7 +886,7 @@ fn match_row(
             }))
             .into_any_element()
         } else {
-            let blocked = app.start_blocker_for(task);
+            let blocked = match_blocker_memo(app, task, blocker_memo);
             let verb = t(L::TASK_START_ALIGN);
             let mut button = btn::icon(
                 ElementId::Name(format!("match-run-{run_id}").into()),
@@ -894,45 +979,9 @@ fn match_row(
     let check_down_id = id.clone();
     let right_click_id = id.clone();
     let row_group: SharedString = format!("match-row-{id}").into();
-    let batch_ctx = (multi_mode && selected).then(|| {
-        let sel_ids = app.selected_ids_for(TaskPageKind::Script);
-        let sel_tasks: Vec<&Task> = sel_ids
-            .iter()
-            .filter_map(|sid| app.tasks().iter().find(|t| t.id == *sid))
-            .collect();
-        let count = sel_tasks.len();
-        let startable: Vec<&Task> = sel_tasks
-            .iter()
-            .copied()
-            .filter(|t| {
-                !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued) && t.has_script()
-            })
-            .collect();
-        let start_disabled =
-            startable.is_empty() || startable.iter().any(|t| app.start_blocker_for(t).is_some());
-        let has_active = sel_tasks
-            .iter()
-            .any(|t| matches!(t.status, TaskStatus::Processing | TaskStatus::Queued));
-        let remove_disabled = !sel_tasks.iter().any(|t| !t.status.locks_row_actions());
-        let start: ActionHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.start_selected_on_page(TaskPageKind::Script, cx);
-        }));
-        let stop: ActionHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.stop_selected_on_page(TaskPageKind::Script, cx);
-        }));
-        let remove: ActionHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.remove_selected_on_page(TaskPageKind::Script, cx);
-        }));
-        (
-            count,
-            start_disabled,
-            has_active,
-            remove_disabled,
-            start,
-            stop,
-            remove,
-        )
-    });
+    let batch_ctx = (multi_mode && selected)
+        .then(|| batch_ctx.cloned())
+        .flatten();
     let mut row = div()
         .id(ElementId::Name(format!("match-row-{id}").into()))
         .test_support()
@@ -1122,31 +1171,29 @@ fn match_row(
     }
     drop_target(row, task, cx)
         .context_menu(move |menu, _, _| {
-            if let Some((count, start_disabled, has_active, remove_disabled, start, stop, remove)) =
-                &batch_ctx
-            {
+            if let Some(batch) = &batch_ctx {
                 let lang = oneasr_core::i18n::ui_lang();
-                let start = start.clone();
+                let start = batch.start.clone();
                 let mut menu = menu.item(
-                    OneAsrMenuItem::new(i18n::start_selected_in(lang, *count))
+                    OneAsrMenuItem::new(i18n::start_selected_in(lang, batch.count))
                         .icon(IconName::Play)
-                        .disabled(*start_disabled)
+                        .disabled(batch.start_disabled)
                         .on_click(move |e, w, cx| (*start)(e, w, cx)),
                 );
-                if *has_active {
-                    let stop = stop.clone();
+                if batch.has_active {
+                    let stop = batch.stop.clone();
                     menu = menu.item(
-                        OneAsrMenuItem::new(i18n::stop_selected_in(lang, *count))
+                        OneAsrMenuItem::new(i18n::stop_selected_in(lang, batch.count))
                             .icon(Icon::default().data(btn::STOP_GLYPH))
                             .on_click(move |e, w, cx| (*stop)(e, w, cx)),
                     );
                 }
-                let remove = remove.clone();
+                let remove = batch.remove.clone();
                 return menu.item(OneAsrMenuItem::separator()).item(
-                    OneAsrMenuItem::new(i18n::remove_selected_in(lang, *count))
+                    OneAsrMenuItem::new(i18n::remove_selected_in(lang, batch.count))
                         .icon(IconName::Trash)
                         .danger()
-                        .disabled(*remove_disabled)
+                        .disabled(batch.remove_disabled)
                         .on_click(move |e, w, cx| (*remove)(e, w, cx)),
                 );
             }

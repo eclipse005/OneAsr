@@ -29,7 +29,6 @@ use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{ink, motion};
 use crate::i18n::{self, L, t};
 use crate::keymap;
-use crate::ui::MenuHandler;
 use crate::ui::btn;
 use oneasr_core::i18n::ui_lang;
 
@@ -2855,74 +2854,36 @@ fn font_hint(ink: &crate::design::Ink) -> AnyElement {
         .into_any_element()
 }
 
-struct FontMenuChoice {
-    preview: Option<(String, &'static str)>,
-    label: String,
-    checked: bool,
-    handler: MenuHandler,
-}
-
-struct FontMenuGroup {
-    title: &'static str,
-    items: Vec<FontMenuChoice>,
-}
-
-fn font_choice(
-    cx: &mut Context<OneAsrApp>,
-    label: String,
-    family: String,
-    checked: bool,
-) -> FontMenuChoice {
-    let handler: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
-        this.set_style_font(family.clone(), window, cx);
-    }));
-    FontMenuChoice {
-        preview: None,
-        label,
-        checked,
-        handler,
-    }
-}
-
 fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let state = app.style_state();
-    let current = state.style.font_name.clone();
-    // 输入中的草稿才是查询。文档字体可能是本机没有的字体或别名。
-    let needle = state
-        .controls()
-        .map(|controls| controls.font_input().read(cx).value().to_string())
-        .filter(|draft| draft != &current)
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    let raw_groups = app.font_groups_for(&needle);
-    let groups: Vec<FontMenuGroup> = raw_groups
-        .into_iter()
-        .map(|group| FontMenuGroup {
-            title: group.title,
-            items: group
-                .items
-                .into_iter()
-                .map(|entry| {
-                    let mut choice = font_choice(cx, entry.label, entry.family, entry.checked);
-                    choice.preview = entry.preview;
-                    choice
-                })
-                .collect(),
-        })
-        .collect();
+    let _ = app;
     let open_label = t(L::SE_OPEN_FONTS);
     let empty_label = t(L::SE_FONT_NONE);
+    let app_entity = cx.entity();
     let button = btn::secondary("se-font-menu")
         .small()
         .accessibility_label(open_label)
         .tooltip(open_label);
     crate::ui::dropdown_button(&ink, button)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+            // 下拉真正展开时才读取草稿、筛选并构建菜单项；关闭态渲染零开销。
+            let (raw_groups, app_click) = {
+                let app = app_entity.read(cx);
+                let state = app.style_state();
+                let current = state.style.font_name.clone();
+                // 输入中的草稿才是查询。文档字体可能是本机没有的字体或别名。
+                let needle = state
+                    .controls()
+                    .map(|controls| controls.font_input().read(cx).value().to_string())
+                    .filter(|draft| draft != &current)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
+                (app.font_groups_for(&needle), app_entity.clone())
+            };
             let mut menu = menu.max_h(px(360.)).min_w(px(250.));
             let mut any = false;
-            for group in &groups {
+            for group in raw_groups {
                 if group.items.is_empty() {
                     continue;
                 }
@@ -2931,16 +2892,18 @@ fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement 
                 }
                 any = true;
                 menu = menu.item(OneAsrMenuItem::new(group.title).disabled(true));
-                for choice in &group.items {
-                    let handler = choice.handler.clone();
-                    let mut item = OneAsrMenuItem::new(choice.label.clone());
-                    if let Some((family, languages)) = &choice.preview {
-                        item = item.font_preview(family.clone().into(), (*languages).into());
+                for entry in group.items {
+                    let app_click = app_click.clone();
+                    let family = entry.family;
+                    let mut item = OneAsrMenuItem::new(entry.label);
+                    if let Some((preview_family, languages)) = entry.preview {
+                        item = item.font_preview(preview_family.into(), languages.into());
                     }
-                    menu = menu.item(
-                        item.checked(choice.checked)
-                            .on_click(move |event, window, cx| (*handler)(event, window, cx)),
-                    );
+                    menu = menu.item(item.checked(entry.checked).on_click(move |_, window, cx| {
+                        app_click.update(cx, |this, cx| {
+                            this.set_style_font(family.clone(), window, cx);
+                        });
+                    }));
                 }
             }
             if !any {

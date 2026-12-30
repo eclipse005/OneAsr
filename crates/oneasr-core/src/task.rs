@@ -347,6 +347,14 @@ impl WorkStore {
     }
 
     pub fn artifact(&self, key: StageKey) -> Option<PathBuf> {
+        self.verify_artifact_bytes(key).map(|(path, _)| path)
+    }
+
+    pub fn read_verified_bytes(&self, key: StageKey) -> Option<Vec<u8>> {
+        self.verify_artifact_bytes(key).map(|(_, data)| data)
+    }
+
+    fn verify_artifact_bytes(&self, key: StageKey) -> Option<(PathBuf, Vec<u8>)> {
         let entry = self.committed.get(&key)?;
         let path = self.path(&entry.artifact);
         let bytes = fs::metadata(&path).ok()?.len();
@@ -354,16 +362,15 @@ impl WorkStore {
             return None;
         }
         let data = fs::read(&path).ok()?;
-        if digest(&data) != entry.digest {
+        if data.len() as u64 != entry.bytes || digest(&data) != entry.digest {
             return None;
         }
-        Some(path)
+        Some((path, data))
     }
 
     pub fn read_committed<T: for<'de> Deserialize<'de>>(&self, key: StageKey) -> Option<T> {
-        let path = self.artifact(key)?;
-        let text = fs::read_to_string(path).ok()?;
-        serde_json::from_str(&text).ok()
+        let data = self.read_verified_bytes(key)?;
+        serde_json::from_slice(&data).ok()
     }
 
     pub fn commit_bytes<T: Serialize>(
@@ -446,13 +453,17 @@ impl WorkStore {
     pub fn progress(&self) -> Option<Progress> {
         let plan = self.load_plan();
         let chunks = plan.as_ref().map(|p| p.chunks.len()).unwrap_or(0);
-        let transcribed = self.committed_count(StageName::Chunk);
-        let segments = (0..transcribed)
-            .filter_map(|i| self.read_committed::<ChunkRecord>(StageKey::chunk(i)))
-            .map(|record| record.segments.len())
-            .sum();
+        let mut transcribed = 0usize;
+        let mut segments = 0usize;
+        while let Some(data) = self.read_verified_bytes(StageKey::chunk(transcribed)) {
+            transcribed += 1;
+            if let Ok(record) = serde_json::from_slice::<ChunkRecord>(&data) {
+                segments += record.segments.len();
+            }
+        }
         let aligned = self.committed_count(StageName::Align);
-        if chunks == 0 && transcribed == 0 && self.completed_wav().is_none() {
+        let has_wav = self.completed_wav().is_some();
+        if chunks == 0 && transcribed == 0 && !has_wav {
             return None;
         }
         Some(Progress {
@@ -460,7 +471,7 @@ impl WorkStore {
             transcribed,
             segments,
             aligned,
-            has_wav: self.completed_wav().is_some(),
+            has_wav,
         })
     }
 
@@ -1508,5 +1519,79 @@ mod tests {
         );
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn read_verified_bytes_and_progress_handle_corruption_truncation_and_malformed_json() {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = temp_dir("verified-bytes");
+        let _cleanup = Cleanup(root.clone());
+        let source = source_file(&root);
+        let mut store =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        let c0 = chunk(0);
+        let c1 = chunk(1);
+        assert!(store.commit_bytes(StageKey::chunk(0), &c0, &Producer::default()));
+        assert!(store.commit_bytes(StageKey::chunk(1), &c1, &Producer::default()));
+
+        let raw0 = store
+            .read_verified_bytes(StageKey::chunk(0))
+            .expect("valid bytes");
+        assert_eq!(serde_json::from_slice::<ChunkRecord>(&raw0).unwrap(), c0);
+        let p = store.progress().expect("progress");
+        assert_eq!(
+            (p.transcribed, p.segments),
+            (2, c0.segments.len() + c1.segments.len())
+        );
+
+        // 等长篡改 1 字节：长度不变但摘要必须拦截。
+        let path1 = store.artifact(StageKey::chunk(1)).unwrap();
+        let mut tampered = fs::read(&path1).unwrap();
+        tampered[0] ^= 0x01;
+        fs::write(&path1, &tampered).unwrap();
+        assert!(store.read_verified_bytes(StageKey::chunk(1)).is_none());
+        assert!(
+            store
+                .read_committed::<ChunkRecord>(StageKey::chunk(1))
+                .is_none()
+        );
+        let p_tampered = store.progress().expect("progress stops at corrupted chunk");
+        assert_eq!(
+            (p_tampered.transcribed, p_tampered.segments),
+            (1, c0.segments.len())
+        );
+
+        // 截断文件：同样必须返回 None。
+        fs::write(&path1, &tampered[..tampered.len() / 2]).unwrap();
+        assert!(store.read_verified_bytes(StageKey::chunk(1)).is_none());
+
+        // 合法摘要但非 ChunkRecord JSON：read_verified_bytes 仍通过，progress 计入 transcribed 但不计段数。
+        assert!(store.commit_bytes(
+            StageKey::chunk(2),
+            &"not-a-chunk-record",
+            &Producer::default()
+        ));
+        let mut store2 =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        let bad_json = serde_json::json!({"unexpected": true});
+        assert!(store2.commit_bytes(StageKey::chunk(1), &bad_json, &Producer::default()));
+        assert!(store2.read_verified_bytes(StageKey::chunk(1)).is_some());
+        assert!(
+            store2
+                .read_committed::<ChunkRecord>(StageKey::chunk(1))
+                .is_none()
+        );
+        let p_malformed = store2
+            .progress()
+            .expect("progress preserves verified count");
+        assert_eq!(
+            (p_malformed.transcribed, p_malformed.segments),
+            (3, c0.segments.len())
+        );
     }
 }

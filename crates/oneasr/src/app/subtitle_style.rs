@@ -2895,11 +2895,39 @@ impl OneAsrApp {
             .subtitle_style
             .timeline
             .resolved_span(self.transport_duration());
+        let duration_ms = self.transport_duration();
+        let snap_enabled = self.subtitle_style.timeline.snap_enabled;
+        let playhead_ms = self.subtitle_style.position_ms;
         let delta_ms =
             (dx_px as f64 / track_width.max(1.0) as f64 * span.len as f64).round() as i64;
         let threshold_ms = snap_threshold_ms(span, track_width);
-        let cues = self.style_cues_snapshot();
-        let boundaries = if bypass_snap || !self.subtitle_style.timeline.snap_enabled {
+        let cues = self.subtitle.as_ref().map(|s| s.doc.cues()).unwrap_or(&[]);
+        if drag.kind == CueDragKind::Move && !self.subtitle_style.drag_group.is_empty() {
+            let applied = oneasr_core::subtitle::finished::FinishedDoc::clamp_group_shift(
+                cues,
+                &self.subtitle_style.drag_group,
+                delta_ms,
+            );
+            let (start, end) = if applied >= 0 {
+                (
+                    drag.orig_start_ms.saturating_add(applied as u64),
+                    drag.orig_end_ms.saturating_add(applied as u64),
+                )
+            } else {
+                (
+                    drag.orig_start_ms.saturating_sub(applied.unsigned_abs()),
+                    drag.orig_end_ms.saturating_sub(applied.unsigned_abs()),
+                )
+            };
+            drag.preview_start_ms = start;
+            drag.preview_end_ms = end;
+            drag.group_delta_ms = applied;
+            drag.snap = None;
+            let changed = drag != before;
+            self.subtitle_style.timeline.cue_drag = Some(drag);
+            return changed;
+        }
+        let boundaries = if bypass_snap || !snap_enabled {
             Vec::new()
         } else {
             // 按本次位移后的目标区间（而非上一帧旧预览）加磁吸半径查询语音边界，
@@ -2930,39 +2958,15 @@ impl OneAsrApp {
                 .waveform()
                 .speech_boundaries_in(from, to)
         };
-        if drag.kind == CueDragKind::Move && !self.subtitle_style.drag_group.is_empty() {
-            let group = self.subtitle_style.drag_group.clone();
-            let applied = oneasr_core::subtitle::finished::FinishedDoc::clamp_group_shift(
-                &cues, &group, delta_ms,
-            );
-            let (start, end) = if applied >= 0 {
-                (
-                    drag.orig_start_ms.saturating_add(applied as u64),
-                    drag.orig_end_ms.saturating_add(applied as u64),
-                )
-            } else {
-                (
-                    drag.orig_start_ms.saturating_sub(applied.unsigned_abs()),
-                    drag.orig_end_ms.saturating_sub(applied.unsigned_abs()),
-                )
-            };
-            drag.preview_start_ms = start;
-            drag.preview_end_ms = end;
-            drag.group_delta_ms = applied;
-            drag.snap = None;
-            let changed = drag != before;
-            self.subtitle_style.timeline.cue_drag = Some(drag);
-            return changed;
-        }
         let (start, end, snap) = solve_cue_drag(CueDragSolveParams {
             drag: &drag,
             delta_ms,
-            cues: &cues,
-            duration_ms: self.transport_duration(),
-            playhead_ms: self.subtitle_style.position_ms,
+            cues,
+            duration_ms,
+            playhead_ms,
             threshold_ms,
             speech_boundaries: &boundaries,
-            allow_snap: !bypass_snap && self.subtitle_style.timeline.snap_enabled,
+            allow_snap: !bypass_snap && snap_enabled,
         });
         drag.preview_start_ms = start;
         drag.preview_end_ms = end;

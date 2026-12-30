@@ -323,6 +323,17 @@ pub(crate) struct SubtitleDocState {
     /// 条目起止时间是否均非递减：渲染热路径据此选 O(log N) 裁剪或保底线性
     /// 筛选（乱序或嵌套条目退回线性）。与计量表一起在每次载入/改动时刷新。
     cues_monotonic: bool,
+    /// 虚拟列表行高缓存：按文档修订号、正文列宽与质检标条下标失效，
+    /// 避免固定几何下的每帧全表折行重算。
+    cue_sizes_cache: std::cell::RefCell<Option<CueSizesCache>>,
+}
+
+struct CueSizesCache {
+    doc_rev: u64,
+    text_w_bits: u32,
+    issue_indices: Vec<usize>,
+    sizes: std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
+    row_heights: std::rc::Rc<Vec<f32>>,
 }
 
 /// 逐字高亮进度：`(已唱字节区间, 当前段区间)`。没有真实计时（普通条目）
@@ -567,6 +578,7 @@ fn doc_from_parsed_text_with_language(
         cue_units,
         total_units,
         cues_monotonic,
+        cue_sizes_cache: std::cell::RefCell::new(None),
     })
 }
 
@@ -625,6 +637,7 @@ fn doc_from_history_entry(
                 cue_units,
                 total_units,
                 cues_monotonic,
+                cue_sizes_cache: std::cell::RefCell::new(None),
             }
         }
     };
@@ -2593,6 +2606,7 @@ impl OneAsrApp {
         find_matches(state.doc.cues(), &query, options, Some(&selected))
     }
 
+    #[cfg(test)]
     pub(crate) fn subtitle_find_current_match(&self, cx: &App) -> Option<FindMatch> {
         let find = self.subtitle_find.as_ref()?;
         if !find.open {
@@ -3403,6 +3417,61 @@ impl SubtitleDocState {
         self.cues_monotonic
     }
 
+    pub(crate) fn cached_cue_sizes(
+        &self,
+        text_w: f32,
+        issues: &std::collections::BTreeMap<
+            usize,
+            Vec<oneasr_core::subtitle::quality::QualityIssueKind>,
+        >,
+        issue_height: f32,
+        measure_row_height: impl Fn(&str, f32) -> f32,
+    ) -> (
+        std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
+        std::rc::Rc<Vec<f32>>,
+    ) {
+        let doc_rev = self.doc.revision();
+        let text_w_bits = text_w.to_bits();
+        if let Some(cache) = self.cue_sizes_cache.borrow().as_ref()
+            && cache.doc_rev == doc_rev
+            && cache.text_w_bits == text_w_bits
+            && cache
+                .issue_indices
+                .iter()
+                .copied()
+                .eq(issues.keys().copied())
+        {
+            return (cache.sizes.clone(), cache.row_heights.clone());
+        }
+        let cues = self.doc.cues();
+        let mut sizes = Vec::with_capacity(cues.len());
+        let mut row_heights = Vec::with_capacity(cues.len());
+        for (ix, cue) in cues.iter().enumerate() {
+            let h = measure_row_height(&cue.text, text_w);
+            row_heights.push(h);
+            sizes.push(gpui_kit::size(
+                gpui_kit::px(0.0),
+                gpui_kit::px(
+                    h + if issues.contains_key(&ix) {
+                        issue_height
+                    } else {
+                        0.0
+                    },
+                ),
+            ));
+        }
+        let sizes = std::rc::Rc::new(sizes);
+        let row_heights = std::rc::Rc::new(row_heights);
+        *self.cue_sizes_cache.borrow_mut() = Some(CueSizesCache {
+            doc_rev,
+            text_w_bits,
+            issue_indices: issues.keys().copied().collect(),
+            sizes: sizes.clone(),
+            row_heights: row_heights.clone(),
+        });
+        (sizes, row_heights)
+    }
+
     pub(crate) fn set_fallback_language(&mut self, language: &str) {
         if self.fallback_language == language {
             return;
@@ -4053,5 +4122,45 @@ God bless.
         state.refresh_measurement();
         assert!(!state.is_char_based());
         assert_eq!(state.total_units(), 4);
+    }
+
+    #[test]
+    fn cached_cue_sizes_reuses_rc_until_revision_width_or_issues_change() {
+        use oneasr_core::subtitle::quality::QualityIssueKind;
+        use std::collections::BTreeMap;
+        use std::rc::Rc;
+
+        let mut state = doc_from_parsed_text(
+            "1\n00:00:00,000 --> 00:00:01,000\nHello world\n",
+            FinishedFormat::Srt,
+            "cache.srt".into(),
+            SubtitleSourceKind::External,
+            None,
+        )
+        .expect("open doc");
+        let empty = BTreeMap::<usize, Vec<QualityIssueKind>>::new();
+        let (s1, h1) = state.cached_cue_sizes(200.0, &empty, 24.0, |_, _| 40.0);
+        let (s2, h2) = state.cached_cue_sizes(200.0, &empty, 24.0, |_, _| panic!("must hit cache"));
+        assert!(Rc::ptr_eq(&s1, &s2));
+        assert!(Rc::ptr_eq(&h1, &h2));
+
+        // 宽度变化必须失效。
+        let (s_w, _) = state.cached_cue_sizes(120.0, &empty, 24.0, |_, _| 56.0);
+        assert!(!Rc::ptr_eq(&s1, &s_w));
+        assert_eq!(s_w[0].height, gpui_kit::px(56.0));
+
+        // 质检标条下标变化必须失效并加上提示条高度。
+        let mut issues = BTreeMap::new();
+        issues.insert(0, vec![QualityIssueKind::TooLong]);
+        let (s_i, h_i) = state.cached_cue_sizes(120.0, &issues, 24.0, |_, _| 56.0);
+        assert!(!Rc::ptr_eq(&s_w, &s_i));
+        assert_eq!(h_i[0], 56.0);
+        assert_eq!(s_i[0].height, gpui_kit::px(80.0));
+
+        // 文档修订号变化必须失效。
+        assert!(state.doc.set_text(0, "Updated text"));
+        let (s_r, _) = state.cached_cue_sizes(120.0, &issues, 24.0, |_, _| 72.0);
+        assert!(!Rc::ptr_eq(&s_i, &s_r));
+        assert_eq!(s_r[0].height, gpui_kit::px(96.0));
     }
 }

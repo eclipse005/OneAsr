@@ -1341,28 +1341,6 @@ fn engine_row_state_of(status: oneasr_core::asr::ModelDirStatus) -> EngineRowSta
     }
 }
 
-fn engine_asr_rows(app: &OneAsrApp) -> Vec<EngineAsrRow> {
-    let settings = app.settings();
-    build_engine_asr_rows(
-        settings.selected_asr_id(),
-        &ModelId::asr_choices(),
-        &|base| app.model_card_variant(base),
-        &|id| engine_row_state(app, id),
-        &|base| settings.asr_timing_of(base),
-    )
-}
-
-fn engine_timing_options(app: &OneAsrApp) -> Vec<EngineTimingOption> {
-    let settings = app.settings();
-    let current = settings.selected_asr_id();
-    build_engine_timing_options(
-        current.asr_base(),
-        settings.asr_timing_of(current),
-        current,
-        &|id| engine_row_state(app, id),
-    )
-}
-
 fn engine_state_display(state: EngineRowState, ink: &Ink) -> (String, Hsla) {
     match state {
         EngineRowState::Ready => (t(L::MODELS_STATE_READY).to_owned(), ink.success),
@@ -1684,9 +1662,6 @@ fn engine_chip(
     let (asr_status, align_status) = app.engine_status();
     let (asr_resident, align_resident) = app.resident();
     let held = asr_resident || align_resident;
-    let rows = engine_asr_rows(app);
-    let timing_options = engine_timing_options(app);
-    let timing_labels = crate::ui::models::timing_choices(lang, current_base).0;
 
     let (dot, tail) = engine_asr_chip_state(
         asr_status.ready,
@@ -1707,63 +1682,6 @@ fn engine_chip(
         lang,
         ink,
     );
-
-    // 选完不关浮层：模型与时间轴要连着设，关了要重开一遍。
-    let select_handlers: Vec<EngineMenuHandler> = rows
-        .iter()
-        .map(|row| {
-            let effective = row.effective;
-            Rc::new(
-                cx.listener(move |this: &mut OneAsrApp, _: &ClickEvent, _, cx| {
-                    this.set_default_model(effective, cx);
-                }),
-            ) as EngineMenuHandler
-        })
-        .collect();
-    let timing_handlers: Vec<EngineMenuHandler> = timing_options
-        .iter()
-        .map(|option| {
-            let choice = option.timing;
-            Rc::new(
-                cx.listener(move |this: &mut OneAsrApp, _: &ClickEvent, _, cx| {
-                    this.set_asr_timing(current_base, choice, cx);
-                }),
-            ) as EngineMenuHandler
-        })
-        .collect();
-    // 量化规格 duo：与模型卡同一语义（当前卡立即生效、其他卡只记预览），
-    // 走 set_model_card_variant，不另写一套生效规则。
-    let variant_ready: Vec<[bool; 2]> = rows
-        .iter()
-        .map(|row| {
-            [
-                app.model_ready(row.base),
-                app.model_ready(row.base.with_variant(true)),
-            ]
-        })
-        .collect();
-    let variant_handlers: Vec<Vec<EngineMenuHandler>> = rows
-        .iter()
-        .map(|row| {
-            if !row.base.has_variant() {
-                return Vec::new();
-            }
-            (0..2)
-                .map(|seg| {
-                    let base = row.base;
-                    Rc::new(
-                        cx.listener(move |this: &mut OneAsrApp, _: &ClickEvent, _, cx| {
-                            this.set_model_card_variant(base, seg == 1, cx);
-                        }),
-                    ) as EngineMenuHandler
-                })
-                .collect()
-        })
-        .collect();
-    let open_models: EngineMenuHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-        this.open_models(cx);
-        this.close_engine_menu(cx);
-    }));
 
     let is_open = app.engine_menu_open(ROLE);
     let trigger_id = ElementId::Name(format!("engine-{ROLE}-{}", current.as_str()).into());
@@ -1804,48 +1722,6 @@ fn engine_chip(
         ink,
     );
 
-    let panel_ink = *ink;
-    let open_models_row = open_models.clone();
-    let panel_rows = rows.clone();
-    let panel_timing = timing_options.clone();
-    let panel_timing_handlers = timing_handlers.clone();
-    let panel_timing_labels = timing_labels.clone();
-    let panel_variant_handlers = variant_handlers.clone();
-    let panel_variant_ready = variant_ready.clone();
-    let ready_count = rows
-        .iter()
-        .filter(|row| row.state == EngineRowState::Ready)
-        .count();
-    let total_count = rows.len();
-    // 浮层 content 闭包里没有窗口，焦点句柄得在这里按模型 id 预先建好。
-    let panel_focus: Vec<EngineRowFocus> = rows
-        .iter()
-        .enumerate()
-        .map(|(ix, row)| {
-            let slug = row.base.as_str();
-            EngineRowFocus {
-                select: crate::ui::keyed_tab_focus(
-                    window,
-                    cx,
-                    ElementId::Name(format!("engine-row-focus-{slug}").into()),
-                ),
-                on_select: select_handlers[ix].clone(),
-                variants: [
-                    crate::ui::keyed_tab_focus(
-                        window,
-                        cx,
-                        ElementId::Name(format!("engine-var-focus-{slug}-0").into()),
-                    ),
-                    crate::ui::keyed_tab_focus(
-                        window,
-                        cx,
-                        ElementId::Name(format!("engine-var-focus-{slug}-1").into()),
-                    ),
-                ],
-            }
-        })
-        .collect();
-
     // 退场：逻辑关后保持挂载淡出（官方 Presence），播完才卸载。
     let sample = motion::presence_sample(
         format!("engine-popover-presence-{ROLE}"),
@@ -1866,22 +1742,152 @@ fn engine_chip(
         cx,
     );
     let progress = sample.progress;
-    let timing_focus: Vec<FocusHandle> = timing_options
-        .iter()
-        .enumerate()
-        .map(|(ix, _)| {
-            crate::ui::keyed_tab_focus(
-                window,
-                cx,
-                ElementId::Name(format!("engine-timing-focus-{ROLE}-{ix}").into()),
-            )
-        })
-        .collect();
-    let open_models_focus = crate::ui::keyed_tab_focus(
-        window,
-        cx,
-        ElementId::Name(format!("engine-open-models-focus-{ROLE}").into()),
-    );
+    let panel_ink = *ink;
+
+    // 浮层关闭且退场结束后不再扫描 6 张 ASR 卡 × 规格 × 时间轴的模型状态，
+    // 也不构建未挂载的行焦点与点击闭包；状态栏仅保留上方 1–2 次活跃校验。
+    let panel_data = sample.should_render().then(|| {
+        let state_cache =
+            std::cell::RefCell::new(std::collections::HashMap::<ModelId, EngineRowState>::new());
+        let state_of = |id: ModelId| {
+            let mut cache = state_cache.borrow_mut();
+            *cache.entry(id).or_insert_with(|| engine_row_state(app, id))
+        };
+        let rows = build_engine_asr_rows(
+            current,
+            &ModelId::asr_choices(),
+            &|base| app.model_card_variant(base),
+            &state_of,
+            &|base| settings.asr_timing_of(base),
+        );
+        let timing_options = build_engine_timing_options(
+            current_base,
+            settings.asr_timing_of(current),
+            current,
+            &state_of,
+        );
+        let timing_labels = crate::ui::models::timing_choices(lang, current_base).0;
+
+        // 选完不关浮层：模型与时间轴要连着设，关了要重开一遍。
+        let select_handlers: Vec<EngineMenuHandler> = rows
+            .iter()
+            .map(|row| {
+                let effective = row.effective;
+                Rc::new(
+                    cx.listener(move |this: &mut OneAsrApp, _: &ClickEvent, _, cx| {
+                        this.set_default_model(effective, cx);
+                    }),
+                ) as EngineMenuHandler
+            })
+            .collect();
+        let timing_handlers: Vec<EngineMenuHandler> = timing_options
+            .iter()
+            .map(|option| {
+                let choice = option.timing;
+                Rc::new(
+                    cx.listener(move |this: &mut OneAsrApp, _: &ClickEvent, _, cx| {
+                        this.set_asr_timing(current_base, choice, cx);
+                    }),
+                ) as EngineMenuHandler
+            })
+            .collect();
+        // 量化规格 duo：与模型卡同一语义（当前卡立即生效、其他卡只记预览），
+        // 走 set_model_card_variant，不另写一套生效规则。
+        let variant_ready: Vec<[bool; 2]> = rows
+            .iter()
+            .map(|row| {
+                [
+                    state_of(row.base) == EngineRowState::Ready,
+                    state_of(row.base.with_variant(true)) == EngineRowState::Ready,
+                ]
+            })
+            .collect();
+        let variant_handlers: Vec<Vec<EngineMenuHandler>> = rows
+            .iter()
+            .map(|row| {
+                if !row.base.has_variant() {
+                    return Vec::new();
+                }
+                (0..2)
+                    .map(|seg| {
+                        let base = row.base;
+                        Rc::new(
+                            cx.listener(move |this: &mut OneAsrApp, _: &ClickEvent, _, cx| {
+                                this.set_model_card_variant(base, seg == 1, cx);
+                            }),
+                        ) as EngineMenuHandler
+                    })
+                    .collect()
+            })
+            .collect();
+        let open_models: EngineMenuHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.open_models(cx);
+            this.close_engine_menu(cx);
+        }));
+        let ready_count = rows
+            .iter()
+            .filter(|row| row.state == EngineRowState::Ready)
+            .count();
+        let total_count = rows.len();
+        // 浮层 content 闭包里没有窗口，焦点句柄得在这里按模型 id 预先建好。
+        let panel_focus: Vec<EngineRowFocus> = rows
+            .iter()
+            .enumerate()
+            .map(|(ix, row)| {
+                let slug = row.base.as_str();
+                EngineRowFocus {
+                    select: crate::ui::keyed_tab_focus(
+                        window,
+                        cx,
+                        ElementId::Name(format!("engine-row-focus-{slug}").into()),
+                    ),
+                    on_select: select_handlers[ix].clone(),
+                    variants: [
+                        crate::ui::keyed_tab_focus(
+                            window,
+                            cx,
+                            ElementId::Name(format!("engine-var-focus-{slug}-0").into()),
+                        ),
+                        crate::ui::keyed_tab_focus(
+                            window,
+                            cx,
+                            ElementId::Name(format!("engine-var-focus-{slug}-1").into()),
+                        ),
+                    ],
+                }
+            })
+            .collect();
+        let timing_focus: Vec<FocusHandle> = timing_options
+            .iter()
+            .enumerate()
+            .map(|(ix, _)| {
+                crate::ui::keyed_tab_focus(
+                    window,
+                    cx,
+                    ElementId::Name(format!("engine-timing-focus-{ROLE}-{ix}").into()),
+                )
+            })
+            .collect();
+        let open_models_focus = crate::ui::keyed_tab_focus(
+            window,
+            cx,
+            ElementId::Name(format!("engine-open-models-focus-{ROLE}").into()),
+        );
+        (
+            rows,
+            timing_options,
+            timing_handlers,
+            timing_labels,
+            variant_handlers,
+            variant_ready,
+            open_models,
+            ready_count,
+            total_count,
+            panel_focus,
+            timing_focus,
+            open_models_focus,
+        )
+    });
 
     Popover::new(ElementId::Name(format!("engine-popover-{ROLE}").into()))
         // 状态栏贴在窗口底边：浮层必须向上展开。TopLeft 会向下弹出
@@ -1904,6 +1910,23 @@ fn engine_chip(
         )
         .trigger(trigger)
         .content(move |_, _, _| {
+            let Some((
+                panel_rows,
+                panel_timing,
+                panel_timing_handlers,
+                panel_timing_labels,
+                panel_variant_handlers,
+                panel_variant_ready,
+                open_models_row,
+                ready_count,
+                total_count,
+                panel_focus,
+                timing_focus,
+                open_models_focus,
+            )) = &panel_data
+            else {
+                return div().into_any_element();
+            };
             div()
                 .id(ElementId::Name(
                     format!("engine-popover-panel-{ROLE}").into(),
@@ -1951,10 +1974,10 @@ fn engine_chip(
                 )
                 .child(engine_panel_section(t(L::MODELS_NATIVE_TS), &panel_ink))
                 .child(engine_timing_strip(
-                    &panel_timing,
-                    &panel_timing_labels,
-                    &panel_timing_handlers,
-                    &timing_focus,
+                    panel_timing,
+                    panel_timing_labels,
+                    panel_timing_handlers,
+                    timing_focus,
                     is_open,
                     &panel_ink,
                 ))
@@ -1966,14 +1989,15 @@ fn engine_chip(
                         .bg(panel_ink.border),
                 )
                 .child(engine_open_models_row(
-                    &open_models_row,
-                    &open_models_focus,
+                    open_models_row,
+                    open_models_focus,
                     is_open,
                     &panel_ink,
                 ))
                 .opacity(progress)
                 .relative()
                 .top(offset)
+                .into_any_element()
         })
 }
 
