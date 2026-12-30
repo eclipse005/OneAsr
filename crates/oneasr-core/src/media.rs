@@ -222,15 +222,185 @@ fn run_capture_stderr(cmd: &mut Command, timeout: Duration) -> Option<(bool, Str
     status.map(|s| (s.success(), stderr))
 }
 
+const KSDATAFORMAT_SUBTYPE_PCM: [u8; 16] = [
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
+];
+
+/// 解析并严格校验紧凑 16kHz 单声道 s16le WAV 的 `(data_offset, num_samples)`。
+/// 显式校验物理 `block_align == 2`（拒绝 `WAVE_FORMAT_EXTENSIBLE` 的 16-valid-bits-in-32），
+/// 跳过非音频块与 RIFF 奇字节填充，并拒绝截断的 `data` 块。
+pub(crate) fn read_packed_pcm16_mono_span(path: &Path) -> Result<(u64, u64), MediaError> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| MediaError::Wav(format!("open {}: {e}", path.display())))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| MediaError::Wav(format!("stat {}: {e}", path.display())))?
+        .len();
+    if file_len < 12 {
+        return Err(MediaError::Wav(format!(
+            "wav too short: {}",
+            path.display()
+        )));
+    }
+    let mut riff = [0u8; 12];
+    file.read_exact(&mut riff)
+        .map_err(|e| MediaError::Wav(format!("read riff {}: {e}", path.display())))?;
+    if &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
+        return Err(MediaError::Wav(format!(
+            "not a RIFF/WAVE file: {}",
+            path.display()
+        )));
+    }
+
+    let mut pos = 12u64;
+    let mut fmt_ok = false;
+    let mut data_span: Option<(u64, u64)> = None;
+    let mut hdr = [0u8; 8];
+    while pos.saturating_add(8) <= file_len {
+        file.seek(SeekFrom::Start(pos))
+            .map_err(|e| MediaError::Wav(format!("seek {}: {e}", path.display())))?;
+        file.read_exact(&mut hdr)
+            .map_err(|e| MediaError::Wav(format!("read chunk header {}: {e}", path.display())))?;
+        let id = [hdr[0], hdr[1], hdr[2], hdr[3]];
+        let size = u64::from(u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]));
+        let data_start = pos + 8;
+        let Some(data_end) = data_start.checked_add(size) else {
+            return Err(MediaError::Wav(format!(
+                "wav chunk overflow: {}",
+                path.display()
+            )));
+        };
+        if data_end > file_len {
+            return Err(MediaError::Wav(format!(
+                "truncated wav chunk: {}",
+                path.display()
+            )));
+        }
+
+        if &id == b"fmt " {
+            if size < 16 {
+                return Err(MediaError::Wav(format!(
+                    "fmt chunk too short: {}",
+                    path.display()
+                )));
+            }
+            let read_len = size.min(40) as usize;
+            let mut fmt = [0u8; 40];
+            file.read_exact(&mut fmt[..read_len])
+                .map_err(|e| MediaError::Wav(format!("read fmt {}: {e}", path.display())))?;
+            let format_tag = u16::from_le_bytes([fmt[0], fmt[1]]);
+            let channels = u16::from_le_bytes([fmt[2], fmt[3]]);
+            let sample_rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]);
+            let block_align = u16::from_le_bytes([fmt[12], fmt[13]]);
+            let bits_per_sample = u16::from_le_bytes([fmt[14], fmt[15]]);
+            if sample_rate != TARGET_SAMPLE_RATE
+                || channels != TARGET_CHANNELS
+                || block_align != 2
+                || bits_per_sample != 16
+            {
+                return Err(MediaError::Wav(format!(
+                    "expected packed {} Hz mono s16le (block_align=2), got {} Hz {}ch {}bit align={}",
+                    TARGET_SAMPLE_RATE, sample_rate, channels, bits_per_sample, block_align
+                )));
+            }
+            match format_tag {
+                1 => fmt_ok = true,
+                0xFFFE => {
+                    if read_len < 40 {
+                        return Err(MediaError::Wav(format!(
+                            "extensible fmt chunk too short: {}",
+                            path.display()
+                        )));
+                    }
+                    let cb_size = u16::from_le_bytes([fmt[16], fmt[17]]);
+                    let valid_bits = u16::from_le_bytes([fmt[18], fmt[19]]);
+                    if cb_size < 22 || valid_bits != 16 || fmt[24..40] != KSDATAFORMAT_SUBTYPE_PCM {
+                        return Err(MediaError::Wav(format!(
+                            "unsupported extensible wav format in {}",
+                            path.display()
+                        )));
+                    }
+                    fmt_ok = true;
+                }
+                other => {
+                    return Err(MediaError::Wav(format!(
+                        "unsupported wav format tag {other} in {}",
+                        path.display()
+                    )));
+                }
+            }
+        } else if &id == b"data" {
+            data_span = Some((data_start, size));
+        }
+        if fmt_ok && data_span.is_some() {
+            break;
+        }
+        pos = match data_end.checked_add(size & 1) {
+            Some(next) => next,
+            None => break,
+        };
+    }
+
+    if !fmt_ok {
+        return Err(MediaError::Wav(format!(
+            "missing fmt chunk: {}",
+            path.display()
+        )));
+    }
+    let Some((data_offset, data_bytes)) = data_span else {
+        return Err(MediaError::Wav(format!(
+            "missing data chunk: {}",
+            path.display()
+        )));
+    };
+    if !data_bytes.is_multiple_of(2) {
+        return Err(MediaError::Wav(format!(
+            "odd pcm16 data byte length ({data_bytes}): {}",
+            path.display()
+        )));
+    }
+    Ok((data_offset, data_bytes / 2))
+}
+
+/// 仅规范 44 字节 RIFF/WAVE（16 kHz、单声道、16-bit PCM、`fmt` 16 字节、无前置/尾随块）
+/// 允许跳过 FFmpeg 直通；其余合法但非规范的 WAV（如奇字节填充 `JUNK`、`WAVE_FORMAT_EXTENSIBLE`）
+/// 一律交由 FFmpeg 规范化，避免下游 `hound` 或外部引擎解析失败。
 pub fn is_target_pcm_wav(path: &Path) -> bool {
-    let Ok(reader) = hound::WavReader::open(path) else {
+    let Ok(mut file) = std::fs::File::open(path) else {
         return false;
     };
-    let spec = reader.spec();
-    spec.sample_rate == TARGET_SAMPLE_RATE
-        && spec.channels == TARGET_CHANNELS
-        && spec.sample_format == hound::SampleFormat::Int
-        && spec.bits_per_sample == 16
+    let Ok(file_len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if file_len < 44 {
+        return false;
+    }
+    let mut hdr = [0u8; 44];
+    if file.read_exact(&mut hdr).is_err() {
+        return false;
+    }
+    let riff_ok = &hdr[0..4] == b"RIFF" && &hdr[8..12] == b"WAVE";
+    let fmt_ok =
+        &hdr[12..16] == b"fmt " && u32::from_le_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]) == 16;
+    let format_tag = u16::from_le_bytes([hdr[20], hdr[21]]);
+    let channels = u16::from_le_bytes([hdr[22], hdr[23]]);
+    let sample_rate = u32::from_le_bytes([hdr[24], hdr[25], hdr[26], hdr[27]]);
+    let byte_rate = u32::from_le_bytes([hdr[28], hdr[29], hdr[30], hdr[31]]);
+    let block_align = u16::from_le_bytes([hdr[32], hdr[33]]);
+    let bits_per_sample = u16::from_le_bytes([hdr[34], hdr[35]]);
+    let data_bytes = u64::from(u32::from_le_bytes([hdr[40], hdr[41], hdr[42], hdr[43]]));
+    riff_ok
+        && fmt_ok
+        && format_tag == 1
+        && channels == TARGET_CHANNELS
+        && sample_rate == TARGET_SAMPLE_RATE
+        && byte_rate == TARGET_SAMPLE_RATE * 2
+        && block_align == 2
+        && bits_per_sample == 16
+        && &hdr[36..40] == b"data"
+        && data_bytes.is_multiple_of(2)
+        && 44u64.checked_add(data_bytes) == Some(file_len)
 }
 
 pub const VIDEO_EXTS: &[&str] = &[
@@ -647,73 +817,163 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+pub(crate) const PCM_IO_BUF_BYTES: usize = 64 * 1024;
+
+pub(crate) fn write_pcm16_mono_wav_header(
+    w: &mut impl Write,
+    sample_rate: u32,
+    num_samples: u32,
+) -> Result<(), MediaError> {
+    let data_bytes = num_samples
+        .checked_mul(2)
+        .ok_or_else(|| MediaError::Wav("wav data exceeds 4 GiB limit".to_owned()))?;
+    let riff_size = data_bytes
+        .checked_add(36)
+        .ok_or_else(|| MediaError::Wav("wav size exceeds 4 GiB limit".to_owned()))?;
+    let byte_rate = sample_rate
+        .checked_mul(2)
+        .ok_or_else(|| MediaError::Wav("wav byte rate overflow".to_owned()))?;
+    let mut header = [0u8; 44];
+    header[0..4].copy_from_slice(b"RIFF");
+    header[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    header[8..12].copy_from_slice(b"WAVE");
+    header[12..16].copy_from_slice(b"fmt ");
+    header[16..20].copy_from_slice(&16u32.to_le_bytes());
+    header[20..22].copy_from_slice(&1u16.to_le_bytes());
+    header[22..24].copy_from_slice(&TARGET_CHANNELS.to_le_bytes());
+    header[24..28].copy_from_slice(&sample_rate.to_le_bytes());
+    header[28..32].copy_from_slice(&byte_rate.to_le_bytes());
+    header[32..34].copy_from_slice(&2u16.to_le_bytes());
+    header[34..36].copy_from_slice(&16u16.to_le_bytes());
+    header[36..40].copy_from_slice(b"data");
+    header[40..44].copy_from_slice(&data_bytes.to_le_bytes());
+    w.write_all(&header)
+        .map_err(|e| MediaError::Wav(format!("write wav header: {e}")))
+}
+
+pub(crate) fn copy_pcm_bytes(
+    r: &mut impl Read,
+    w: &mut impl Write,
+    mut remaining: u64,
+    buf: &mut [u8],
+) -> Result<(), MediaError> {
+    while remaining > 0 {
+        let want = remaining.min(buf.len() as u64) as usize;
+        r.read_exact(&mut buf[..want])
+            .map_err(|e| MediaError::Wav(format!("read samples: {e}")))?;
+        w.write_all(&buf[..want])
+            .map_err(|e| MediaError::Wav(format!("write samples: {e}")))?;
+        remaining -= want as u64;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_zero_pcm_samples(w: &mut impl Write, samples: u64) -> Result<(), MediaError> {
+    static ZEROS: [u8; PCM_IO_BUF_BYTES] = [0u8; PCM_IO_BUF_BYTES];
+    let mut remaining = samples
+        .checked_mul(2)
+        .ok_or_else(|| MediaError::Wav("seam bytes overflow".to_owned()))?;
+    while remaining > 0 {
+        let want = remaining.min(ZEROS.len() as u64) as usize;
+        w.write_all(&ZEROS[..want])
+            .map_err(|e| MediaError::Wav(format!("write seam: {e}")))?;
+        remaining -= want as u64;
+    }
+    Ok(())
+}
+
+/// 16kHz 单声道 s16le WAV 的物理静音/直流死线判定：
+/// 零采样或全段振幅峰峰值 `<= 2`（约 < -84 dBFS，绝不会误杀正常轻声/耳语）时返回 `true`。
+/// 格式不符（含非紧凑 `block_align != 2`）或读取失败时返回 `false`（fail-open，交由下游正常处理或报错）。
+pub fn is_digital_silence_wav(path: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
+    let Ok((data_offset, total)) = read_packed_pcm16_mono_span(path) else {
+        return false;
+    };
+    if total == 0 {
+        return true;
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if file.seek(SeekFrom::Start(data_offset)).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; PCM_IO_BUF_BYTES];
+    let mut remaining = match total.checked_mul(2) {
+        Some(n) => n,
+        None => return false,
+    };
+    let mut seen = false;
+    let mut min_s = 0i16;
+    let mut max_s = 0i16;
+    while remaining > 0 {
+        let want = remaining.min(buf.len() as u64) as usize;
+        if file.read_exact(&mut buf[..want]).is_err() {
+            return false;
+        }
+        for pair in buf[..want].as_chunks::<2>().0 {
+            let s = i16::from_le_bytes(*pair);
+            if !seen {
+                min_s = s;
+                max_s = s;
+                seen = true;
+            } else {
+                min_s = min_s.min(s);
+                max_s = max_s.max(s);
+                if i32::from(max_s) - i32::from(min_s) > 2 {
+                    return false;
+                }
+            }
+        }
+        remaining -= want as u64;
+    }
+    true
+}
+
 pub fn slice_wav(
     input: &Path,
     start: f32,
     end: f32,
     out_wav: &Path,
 ) -> Result<PathBuf, MediaError> {
+    use std::io::{Seek, SeekFrom};
     if let Some(parent) = out_wav.parent() {
         std::fs::create_dir_all(parent)?;
     }
 
-    let mut reader = hound::WavReader::open(input)
-        .map_err(|e| MediaError::Wav(format!("open {}: {e}", input.display())))?;
-    let spec = reader.spec();
-    if spec.sample_rate != TARGET_SAMPLE_RATE
-        || spec.channels != TARGET_CHANNELS
-        || spec.sample_format != hound::SampleFormat::Int
-        || spec.bits_per_sample != 16
-    {
-        return Err(MediaError::Wav(format!(
-            "slice expects {} Hz mono s16le, got {} Hz {}ch {}bit {:?}",
-            TARGET_SAMPLE_RATE,
-            spec.sample_rate,
-            spec.channels,
-            spec.bits_per_sample,
-            spec.sample_format
-        )));
-    }
-
-    let total = reader.duration();
+    let (data_offset, total) = read_packed_pcm16_mono_span(input)?;
     let start_s = start.max(0.0);
     let end_s = end.max(start_s);
     let start_i = ((start_s as f64) * f64::from(TARGET_SAMPLE_RATE))
         .round()
-        .clamp(0.0, f64::from(total)) as u32;
+        .clamp(0.0, total as f64) as u64;
     let end_i = ((end_s as f64) * f64::from(TARGET_SAMPLE_RATE))
         .round()
-        .clamp(f64::from(start_i), f64::from(total)) as u32;
+        .clamp(start_i as f64, total as f64) as u64;
     let n = end_i.saturating_sub(start_i);
+    let n_u32 = u32::try_from(n)
+        .map_err(|_| MediaError::Wav("sliced wav exceeds 4 GiB limit".to_owned()))?;
 
-    let mut writer = hound::WavWriter::create(out_wav, spec)
+    let file = std::fs::File::create(out_wav)
         .map_err(|e| MediaError::Wav(format!("create {}: {e}", out_wav.display())))?;
+    let mut writer = std::io::BufWriter::with_capacity(PCM_IO_BUF_BYTES, file);
+    write_pcm16_mono_wav_header(&mut writer, TARGET_SAMPLE_RATE, n_u32)?;
 
-    if n == 0 {
-        writer
-            .finalize()
-            .map_err(|e| MediaError::Wav(format!("finalize: {e}")))?;
-        return Ok(out_wav.to_path_buf());
-    }
-
-    reader
-        .seek(start_i)
-        .map_err(|e| MediaError::Wav(format!("seek: {e}")))?;
-    let byte_len = (n as usize).saturating_mul(2);
-    let mut buf = vec![0u8; byte_len];
-    reader
-        .into_inner()
-        .read_exact(&mut buf)
-        .map_err(|e| MediaError::Wav(format!("read samples: {e}")))?;
-    for chunk in buf.as_chunks::<2>().0 {
-        let sample = i16::from_le_bytes(*chunk);
-        writer
-            .write_sample(sample)
-            .map_err(|e| MediaError::Wav(format!("write sample: {e}")))?;
+    if n > 0 {
+        let mut src = std::fs::File::open(input)
+            .map_err(|e| MediaError::Wav(format!("open {}: {e}", input.display())))?;
+        let offset = data_offset
+            .checked_add(start_i * 2)
+            .ok_or_else(|| MediaError::Wav("wav seek offset overflow".to_owned()))?;
+        src.seek(SeekFrom::Start(offset))
+            .map_err(|e| MediaError::Wav(format!("seek: {e}")))?;
+        let mut buf = vec![0u8; PCM_IO_BUF_BYTES];
+        copy_pcm_bytes(&mut src, &mut writer, n * 2, &mut buf)?;
     }
     writer
-        .finalize()
-        .map_err(|e| MediaError::Wav(format!("finalize: {e}")))?;
+        .flush()
+        .map_err(|e| MediaError::Wav(format!("flush {}: {e}", out_wav.display())))?;
 
     Ok(out_wav.to_path_buf())
 }
@@ -1271,5 +1531,169 @@ mod tests {
         assert!(dst.is_file());
         assert!(is_target_pcm_wav(&dst));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn is_digital_silence_wav_and_bulk_slice_handle_zeros_dc_and_speech() {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "oneasr_silence_slice_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = Cleanup(dir.clone());
+        let spec = hound::WavSpec {
+            channels: TARGET_CHANNELS,
+            sample_rate: TARGET_SAMPLE_RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let write_wav = |name: &str, samples: &[i16]| {
+            let p = dir.join(name);
+            let mut w = hound::WavWriter::create(&p, spec).unwrap();
+            for &s in samples {
+                w.write_sample(s).unwrap();
+            }
+            w.finalize().unwrap();
+            p
+        };
+
+        assert!(is_digital_silence_wav(&write_wav("empty.wav", &[])));
+        assert!(is_digital_silence_wav(&write_wav(
+            "zeros.wav",
+            &vec![0i16; 40_000]
+        )));
+        assert!(is_digital_silence_wav(&write_wav(
+            "dc.wav",
+            &vec![300i16; 40_000]
+        )));
+        assert!(is_digital_silence_wav(&write_wav(
+            "dither.wav",
+            &[-1i16, 0, 1, 0, -1, 1]
+        )));
+
+        // > 2×64 KiB 的低音量信号（约 -60 dBFS）：不得被误判为数字静音，且跨多轮缓冲切片逐采样一致。
+        let speech_like: Vec<i16> = (0..80_000)
+            .map(|i| match i {
+                72_000 => 32,
+                72_001 => -32,
+                72_002 => i16::MIN,
+                72_003 => i16::MAX,
+                _ => 0,
+            })
+            .collect();
+        let src = write_wav("speech.wav", &speech_like);
+        assert!(!is_digital_silence_wav(&src));
+
+        let sliced = dir.join("sliced.wav");
+        slice_wav(&src, 0.0, 4.5, &sliced).unwrap();
+        assert!(is_target_pcm_wav(&sliced));
+        let got: Vec<i16> = hound::WavReader::open(&sliced)
+            .unwrap()
+            .samples::<i16>()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(got.len(), 72_000);
+        assert_eq!(got, speech_like[..72_000]);
+
+        // 带奇字节填充 JUNK 块与尾随 metadata 块的标准 PCM16 WAV：必须正确跳过并定位 data。
+        let junk_wav = dir.join("junk_padded.wav");
+        {
+            let mut raw = Vec::new();
+            let mut data_bytes = Vec::new();
+            for s in [0i16, 0, 50, -50] {
+                data_bytes.extend_from_slice(&s.to_le_bytes());
+            }
+            let fmt_bytes: [u8; 16] = {
+                let mut f = [0u8; 16];
+                f[0..2].copy_from_slice(&1u16.to_le_bytes());
+                f[2..4].copy_from_slice(&1u16.to_le_bytes());
+                f[4..8].copy_from_slice(&TARGET_SAMPLE_RATE.to_le_bytes());
+                f[8..12].copy_from_slice(&(TARGET_SAMPLE_RATE * 2).to_le_bytes());
+                f[12..14].copy_from_slice(&2u16.to_le_bytes());
+                f[14..16].copy_from_slice(&16u16.to_le_bytes());
+                f
+            };
+            let junk_payload = b"odd";
+            let trail_payload = b"meta";
+            let riff_payload_len = 4 + (8 + 16) + (8 + 3 + 1) + (8 + data_bytes.len()) + (8 + 4);
+            raw.extend_from_slice(b"RIFF");
+            raw.extend_from_slice(&(riff_payload_len as u32).to_le_bytes());
+            raw.extend_from_slice(b"WAVE");
+            raw.extend_from_slice(b"fmt ");
+            raw.extend_from_slice(&16u32.to_le_bytes());
+            raw.extend_from_slice(&fmt_bytes);
+            raw.extend_from_slice(b"JUNK");
+            raw.extend_from_slice(&(junk_payload.len() as u32).to_le_bytes());
+            raw.extend_from_slice(junk_payload);
+            raw.push(0); // odd-byte RIFF pad
+            raw.extend_from_slice(b"data");
+            raw.extend_from_slice(&(data_bytes.len() as u32).to_le_bytes());
+            raw.extend_from_slice(&data_bytes);
+            raw.extend_from_slice(b"LIST");
+            raw.extend_from_slice(&(trail_payload.len() as u32).to_le_bytes());
+            raw.extend_from_slice(trail_payload);
+            std::fs::write(&junk_wav, &raw).unwrap();
+        }
+        assert!(
+            !is_target_pcm_wav(&junk_wav),
+            "含奇字节填充 JUNK 与尾随 metadata 的非规范 WAV 必须走 FFmpeg 规范化"
+        );
+        assert!(!is_digital_silence_wav(&junk_wav));
+        let junk_sliced = dir.join("junk_sliced.wav");
+        slice_wav(&junk_wav, 0.0, 0.001, &junk_sliced).unwrap();
+        assert!(is_target_pcm_wav(&junk_sliced));
+
+        // 截断 data 块必须被拒绝（不得误判静音）。
+        let trunc_wav = dir.join("truncated.wav");
+        let mut trunc_bytes = std::fs::read(&junk_wav).unwrap();
+        trunc_bytes.truncate(40);
+        std::fs::write(&trunc_wav, &trunc_bytes).unwrap();
+        assert!(!is_target_pcm_wav(&trunc_wav));
+        assert!(!is_digital_silence_wav(&trunc_wav));
+
+        // WAVE_FORMAT_EXTENSIBLE：16 有效位但物理容器 32 位（block_align = 4），
+        // 必须被紧凑 PCM16 校验拒绝，绝不能只扫前半段静音并吞掉后半段语音。
+        let ext_wav = dir.join("ext_16in32.wav");
+        {
+            let mut fmt = [0u8; 40];
+            fmt[0..2].copy_from_slice(&0xFFFEu16.to_le_bytes());
+            fmt[2..4].copy_from_slice(&1u16.to_le_bytes());
+            fmt[4..8].copy_from_slice(&TARGET_SAMPLE_RATE.to_le_bytes());
+            fmt[8..12].copy_from_slice(&(TARGET_SAMPLE_RATE * 4).to_le_bytes());
+            fmt[12..14].copy_from_slice(&4u16.to_le_bytes()); // block_align = 4
+            fmt[14..16].copy_from_slice(&16u16.to_le_bytes()); // bits_per_sample = 16
+            fmt[16..18].copy_from_slice(&22u16.to_le_bytes()); // cb_size = 22
+            fmt[18..20].copy_from_slice(&16u16.to_le_bytes()); // valid_bits = 16
+            fmt[24..40].copy_from_slice(&KSDATAFORMAT_SUBTYPE_PCM);
+            let mut data = vec![0u8; 16_000 * 4]; // 1s silence
+            for _ in 0..16_000 {
+                data.extend_from_slice(&1000i32.to_le_bytes()); // 1s speech
+            }
+            let riff_len = 4 + (8 + 40) + (8 + data.len());
+            let mut raw = Vec::with_capacity(8 + riff_len);
+            raw.extend_from_slice(b"RIFF");
+            raw.extend_from_slice(&(riff_len as u32).to_le_bytes());
+            raw.extend_from_slice(b"WAVEfmt ");
+            raw.extend_from_slice(&40u32.to_le_bytes());
+            raw.extend_from_slice(&fmt);
+            raw.extend_from_slice(b"data");
+            raw.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            raw.extend_from_slice(&data);
+            std::fs::write(&ext_wav, &raw).unwrap();
+        }
+        assert!(!is_target_pcm_wav(&ext_wav));
+        assert!(!is_digital_silence_wav(&ext_wav));
+        assert!(slice_wav(&ext_wav, 0.0, 1.0, &dir.join("ext_out.wav")).is_err());
     }
 }

@@ -77,6 +77,9 @@ pub(crate) fn spacing_pieces<'a>(parts: impl Iterator<Item = &'a str>) -> Vec<Sp
 }
 
 fn tighten_marks(token: &str) -> String {
+    if !token.contains(' ') {
+        return token.to_owned();
+    }
     token
         .replace(" ,", ",")
         .replace(" .", ".")
@@ -84,6 +87,30 @@ fn tighten_marks(token: &str) -> String {
         .replace(" ?", "?")
         .replace(" :", ":")
         .replace(" ;", ";")
+}
+
+/// 返回非空 trim 后 token 的 `(紧缩后字符数, has_spacing_word, allows_space_after, opens_with_tight_mark)`，
+/// 供 `subtitle_layout` 的 O(1) 前缀和复用，与 `spacing_pieces` 语义严格一致。
+pub(crate) fn tightened_char_metrics(raw: &str) -> Option<(usize, bool, bool, bool)> {
+    let token = raw.trim();
+    if token.is_empty() {
+        return None;
+    }
+    let char_len = if token.contains(' ') {
+        tighten_marks(token).chars().count()
+    } else {
+        token.chars().count()
+    };
+    let opens_with_tight_mark = matches!(
+        token.chars().next(),
+        Some(',' | '.' | '!' | '?' | ':' | ';')
+    );
+    Some((
+        char_len,
+        token_has_spacing_word(token),
+        token_allows_space_after(token),
+        opens_with_tight_mark,
+    ))
 }
 
 pub(crate) fn join_words<'a>(parts: impl Iterator<Item = &'a str>) -> String {

@@ -222,6 +222,7 @@ impl FastRag {
         let mut matches = self.scan_group(&self.non_en_entries, &input, &text_block, &input_counts);
         matches.extend(self.scan_group(&self.en_entries, &input, &text_block, &input_counts));
 
+        let empty_block = BlockPattern::empty();
         let per_match: Vec<Vec<(usize, f64, usize)>> = matches
             .par_iter()
             .map_init(MatchScratch::default, |ms, (idx, _score)| {
@@ -236,11 +237,23 @@ impl FastRag {
                 }
                 ms.remaining.copy_from_slice(&input);
 
+                let mut iter = 0usize;
                 loop {
-                    let rem_block = BlockPattern::masks_only(&ms.remaining, num_symbols);
+                    // 当 input.len() > hw_len 时，alignment_text_pattern 内部会交换方向且永不读取
+                    // 较长序列的 BlockPattern（见 partial_ratio.rs:align_oriented），直接传空表免重建。
+                    let rebuilt;
+                    let rem_block = if input.len() > hw_len {
+                        &empty_block
+                    } else if iter == 0 {
+                        &text_block
+                    } else {
+                        rebuilt = BlockPattern::masks_only(&ms.remaining, num_symbols);
+                        &rebuilt
+                    };
+                    iter += 1;
                     let al: ScoreAlignment = alignment_text_pattern(
                         &ms.remaining,
-                        &rem_block,
+                        rem_block,
                         pattern,
                         &e.block,
                         e.pr_cutoff,

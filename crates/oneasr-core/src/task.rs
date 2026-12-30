@@ -27,6 +27,7 @@ const PLAN: &str = "plan.json";
 const CHUNKS_DIR: &str = "chunks";
 const ALIGNS_DIR: &str = "aligns";
 const TIMINGS: &str = "timings.json";
+const TIMINGS_LOCK: &str = "timings.lock";
 
 pub fn tasks_root(data_root: &Path) -> PathBuf {
     data_root.join(TASKS_DIR)
@@ -149,6 +150,14 @@ pub struct WorkStore {
     dir: PathBuf,
     manifest: Manifest,
     committed: BTreeMap<StageKey, JournalEntry>,
+    /// 本实例尚未刷盘的耗时增量：按增量合并回磁盘，避免并发 WorkStore 互相覆盖总数。
+    timings_delta: Timings,
+}
+
+impl Drop for WorkStore {
+    fn drop(&mut self) {
+        self.flush_timings();
+    }
 }
 
 fn build_manifest(
@@ -196,6 +205,7 @@ impl WorkStore {
             dir,
             manifest,
             committed: BTreeMap::new(),
+            timings_delta: Timings::default(),
         };
         if let Some(existing) = store.read_manifest() {
             if existing.same_inputs(&store.manifest) {
@@ -231,21 +241,18 @@ impl WorkStore {
         if !dir.is_dir() {
             return None;
         }
-        let probe = Self {
+        let mut store = Self {
             dir,
             manifest: manifest.clone(),
             committed: BTreeMap::new(),
+            timings_delta: Timings::default(),
         };
-        let existing = probe.read_manifest()?;
+        let existing = store.read_manifest()?;
         if !existing.same_inputs(&manifest) {
             return None;
         }
         manifest.duration_secs = existing.duration_secs;
-        let mut store = Self {
-            dir: probe.dir,
-            manifest,
-            committed: BTreeMap::new(),
-        };
+        store.manifest = manifest;
         store.committed = store.read_journal();
         Some(store)
     }
@@ -278,12 +285,14 @@ impl WorkStore {
         let _ = crate::media::write_atomic(&self.path(MANIFEST), &text);
     }
 
-    fn wipe(&self) {
+    fn wipe(&mut self) {
+        self.timings_delta = Timings::default();
         let _ = fs::remove_dir_all(&self.dir);
     }
 
-    pub fn finish(&self) {
+    pub fn finish(&mut self) {
         if keep_scratch() {
+            self.flush_timings();
             return;
         }
         self.wipe();
@@ -384,11 +393,6 @@ impl WorkStore {
         };
         let rel = key.relative();
         let path = self.path(&rel);
-        if let Some(parent) = path.parent()
-            && fs::create_dir_all(parent).is_err()
-        {
-            return false;
-        }
         if crate::media::write_atomic(&path, &bytes).is_err() {
             return false;
         }
@@ -418,36 +422,127 @@ impl WorkStore {
         count
     }
 
-    pub fn add_stage_ms(&mut self, stage: &str, ms: u64) {
-        if ms == 0 {
-            return;
+    /// 持久化失效指定阶段 `>= from_index` 的已提交记录与产物文件。
+    /// 重算前面任一分块时调用，防止新旧分块展开错位后静默复用旧对齐结果。
+    /// 删除路径只由受信任的 `StageKey::relative()` 推导，不采信日志里的 `artifact` 字符串。
+    pub fn clear_stage_from(
+        &mut self,
+        stage: StageName,
+        from_index: usize,
+    ) -> Result<(), AsrError> {
+        let stale: Vec<StageKey> = self
+            .committed
+            .keys()
+            .copied()
+            .filter(|key| key.stage == stage && key.index >= from_index)
+            .collect();
+        if stale.is_empty() {
+            return Ok(());
         }
-        let mut timings = self.timings();
-        *timings.stages.entry(stage.to_owned()).or_insert(0) += ms;
-        self.save_timings(&timings);
+        let mut kept = self.committed.clone();
+        for key in &stale {
+            kept.remove(key);
+        }
+        let mut text = String::new();
+        for entry in kept.values() {
+            let line = serde_json::to_string(entry)
+                .map_err(|error| AsrError::Other(format!("serialize journal: {error}")))?;
+            text.push_str(&line);
+            text.push('\n');
+        }
+        if let Err(error) = crate::media::write_atomic(&self.path(JOURNAL), text.as_bytes()) {
+            crate::diagnostics::trace_log(format!(
+                "task: invalidate {stage:?}>={from_index} journal write failed: {error}"
+            ));
+            return Err(error.into());
+        }
+        self.committed = kept;
+        for key in stale {
+            let _ = fs::remove_file(self.path(&key.relative()));
+        }
+        Ok(())
     }
 
-    pub fn add_attempt_ms(&mut self, ms: u64) {
-        if ms == 0 {
-            return;
-        }
-        let mut timings = self.timings();
-        timings.attempts_ms = timings.attempts_ms.saturating_add(ms);
-        self.save_timings(&timings);
+    fn has_timings_delta(&self) -> bool {
+        !self.timings_delta.stages.is_empty() || self.timings_delta.attempts_ms > 0
     }
 
-    pub fn timings(&self) -> Timings {
+    fn read_timings_from_disk(&self) -> Timings {
         fs::read_to_string(self.path(TIMINGS))
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default()
     }
 
-    fn save_timings(&self, timings: &Timings) {
-        let Ok(bytes) = serde_json::to_vec_pretty(timings) else {
+    fn merge_timings(mut base: Timings, delta: &Timings) -> Timings {
+        for (k, &v) in &delta.stages {
+            *base.stages.entry(k.clone()).or_insert(0) += v;
+        }
+        base.attempts_ms = base.attempts_ms.saturating_add(delta.attempts_ms);
+        base
+    }
+
+    pub fn add_stage_ms(&mut self, stage: &str, ms: u64) {
+        if ms == 0 {
             return;
+        }
+        *self
+            .timings_delta
+            .stages
+            .entry(stage.to_owned())
+            .or_insert(0) += ms;
+    }
+
+    pub fn add_attempt_ms(&mut self, ms: u64) {
+        if ms == 0 {
+            return;
+        }
+        self.timings_delta.attempts_ms = self.timings_delta.attempts_ms.saturating_add(ms);
+    }
+
+    pub fn timings(&self) -> Timings {
+        let base = self.read_timings_from_disk();
+        if self.has_timings_delta() {
+            Self::merge_timings(base, &self.timings_delta)
+        } else {
+            base
+        }
+    }
+
+    pub fn flush_timings(&mut self) {
+        if !self.has_timings_delta() || !self.dir.is_dir() {
+            return;
+        }
+        let lock_file = match OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(self.path(TIMINGS_LOCK))
+        {
+            Ok(file) => file,
+            Err(error) => {
+                crate::diagnostics::trace_log(format!("task: timings lock open failed: {error}"));
+                return;
+            }
         };
-        let _ = crate::media::write_atomic(&self.path(TIMINGS), &bytes);
+        if let Err(error) = lock_file.lock() {
+            crate::diagnostics::trace_log(format!("task: timings lock failed: {error}"));
+            return;
+        }
+        let merged = Self::merge_timings(self.read_timings_from_disk(), &self.timings_delta);
+        match serde_json::to_vec_pretty(&merged) {
+            Ok(bytes) => match crate::media::write_atomic(&self.path(TIMINGS), &bytes) {
+                Ok(()) => self.timings_delta = Timings::default(),
+                Err(error) => {
+                    crate::diagnostics::trace_log(format!("task: timings flush failed: {error}"))
+                }
+            },
+            Err(error) => {
+                crate::diagnostics::trace_log(format!("task: timings serialize failed: {error}"))
+            }
+        }
+        drop(lock_file);
     }
 
     pub fn progress(&self) -> Option<Progress> {
@@ -714,7 +809,7 @@ pub fn save_index(data_root: &Path, records: &[QueueRecord]) {
 }
 
 pub fn finalize_history(
-    store: &WorkStore,
+    store: &mut WorkStore,
     data_root: &Path,
     stamp: &str,
     manifest: &serde_json::Value,
@@ -1206,7 +1301,7 @@ mod tests {
         fs::write(&output, b"1\n00:00:00,000 --> 00:00:01,000\nhi\n").unwrap();
 
         let dir = finalize_history(
-            &store,
+            &mut store,
             &root,
             "20261118-120000",
             &serde_json::json!({"name": "demo"}),
@@ -1224,7 +1319,7 @@ mod tests {
     fn finalize_copy_failure_leaves_no_visible_manifest() {
         let root = temp_dir("history_partial");
         let source = source_file(&root);
-        let store =
+        let mut store =
             WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
         let missing = root.join("missing.srt");
         let identity = source_identity(&source);
@@ -1235,7 +1330,7 @@ mod tests {
         ));
 
         let err = finalize_history(
-            &store,
+            &mut store,
             &root,
             "20261118-130000",
             &serde_json::json!({"name": "demo"}),
@@ -1592,6 +1687,169 @@ mod tests {
         assert_eq!(
             (p_malformed.transcribed, p_malformed.segments),
             (3, c0.segments.len())
+        );
+    }
+
+    #[test]
+    fn timings_are_cached_in_memory_and_flushed_on_drop_not_after_finish() {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = temp_dir("timings-lazy");
+        let _cleanup = Cleanup(root.clone());
+        let source = source_file(&root);
+        let work_dir = {
+            let mut store =
+                WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default())
+                    .unwrap();
+            let dir = store.dir().to_path_buf();
+            store.add_stage_ms("aligning", 120);
+            store.add_stage_ms("aligning", 80);
+            store.add_attempt_ms(55);
+            assert!(
+                !dir.join(TIMINGS).exists(),
+                "add_stage_ms 不应每次都写盘 fsync timings.json"
+            );
+            let mem = store.timings();
+            assert_eq!(mem.stage("aligning"), 200);
+            assert_eq!(mem.attempts_ms, 55);
+            dir
+        };
+        assert!(
+            work_dir.join(TIMINGS).is_file(),
+            "Drop 时必须把脏 timings 刷盘"
+        );
+        let mut reopened =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        assert_eq!(reopened.timings().stage("aligning"), 200);
+        assert_eq!(reopened.timings().attempts_ms, 55);
+
+        // 并发双实例按增量合并，不互相覆盖总数。
+        let mut other =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        reopened.add_stage_ms("aligning", 30);
+        other.add_stage_ms("aligning", 40);
+        other.add_attempt_ms(10);
+        reopened.flush_timings();
+        other.flush_timings();
+        assert_eq!(other.timings().stage("aligning"), 270);
+        assert_eq!(other.timings().attempts_ms, 65);
+
+        reopened.add_stage_ms("exporting", 10);
+        reopened.wipe();
+        drop(reopened);
+        assert!(
+            !work_dir.exists(),
+            "wipe 删除 work 目录后 Drop 不得再把 timings.json 写回来"
+        );
+    }
+
+    #[test]
+    fn concurrent_flush_timings_preserves_all_deltas() {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = temp_dir("timings-concurrent");
+        let _cleanup = Cleanup(root.clone());
+        let source = source_file(&root);
+        let _seed =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+
+        let threads = 4usize;
+        let rounds = 25usize;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(threads));
+        let mut handles = Vec::with_capacity(threads);
+        for _ in 0..threads {
+            let root = root.clone();
+            let source = source.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                let mut store =
+                    WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default())
+                        .unwrap();
+                for _ in 0..rounds {
+                    store.add_stage_ms("aligning", 1);
+                    store.add_attempt_ms(1);
+                    barrier.wait();
+                    store.flush_timings();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let check =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        let expected = (threads * rounds) as u64;
+        assert_eq!(check.timings().stage("aligning"), expected);
+        assert_eq!(check.timings().attempts_ms, expected);
+    }
+
+    #[test]
+    fn clear_stage_from_ignores_untrusted_artifact_and_propagates_write_error() {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = temp_dir("clear-stage-safe");
+        let _cleanup = Cleanup(root.clone());
+        let source = source_file(&root);
+        let outside = root.join("outside.txt");
+        fs::write(&outside, b"keep").unwrap();
+
+        let mut store =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        let dir = store.dir().to_path_buf();
+        let dummy = serde_json::json!({"ok": true});
+        assert!(store.commit_bytes(StageKey::align(0), &dummy, &Producer::default()));
+        let expected_artifact = dir.join(StageKey::align(0).relative());
+        assert!(expected_artifact.is_file());
+
+        // 篡改 journal 中的 artifact 路径，指向 work 目录外的文件。
+        let traversal = Path::new("..").join("..").join("..").join("outside.txt");
+        let journal_path = dir.join(JOURNAL);
+        let raw = fs::read_to_string(&journal_path).unwrap();
+        let mut entry: JournalEntry = serde_json::from_str(raw.trim()).unwrap();
+        entry.artifact = traversal.to_string_lossy().into_owned();
+        fs::write(
+            &journal_path,
+            format!("{}\n", serde_json::to_string(&entry).unwrap()),
+        )
+        .unwrap();
+
+        let mut reopened =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        reopened.clear_stage_from(StageName::Align, 0).unwrap();
+        assert!(
+            outside.is_file(),
+            "clear_stage_from 不得依据日志 artifact 字段删除 work 目录外文件"
+        );
+        assert!(
+            !expected_artifact.exists(),
+            "clear_stage_from 仍应按 StageKey::relative() 清理真实对齐产物"
+        );
+
+        // 将 journal.jsonl 替换为目录以触发写盘失败：必须返回 Err 且保留内存提交态与文件。
+        assert!(reopened.commit_bytes(StageKey::align(1), &dummy, &Producer::default()));
+        let kept_artifact = dir.join(StageKey::align(1).relative());
+        fs::remove_file(&journal_path).unwrap();
+        fs::create_dir(&journal_path).unwrap();
+        assert!(reopened.clear_stage_from(StageName::Align, 0).is_err());
+        assert!(
+            reopened.committed.contains_key(&StageKey::align(1)),
+            "journal 写盘失败时不得清空内存中的已提交记录"
+        );
+        assert!(
+            kept_artifact.is_file(),
+            "journal 写盘失败时不得提前删除对齐产物"
         );
     }
 }

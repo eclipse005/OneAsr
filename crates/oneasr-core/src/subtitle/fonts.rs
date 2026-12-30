@@ -129,6 +129,17 @@ pub fn scan_fonts_dir(dir: &Path) -> Vec<DiscoveredFont> {
 /// 菜单按家族合并，渲染端仍需注册同一家族的所有字重。复用解析名称时读取的字节。
 pub fn scan_fonts_with_faces(
     dir: &Path,
+    register: impl FnMut(&Path, Vec<u8>),
+) -> Vec<DiscoveredFont> {
+    scan_fonts_with_cache(dir, |_, _, _| None, |_, _, _, _| {}, register)
+}
+
+/// 与 [`scan_fonts_with_faces`] 语义一致，但允许调用方按 `(path, len, mtime)` 缓存
+/// 已注册字体的元数据，避免启动二次扫描与打开样式检查器时重复读入几十 MB 字体文件。
+pub fn scan_fonts_with_cache(
+    dir: &Path,
+    mut cache_get: impl FnMut(&Path, u64, Option<std::time::SystemTime>) -> Option<DiscoveredFont>,
+    mut cache_put: impl FnMut(&Path, u64, Option<std::time::SystemTime>, &DiscoveredFont),
     mut register: impl FnMut(&Path, Vec<u8>),
 ) -> Vec<DiscoveredFont> {
     let mut builtins: Vec<Option<DiscoveredFont>> = vec![None; BUILTIN_FONTS.len()];
@@ -146,26 +157,52 @@ pub fn scan_fonts_with_faces(
             continue;
         };
         let file_name = file_name.to_string();
-        let parsed = std::fs::read(&path).ok().and_then(|bytes| {
-            let names = read_otf_font_names(&bytes);
-            register(&path, bytes);
-            names
-        });
+        let meta = std::fs::metadata(&path).ok();
+        let len = meta.as_ref().map(|m| m.len());
+        let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+        if let Some(len) = len
+            && let Some(cached) = cache_get(&path, len, mtime)
+        {
+            if let Some(spec) = builtin_by_file_name(&file_name) {
+                let slot = &mut builtins[builtin_index(spec)];
+                if slot.is_some() && !file_name.eq_ignore_ascii_case(spec.file_name) {
+                    continue;
+                }
+                *slot = Some(cached);
+            } else {
+                customs.push(cached);
+            }
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let parsed = read_otf_font_names(&bytes);
+        register(&path, bytes);
         if let Some(spec) = builtin_by_file_name(&file_name) {
+            let item = DiscoveredFont {
+                path: path.clone(),
+                file_name: file_name.clone(),
+                builtin_id: Some(spec.id),
+                ass_family: spec.ass_family.to_string(),
+                preview_candidates: builtin_candidates(spec, parsed.as_ref()),
+            };
+            // 先写入元数据缓存再做菜单去重，避免同家族另一字重（如 Noto Regular）每次重复读盘。
+            if let Some(len) = len {
+                cache_put(&path, len, mtime, &item);
+            }
             let slot = &mut builtins[builtin_index(spec)];
             if slot.is_some() && !file_name.eq_ignore_ascii_case(spec.file_name) {
                 continue;
             }
-            *slot = Some(DiscoveredFont {
-                path,
-                file_name,
-                builtin_id: Some(spec.id),
-                ass_family: spec.ass_family.to_string(),
-                preview_candidates: builtin_candidates(spec, parsed.as_ref()),
-            });
-        } else {
-            customs.push(custom_font(path, file_name, parsed));
+            *slot = Some(item);
+            continue;
         }
+        let discovered = custom_font(path.clone(), file_name, parsed);
+        if let Some(len) = len {
+            cache_put(&path, len, mtime, &discovered);
+        }
+        customs.push(discovered);
     }
     customs.sort_by(|a, b| {
         display_name(a)
@@ -751,6 +788,105 @@ mod tests {
         assert_eq!(
             resolve_preview_family("Missing Font", &discovered, &available),
             "Missing Font"
+        );
+    }
+
+    #[test]
+    fn scan_fonts_with_cache_skips_rereading_unchanged_font() {
+        use std::collections::HashMap;
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "oneasr_fonts_cache_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = Cleanup(dir.clone());
+        std::fs::write(dir.join("custom.ttf"), b"not-a-real-ttf").unwrap();
+
+        type FontCacheEntry = (u64, Option<std::time::SystemTime>, DiscoveredFont);
+        let cache: std::cell::RefCell<HashMap<PathBuf, FontCacheEntry>> =
+            std::cell::RefCell::new(HashMap::new());
+        let mut reads = 0usize;
+        let first = scan_fonts_with_cache(
+            &dir,
+            |path, len, mtime| {
+                cache
+                    .borrow()
+                    .get(path)
+                    .filter(|(l, m, _)| *l == len && *m == mtime)
+                    .map(|(_, _, f)| f.clone())
+            },
+            |path, len, mtime, font| {
+                cache
+                    .borrow_mut()
+                    .insert(path.to_path_buf(), (len, mtime, font.clone()));
+            },
+            |_, _| reads += 1,
+        );
+        assert_eq!(first.len(), 1);
+        assert_eq!(reads, 1);
+
+        let second = scan_fonts_with_cache(
+            &dir,
+            |path, len, mtime| {
+                cache
+                    .borrow()
+                    .get(path)
+                    .filter(|(l, m, _)| *l == len && *m == mtime)
+                    .map(|(_, _, f)| f.clone())
+            },
+            |path, len, mtime, font| {
+                cache
+                    .borrow_mut()
+                    .insert(path.to_path_buf(), (len, mtime, font.clone()));
+            },
+            |_, _| reads += 1,
+        );
+        assert_eq!(second.len(), 1);
+        assert_eq!(reads, 1, "未变更字体二次扫描必须命中缓存，不得重读文件");
+        assert_eq!(first[0].file_name, second[0].file_name);
+
+        // 同家族双字重（Bold + Regular）：即便菜单去重跳过 Regular，也必须缓存它避免反复重读。
+        std::fs::write(dir.join("NotoSansSC-Bold.otf"), b"bold").unwrap();
+        std::fs::write(dir.join("NotoSansSC-Regular.otf"), b"regular").unwrap();
+        let family_reads = std::cell::Cell::new(0usize);
+        let run_scan = || {
+            scan_fonts_with_cache(
+                &dir,
+                |path, len, mtime| {
+                    cache
+                        .borrow()
+                        .get(path)
+                        .filter(|(l, m, _)| *l == len && *m == mtime)
+                        .map(|(_, _, f)| f.clone())
+                },
+                |path, len, mtime, font| {
+                    cache
+                        .borrow_mut()
+                        .insert(path.to_path_buf(), (len, mtime, font.clone()));
+                },
+                |_, _| family_reads.set(family_reads.get() + 1),
+            )
+        };
+        let third = run_scan();
+        assert_eq!(third.len(), 2, "同家族双字重在菜单中合并为 1 项");
+        assert_eq!(family_reads.get(), 2, "首次扫入 Bold 与 Regular 各读一次");
+        let fourth = run_scan();
+        assert_eq!(fourth.len(), 2);
+        assert_eq!(
+            family_reads.get(),
+            2,
+            "二次扫描 Regular 也必须命中缓存不再重读"
         );
     }
 }

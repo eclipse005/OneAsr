@@ -247,6 +247,9 @@ impl JobExecutor for CoreExecutor {
                         audio: update.audio,
                     });
                 }
+                if let Some(warning) = update.warning {
+                    emit(RunEvent::Notice { text: warning });
+                }
             };
 
             match &job.kind {
@@ -287,7 +290,7 @@ impl JobExecutor for CoreExecutor {
         });
         record_pipeline_trace(&mut journal);
 
-        let work = WorkStore::inspect(&data_root, &source, job.task_kind(), settings);
+        let mut work = WorkStore::inspect(&data_root, &source, job.task_kind(), settings);
         let timing = work
             .as_ref()
             .map(oneasr_core::accumulated_timing)
@@ -295,7 +298,7 @@ impl JobExecutor for CoreExecutor {
 
         match result {
             Ok(primary) => {
-                if let Some(w) = work.as_ref() {
+                if let Some(w) = work.as_mut() {
                     w.finish();
                 }
                 for event in timing_events(&timing) {
@@ -310,7 +313,7 @@ impl JobExecutor for CoreExecutor {
                 });
             }
             Err(e) => {
-                if let Some(w) = work.as_ref()
+                if let Some(w) = work.as_mut()
                     && w.progress().is_none()
                 {
                     w.finish();

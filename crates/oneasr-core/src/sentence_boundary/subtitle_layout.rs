@@ -1330,12 +1330,14 @@ fn dp_split_span(
         max_unit: budget.force_ceiling.max(budget.limit),
         char: budget.char_limit,
     };
-    let span_words = words[start..=end].to_vec();
-    let char_of: Box<dyn Fn(usize, usize) -> f64 + Send> = if hard.char_limited() {
-        let span_words = span_words.clone();
-        Box::new(move |a, b| display_chars(&span_words[a..=b]))
-    } else {
-        Box::new(|_, _| 0.0)
+    let prefix_chars = hard
+        .char_limited()
+        .then(|| PrefixDisplayChars::new(&words[start..=end]));
+    let char_of = |a: usize, b: usize| -> f64 {
+        match &prefix_chars {
+            Some(pc) => pc.len(a, b),
+            None => 0.0,
+        }
     };
 
     let total_units = prefix[n];
@@ -1509,7 +1511,7 @@ fn dp_split_span(
             budget,
             vad_index,
             &prefix,
-            &*char_of,
+            &char_of,
             &hard,
             &force_base,
             &advisor,
@@ -1663,7 +1665,7 @@ fn dp_split_span(
             start,
             n,
             &prefix,
-            &*char_of,
+            &char_of,
             budget,
             &hard,
             &base_cost,
@@ -1692,7 +1694,7 @@ fn dp_split_span(
     absorb_short_fragments(
         &mut cuts_rel,
         &prefix,
-        &*char_of,
+        &char_of,
         n,
         &hard,
         &|cut_k| {
@@ -2180,6 +2182,70 @@ fn is_comma(token: &str) -> bool {
     matches!(ch, Some(',') | Some('，') | Some('、'))
 }
 
+struct PrefixDisplayChars {
+    prefix: Vec<usize>,
+    space_before: Vec<u8>,
+    next_non_empty: Vec<usize>,
+}
+
+impl PrefixDisplayChars {
+    fn new(words: &[WordTokenDto]) -> Self {
+        let n = words.len();
+        let mut prefix = vec![0usize; n + 1];
+        let mut space_before = vec![0u8; n];
+        let mut is_non_empty = vec![false; n];
+        let mut any_seen = false;
+        let mut prev_has_spacing_word = false;
+        let mut prev_allows_space_after = false;
+        for (k, word) in words.iter().enumerate() {
+            if let Some((char_len, has_spacing, allows_after, opens_tight)) =
+                super::util::tightened_char_metrics(&word.word)
+            {
+                let sb = usize::from(
+                    any_seen
+                        && has_spacing
+                        && (prev_has_spacing_word || prev_allows_space_after)
+                        && !opens_tight,
+                );
+                space_before[k] = sb as u8;
+                prefix[k + 1] = prefix[k] + sb + char_len;
+                is_non_empty[k] = true;
+                any_seen = true;
+                prev_has_spacing_word = has_spacing;
+                prev_allows_space_after = allows_after;
+            } else {
+                prefix[k + 1] = prefix[k];
+            }
+        }
+        let mut next_non_empty = vec![n; n];
+        let mut next = n;
+        for k in (0..n).rev() {
+            if is_non_empty[k] {
+                next = k;
+            }
+            next_non_empty[k] = next;
+        }
+        Self {
+            prefix,
+            space_before,
+            next_non_empty,
+        }
+    }
+
+    fn len(&self, a: usize, b: usize) -> f64 {
+        if a > b || a >= self.next_non_empty.len() {
+            return 0.0;
+        }
+        let b_clamped = b.min(self.next_non_empty.len() - 1);
+        let first = self.next_non_empty[a];
+        if first > b_clamped {
+            return 0.0;
+        }
+        (self.prefix[b_clamped + 1] - self.prefix[a] - usize::from(self.space_before[first])) as f64
+    }
+}
+
+#[cfg(test)]
 fn display_chars(words: &[WordTokenDto]) -> f64 {
     super::util::join_words(words.iter().map(|w| w.word.as_str()))
         .chars()
@@ -2459,5 +2525,33 @@ mod tests {
         };
         assert!(!is_strong_pause(1.155, frac_rhythm));
         assert!(is_strong_pause(1.156, frac_rhythm));
+    }
+
+    #[test]
+    fn prefix_display_chars_matches_join_words_across_all_subspans() {
+        let tokens = [
+            "Hello", " ", "", "world", " ,", "你好", "世界", "test", "!", " foo", "bar", ":", "a",
+            " .", "。", "end",
+        ];
+        let words: Vec<WordTokenDto> = tokens
+            .iter()
+            .enumerate()
+            .map(|(i, w)| WordTokenDto {
+                word: (*w).to_owned(),
+                start: i as f64,
+                end: (i + 1) as f64,
+            })
+            .collect();
+        let prefix = PrefixDisplayChars::new(&words);
+        for a in 0..words.len() {
+            for b in a..words.len() {
+                assert_eq!(
+                    prefix.len(a, b),
+                    display_chars(&words[a..=b]),
+                    "mismatch for [{a}..={b}]: {:?}",
+                    &tokens[a..=b]
+                );
+            }
+        }
     }
 }

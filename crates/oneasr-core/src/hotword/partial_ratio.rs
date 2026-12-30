@@ -80,6 +80,17 @@ impl BlockPattern {
         Self::build(pattern, num_symbols, Vec::new())
     }
 
+    pub fn empty() -> Self {
+        Self {
+            len: 0,
+            num_symbols: 0,
+            words: 0,
+            masks: Vec::new(),
+            present: Vec::new(),
+            distinct: Vec::new(),
+        }
+    }
+
     fn build(pattern: &[Code], num_symbols: usize, distinct: Vec<(u32, u32)>) -> Self {
         let len = pattern.len();
         let words = len.div_ceil(64).max(1);

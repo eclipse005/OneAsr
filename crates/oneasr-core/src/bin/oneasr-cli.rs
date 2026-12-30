@@ -342,7 +342,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         export,
     );
 
-    let work = WorkStore::inspect(&data_root, &input_path, TaskKind::Transcribe, &settings);
+    let mut work = WorkStore::inspect(&data_root, &input_path, TaskKind::Transcribe, &settings);
     let timing = work
         .as_ref()
         .map(oneasr_core::accumulated_timing)
@@ -351,7 +351,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
 
     match result {
         Ok(primary) => {
-            if let Some(w) = work.as_ref() {
+            if let Some(w) = work.as_mut() {
                 w.finish();
             }
             eprintln!("{}", i18n::cli_ok_output(&primary));
@@ -391,7 +391,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
             Ok(())
         }
         Err(e) => {
-            if let Some(w) = work.as_ref()
+            if let Some(w) = work.as_mut()
                 && w.progress().is_none()
             {
                 w.finish();
@@ -1748,14 +1748,14 @@ fn run_align(args: &[String]) -> Result<(), i32> {
         &mut sink,
         export,
     );
-    let work = WorkStore::inspect(&data_root, &audio, TaskKind::Transcript, &settings);
+    let mut work = WorkStore::inspect(&data_root, &audio, TaskKind::Transcript, &settings);
     let timing = work
         .as_ref()
         .map(oneasr_core::accumulated_timing)
         .unwrap_or_else(|| clock.finish());
     match result {
         Ok(primary) => {
-            if let Some(w) = work.as_ref() {
+            if let Some(w) = work.as_mut() {
                 w.finish();
             }
             eprintln!("{}", i18n::cli_ok_output(&primary));
@@ -1773,7 +1773,7 @@ fn run_align(args: &[String]) -> Result<(), i32> {
             Ok(())
         }
         Err(e) => {
-            if let Some(w) = work.as_ref()
+            if let Some(w) = work.as_mut()
                 && w.progress().is_none()
             {
                 w.finish();

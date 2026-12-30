@@ -484,6 +484,10 @@ const MAX_SPLIT_DEPTH: u32 = 3;
 
 const MAX_SPLIT_CALLS: usize = 14;
 
+/// 单个退化分片递归切半重试的协同墙钟上限（秒）：不强杀 GPU 线程，
+/// 只在两次同步解码之间收手并降级为不完整警告，防止慢卡/CPU 上单个死循环块拖死整片。
+const MAX_SPLIT_WALL_SEC: u64 = 180;
+
 /// 递归切半重试时按子段时长收紧 `max_new_tokens`，避免 7.5–30s 退化段仍傻跑满 2048。
 /// 首轮转写与去热词重试保持原始上限，不截断正常长句。
 fn split_retry_max_tokens(base_max: usize, duration_sec: f32) -> usize {
@@ -502,6 +506,7 @@ fn recover_by_splitting<F, C>(
     decode: &mut F,
     is_cancelled: &C,
     remaining_calls: &mut usize,
+    deadline: Option<std::time::Instant>,
     start: f32,
     end: f32,
     depth: u32,
@@ -516,13 +521,16 @@ where
     if depth == 0 || end - start < MIN_SPLIT_SEC {
         return Ok(None);
     }
+    if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+        return Ok(None);
+    }
     let mid = 0.5 * (start + end);
     let mut out = Vec::new();
     for (lo, hi) in [(start, mid), (mid, end)] {
         if is_cancelled() {
             return Err(AsrError::Cancelled);
         }
-        if *remaining_calls == 0 {
+        if *remaining_calls == 0 || deadline.is_some_and(|d| std::time::Instant::now() >= d) {
             return Ok(None);
         }
         *remaining_calls -= 1;
@@ -531,8 +539,15 @@ where
             return Err(AsrError::Cancelled);
         }
         if degenerate_transcript(&report) {
-            let Some(children) =
-                recover_by_splitting(decode, is_cancelled, remaining_calls, lo, hi, depth - 1)?
+            let Some(children) = recover_by_splitting(
+                decode,
+                is_cancelled,
+                remaining_calls,
+                deadline,
+                lo,
+                hi,
+                depth - 1,
+            )?
             else {
                 return Ok(None);
             };
@@ -982,25 +997,14 @@ impl<'a> Pipeline<'a> {
         if let Some(parent) = out_wav.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut reader = hound::WavReader::open(src)
-            .map_err(|e| MediaError::Wav(format!("open {}: {e}", src.display())))?;
-        let spec = reader.spec();
-        if spec.sample_rate != 16_000
-            || spec.channels != 1
-            || spec.sample_format != hound::SampleFormat::Int
-            || spec.bits_per_sample != 16
-        {
-            return Err(MediaError::Wav(format!(
-                "compressed chunk expects 16000 Hz mono s16le, got {} Hz {}ch {}bit {:?}",
-                spec.sample_rate, spec.channels, spec.bits_per_sample, spec.sample_format
-            )));
-        }
-        let sr = f64::from(spec.sample_rate);
+        use std::io::{Seek, SeekFrom, Write};
+        let (data_offset, total_samples) = crate::media::read_packed_pcm16_mono_span(src)?;
+        let sr = f64::from(crate::media::TARGET_SAMPLE_RATE);
         // 映射表按块界建，块界超过了音频尾（多出的垫边）时音频会比映射表短，
         // 回映射后的词时间就会飘到媒体之外。这里直接报错，不静默写短文件。
         // 容差要跟块界的 f32 精度走：几小时的媒体上 f32 的 1 ulp 就超过 1ms，
         // 固定 1e-3 会误报这种舍入误差；容差内的超出量在写出时直接截到尾。
-        let audio_end = f64::from(reader.duration()) / sr;
+        let audio_end = total_samples as f64 / sr;
         let tol = (audio_end * f64::from(f32::EPSILON) * 4.0).max(1e-3);
         if let Some((_, oe, _)) = map.pieces().last()
             && *oe > audio_end + tol
@@ -1010,33 +1014,54 @@ impl<'a> Pipeline<'a> {
                 src.display()
             )));
         }
-        let mut writer = hound::WavWriter::create(out_wav, spec)
-            .map_err(|e| MediaError::Wav(format!("create {}: {e}", out_wav.display())))?;
-        let total_samples = reader.duration();
+        let seam_samples = (vad::REFINE_SEAM_SEC * sr).round() as u64;
+        let mut total_out_samples = 0u64;
         for (idx, (os, oe, _cs)) in map.pieces().iter().enumerate() {
             if idx > 0 {
-                for _ in 0..(vad::REFINE_SEAM_SEC * sr).round() as usize {
-                    writer
-                        .write_sample(0i16)
-                        .map_err(|e| MediaError::Wav(format!("write seam: {e}")))?;
-                }
+                total_out_samples = total_out_samples
+                    .checked_add(seam_samples)
+                    .ok_or_else(|| MediaError::Wav("compressed chunk length overflow".into()))?;
             }
-            let start_i = (os * sr).round() as u32;
+            let start_i = (os * sr).round() as u64;
             let remaining = total_samples.saturating_sub(start_i);
-            let n = (((oe - os) * sr).round() as usize).min(remaining as usize);
-            reader
-                .seek(start_i)
-                .map_err(|e| MediaError::Wav(format!("seek: {e}")))?;
-            for sample in reader.samples::<i16>().take(n) {
-                let sample = sample.map_err(|e| MediaError::Wav(format!("read sample: {e}")))?;
-                writer
-                    .write_sample(sample)
-                    .map_err(|e| MediaError::Wav(format!("write sample: {e}")))?;
+            let n = (((oe - os) * sr).round() as u64).min(remaining);
+            total_out_samples = total_out_samples
+                .checked_add(n)
+                .ok_or_else(|| MediaError::Wav("compressed chunk length overflow".into()))?;
+        }
+        let total_out_u32 = u32::try_from(total_out_samples)
+            .map_err(|_| MediaError::Wav("compressed chunk exceeds 4 GiB limit".into()))?;
+        let file = std::fs::File::create(out_wav)
+            .map_err(|e| MediaError::Wav(format!("create {}: {e}", out_wav.display())))?;
+        let mut writer = std::io::BufWriter::with_capacity(crate::media::PCM_IO_BUF_BYTES, file);
+        crate::media::write_pcm16_mono_wav_header(
+            &mut writer,
+            crate::media::TARGET_SAMPLE_RATE,
+            total_out_u32,
+        )?;
+        let mut raw = std::fs::File::open(src)
+            .map_err(|e| MediaError::Wav(format!("open {}: {e}", src.display())))?;
+        let mut buf = vec![0u8; crate::media::PCM_IO_BUF_BYTES];
+        for (idx, (os, oe, _cs)) in map.pieces().iter().enumerate() {
+            if idx > 0 {
+                crate::media::write_zero_pcm_samples(&mut writer, seam_samples)?;
             }
+            let start_i = (os * sr).round() as u64;
+            let remaining = total_samples.saturating_sub(start_i);
+            let n = (((oe - os) * sr).round() as u64).min(remaining);
+            if n == 0 {
+                continue;
+            }
+            let offset = data_offset
+                .checked_add(start_i * 2)
+                .ok_or_else(|| MediaError::Wav("wav seek offset overflow".into()))?;
+            raw.seek(SeekFrom::Start(offset))
+                .map_err(|e| MediaError::Wav(format!("seek: {e}")))?;
+            crate::media::copy_pcm_bytes(&mut raw, &mut writer, n * 2, &mut buf)?;
         }
         writer
-            .finalize()
-            .map_err(|e| MediaError::Wav(format!("finalize: {e}")))?;
+            .flush()
+            .map_err(|e| MediaError::Wav(format!("flush {}: {e}", out_wav.display())))?;
         Ok(())
     }
 
@@ -1495,7 +1520,62 @@ impl<'a> Pipeline<'a> {
         hotword_contexts: Option<&std::collections::HashMap<usize, String>>,
         work: &mut WorkStore,
     ) -> Result<AsrOutput, AsrError> {
+        // 策略层只给规范语种键；每个引擎自己映射成它那套方言。
+        let force_lang = to_lang_key(&self.settings.language);
+        let total = vad.chunks.len().max(1);
+        let producer = Producer {
+            model: self.settings.selected_asr_id().as_str().to_owned(),
+            backend: self.settings.backend.clone(),
+            ms: 0,
+        };
+        let mut todo: Vec<usize> = Vec::new();
+        let mut by_chunk: Vec<Vec<ChunkSegment>> = vec![Vec::new(); vad.chunks.len()];
+        // 音频秒数口径的进度：chunk 时长不均，计数只是粗代理。
+        let total_audio: f64 = vad.chunks.iter().map(|c| (c.end - c.start) as f64).sum();
+        let mut audio_done: f64 = 0.0;
+        for (i, slot) in by_chunk.iter_mut().enumerate() {
+            self.cancel.check()?;
+            match work.read_committed::<ChunkRecord>(StageKey::chunk(i)) {
+                Some(record) => {
+                    *slot = record.segments;
+                    audio_done += (vad.chunks[i].end - vad.chunks[i].start) as f64;
+                }
+                None => todo.push(i),
+            }
+        }
+        let resumed = vad.chunks.len() - todo.len();
+        if todo.is_empty() {
+            if resumed > 0 {
+                trace_log(format!("resume: {resumed} chunk(s) already transcribed"));
+                self.emit(StageUpdate::with_chunk_and_audio(
+                    AsrStage::Transcribing,
+                    resumed,
+                    total,
+                    audio_done,
+                    total_audio,
+                ));
+                self.cancel.check()?;
+            }
+            let transcripts: Vec<ChunkTranscript> = by_chunk
+                .into_iter()
+                .flatten()
+                .map(chunk_transcript)
+                .collect();
+            if transcripts.is_empty() {
+                return Err(AsrError::EmptyTranscribe(total));
+            }
+            return Ok(AsrOutput { transcripts });
+        }
+
+        // 前序分块需要重算时，先把其展开偏移之后的旧对齐记录持久化作废，
+        // 避免该分块变为空段后，后续真实语音前移并静默复用旧的幻觉对齐结果。
+        let first_recomputed = todo[0];
+        let stale_align_from: usize = by_chunk[..first_recomputed].iter().map(Vec::len).sum();
+        work.clear_stage_from(StageName::Align, stale_align_from)?;
+
+        self.cancel.check()?;
         self.emit(StageUpdate::new(AsrStage::LoadingAsr));
+        self.cancel.check()?;
         check_model_dir(
             self.settings.selected_asr_id(),
             &self.settings.asr_model_dir,
@@ -1511,30 +1591,7 @@ impl<'a> Pipeline<'a> {
             load_start.elapsed().as_millis()
         ));
         work.add_stage_ms(AsrStage::LoadingAsr.key(), ms_of(load_start));
-        // 策略层只给规范语种键；每个引擎自己映射成它那套方言。
-        let force_lang = to_lang_key(&self.settings.language);
-
-        let total = vad.chunks.len().max(1);
-        let producer = Producer {
-            model: self.settings.selected_asr_id().as_str().to_owned(),
-            backend: self.settings.backend.clone(),
-            ms: 0,
-        };
-        let mut todo: Vec<usize> = Vec::new();
-        let mut by_chunk: Vec<Vec<ChunkSegment>> = vec![Vec::new(); vad.chunks.len()];
-        // 音频秒数口径的进度：chunk 时长不均，计数只是粗代理。
-        let total_audio: f64 = vad.chunks.iter().map(|c| (c.end - c.start) as f64).sum();
-        let mut audio_done: f64 = 0.0;
-        for (i, slot) in by_chunk.iter_mut().enumerate() {
-            match work.read_committed::<ChunkRecord>(StageKey::chunk(i)) {
-                Some(record) => {
-                    *slot = record.segments;
-                    audio_done += (vad.chunks[i].end - vad.chunks[i].start) as f64;
-                }
-                None => todo.push(i),
-            }
-        }
-        let resumed = vad.chunks.len() - todo.len();
+        self.cancel.check()?;
         if resumed > 0 {
             trace_log(format!("resume: {resumed} chunk(s) already transcribed"));
             self.emit(StageUpdate::with_chunk_and_audio(
@@ -1544,6 +1601,7 @@ impl<'a> Pipeline<'a> {
                 audio_done,
                 total_audio,
             ));
+            self.cancel.check()?;
         }
 
         let width = if self.settings.backend.eq_ignore_ascii_case("cpu")
@@ -1564,6 +1622,7 @@ impl<'a> Pipeline<'a> {
             let group_started = std::time::Instant::now();
             let group_total = group.len();
 
+            let mut active_indices: Vec<usize> = Vec::with_capacity(group_total);
             let mut wavs: Vec<PathBuf> = Vec::with_capacity(group_total);
             let mut contexts: Vec<Option<&str>> = Vec::with_capacity(group_total);
             for &i in group {
@@ -1600,6 +1659,38 @@ impl<'a> Pipeline<'a> {
                 } else {
                     conv.wav_path.clone()
                 };
+                // 全零/直流死线/空采样段直接按空段结算，避免送进自回归模型触发退化与反复切半重试。
+                if crate::media::is_digital_silence_wav(&path) {
+                    trace_log(format!(
+                        "asr chunk {}/{} span {:.3}-{:.3}s skipped (digital silence)",
+                        i + 1,
+                        total,
+                        chunk.start,
+                        chunk.end,
+                    ));
+                    if path != conv.wav_path {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    work.commit_bytes(
+                        StageKey::chunk(i),
+                        &ChunkRecord {
+                            i,
+                            segments: Vec::new(),
+                        },
+                        &producer,
+                    );
+                    empty_chunks.push(i);
+                    settled += 1;
+                    audio_done += (chunk.end - chunk.start) as f64;
+                    self.emit(StageUpdate::with_chunk_and_audio(
+                        AsrStage::Transcribing,
+                        settled,
+                        total,
+                        audio_done,
+                        total_audio,
+                    ));
+                    continue;
+                }
                 trace_log(format!(
                     "asr chunk {}/{} span {:.3}-{:.3}s ({:.1}s) wav={}",
                     i + 1,
@@ -1610,6 +1701,7 @@ impl<'a> Pipeline<'a> {
                     path.display(),
                 ));
                 maps[i] = map;
+                active_indices.push(i);
                 wavs.push(path);
                 contexts.push(
                     hotword_contexts
@@ -1618,7 +1710,13 @@ impl<'a> Pipeline<'a> {
                 );
             }
 
-            let reqs: Vec<TranscribeRequest<'_>> = (0..group_total)
+            if active_indices.is_empty() {
+                work.add_stage_ms(AsrStage::Transcribing.key(), ms_of(group_started));
+                self.cancel.check()?;
+                continue;
+            }
+            let active_total = active_indices.len();
+            let reqs: Vec<TranscribeRequest<'_>> = (0..active_total)
                 .map(|at| TranscribeRequest {
                     wav: &wavs[at],
                     language: &force_lang,
@@ -1627,9 +1725,9 @@ impl<'a> Pipeline<'a> {
                 })
                 .collect();
 
-            let mut slots: Vec<Option<ChunkOutcome>> = (0..group_total).map(|_| None).collect();
+            let mut slots: Vec<Option<ChunkOutcome>> = (0..active_total).map(|_| None).collect();
             let mut on_item = |at: usize, result: &Result<Transcript, EngineError>| {
-                let i = group[at];
+                let i = active_indices[at];
                 let chunk = &vad.chunks[i];
                 slots[at] = Some(match result {
                     Ok(report) if degenerate_transcript(report) => {
@@ -1689,7 +1787,7 @@ impl<'a> Pipeline<'a> {
             let cancelled = self.cancel.is_cancelled();
             let mut failure: Option<AsrError> = None;
             for (at, slot) in slots.into_iter().enumerate() {
-                let i = group[at];
+                let i = active_indices[at];
                 match slot {
                     Some(ChunkOutcome::Settled(segments)) => by_chunk[i] = segments,
                     Some(ChunkOutcome::Repair(report, had_context)) if !cancelled => {
@@ -1747,7 +1845,7 @@ impl<'a> Pipeline<'a> {
                         if !cancelled && failure.is_none() {
                             failure = Some(AsrError::TranscribeChunk(
                                 i + 1,
-                                i18n::asr_batch_short(results.len(), group_total),
+                                i18n::asr_batch_short(results.len(), active_total),
                             ));
                         }
                     }
@@ -1963,6 +2061,21 @@ impl<'a> Pipeline<'a> {
                     Some(cm) => Self::build_compressed_chunk_wav(&conv.wav_path, cm, &chunk_tmp)?,
                     None => slice_wav(&conv.wav_path, lo, hi, &chunk_tmp).map(|_| ())?,
                 }
+                if crate::media::is_digital_silence_wav(&chunk_tmp) {
+                    trace_log(format!(
+                        "asr#{} split span {:.3}-{:.3}s skipped (digital silence)",
+                        i + 1,
+                        lo,
+                        hi,
+                    ));
+                    return Ok(Transcript {
+                        text: String::new(),
+                        raw_output: String::new(),
+                        stop_reason: crate::engine::StopReason::Eos,
+                        words: None,
+                        detected_language: None,
+                    });
+                }
                 let cap = split_retry_max_tokens(self.settings.max_new_tokens, hi - lo);
                 self.cancel.check()?;
                 let res = asr
@@ -1976,10 +2089,13 @@ impl<'a> Pipeline<'a> {
                 self.cancel.check()?;
                 res
             };
+            let split_deadline =
+                std::time::Instant::now() + std::time::Duration::from_secs(MAX_SPLIT_WALL_SEC);
             let split_res = recover_by_splitting(
                 &mut decode_span,
                 &is_cancelled,
                 &mut remaining,
+                Some(split_deadline),
                 chunk.start,
                 chunk.end,
                 MAX_SPLIT_DEPTH,
@@ -2037,26 +2153,46 @@ impl<'a> Pipeline<'a> {
         asr: &AsrOutput,
         work: &mut WorkStore,
     ) -> Result<AlignOutput, AsrError> {
-        self.emit(StageUpdate::new(AsrStage::LoadingAligner));
-        // 目录读运行期缓存：这条路径只会为「生效的对齐器」跑，缓存就是它的目录。
-        check_model_dir(aligner_id, &self.settings.aligner_model_dir)?;
-        let load_start = std::time::Instant::now();
-        let aligner = self
-            .provider
-            .load_aligner(aligner_id)
-            .map_err(|e| AsrError::LoadAligner(e.message().to_string()))?;
-        trace_log(format!(
-            "aligner model loaded in {} ms",
-            load_start.elapsed().as_millis()
-        ));
-        work.add_stage_ms(AsrStage::LoadingAligner.key(), ms_of(load_start));
-
         let mut all_words: Vec<WordToken> = Vec::new();
-        let done = work.committed_count(StageName::Align);
+        let mut preloaded: Vec<AlignRecord> = Vec::new();
+        while preloaded.len() < asr.transcripts.len() {
+            self.cancel.check()?;
+            let idx = preloaded.len();
+            match work.read_committed::<AlignRecord>(StageKey::align(idx)) {
+                Some(record) => preloaded.push(record),
+                None => break,
+            }
+        }
+        let done = preloaded.len();
         let producer = Producer {
             model: aligner_id.as_str().to_owned(),
             backend: self.settings.backend.clone(),
             ms: 0,
+        };
+        let needs_aligner = asr.transcripts.iter().skip(done).any(|seg| {
+            let seg_dur = (seg.end_sec - seg.start_sec) as f32;
+            seg_dur >= MIN_ALIGN_SEC && has_alignable_word(&seg.text)
+        });
+        let aligner = if needs_aligner {
+            self.cancel.check()?;
+            self.emit(StageUpdate::new(AsrStage::LoadingAligner));
+            self.cancel.check()?;
+            // 目录读运行期缓存：这条路径只会为「生效的对齐器」跑，缓存就是它的目录。
+            check_model_dir(aligner_id, &self.settings.aligner_model_dir)?;
+            let load_start = std::time::Instant::now();
+            let aligner = self
+                .provider
+                .load_aligner(aligner_id)
+                .map_err(|e| AsrError::LoadAligner(e.message().to_string()))?;
+            trace_log(format!(
+                "aligner model loaded in {} ms",
+                load_start.elapsed().as_millis()
+            ));
+            work.add_stage_ms(AsrStage::LoadingAligner.key(), ms_of(load_start));
+            self.cancel.check()?;
+            Some(aligner)
+        } else {
+            None
         };
         if done > 0 {
             trace_log(format!("resume: {done} segment(s) already aligned"));
@@ -2065,19 +2201,19 @@ impl<'a> Pipeline<'a> {
                 done,
                 asr.transcripts.len().max(1),
             ));
-        }
-        for (i, seg) in asr.transcripts.iter().enumerate() {
             self.cancel.check()?;
-            if i < done
-                && let Some(record) = work.read_committed::<AlignRecord>(StageKey::align(i))
-            {
-                all_words.extend(record.tokens.into_iter().map(|token| WordToken {
-                    word: token.t,
-                    start: token.s,
-                    end: token.e,
-                }));
-                continue;
-            }
+        }
+        for record in preloaded {
+            self.cancel.check()?;
+            all_words.extend(record.tokens.into_iter().map(|token| WordToken {
+                word: token.t,
+                start: token.s,
+                end: token.e,
+            }));
+        }
+        for (offset, seg) in asr.transcripts.iter().skip(done).enumerate() {
+            let i = done + offset;
+            self.cancel.check()?;
             // 报已完成数（段开始约等于 i）：段还在算时不能让比例先到 100%，
             // 否则剩余时间会被外推成 0。和转写「做完一块才报」同一语义。
             self.emit(StageUpdate::with_chunk(
@@ -2109,6 +2245,9 @@ impl<'a> Pipeline<'a> {
                     segment_words.push(timeline::place_whole(word, seg.start_sec, seg.end_sec));
                 }
             } else {
+                let aligner = aligner
+                    .as_ref()
+                    .expect("aligner loaded when a segment needs alignment");
                 let chunk_tmp = conv.chunk_tmp();
                 let map = if vad.vad_refine {
                     vad::build_compression_map(seg.start_sec, seg.end_sec, &vad.speech_segments)
@@ -2963,8 +3102,9 @@ mod tests {
         {
             let mut w = hound::WavWriter::create(&src, spec).unwrap();
 
-            for _ in 0..(crate::media::TARGET_SAMPLE_RATE as u64 * 70) {
-                w.write_sample(0i16).unwrap();
+            for i in 0..(crate::media::TARGET_SAMPLE_RATE as u64 * 70) {
+                let v = ((i as f32 * 0.01).sin() * 200.0) as i16;
+                w.write_sample(v).unwrap();
             }
             w.finalize().unwrap();
         }
@@ -3221,6 +3361,7 @@ mod tests {
             &mut decode,
             &|| false,
             &mut remaining,
+            None,
             0.0,
             60.0,
             MAX_SPLIT_DEPTH,
@@ -3252,6 +3393,7 @@ mod tests {
                 &mut decode,
                 &|| false,
                 &mut remaining,
+                None,
                 0.0,
                 60.0,
                 MAX_SPLIT_DEPTH,
@@ -3266,7 +3408,7 @@ mod tests {
         let mut decode = |_: f32, _: f32| -> Result<Transcript, AsrError> { Ok(degenerate()) };
         let mut remaining = MAX_SPLIT_CALLS;
         assert!(
-            recover_by_splitting(&mut decode, &|| false, &mut remaining, 0.0, 60.0, 0)
+            recover_by_splitting(&mut decode, &|| false, &mut remaining, None, 0.0, 60.0, 0)
                 .unwrap()
                 .is_none()
         );
@@ -3286,6 +3428,7 @@ mod tests {
             &mut decode,
             &|| cancelled.get(),
             &mut remaining,
+            None,
             0.0,
             60.0,
             MAX_SPLIT_DEPTH,
@@ -3306,6 +3449,7 @@ mod tests {
             &mut decode,
             &|| false,
             &mut remaining,
+            None,
             0.0,
             60.0,
             MAX_SPLIT_DEPTH,
@@ -3327,6 +3471,7 @@ mod tests {
             &mut decode,
             &|| false,
             &mut remaining,
+            None,
             0.0,
             60.0,
             MAX_SPLIT_DEPTH,
@@ -3334,6 +3479,76 @@ mod tests {
         let err = res.expect_err("真实引擎/I/O 错误必须透传，不得吞成 Ok(None)");
         assert!(err.to_string().contains("gpu device lost"), "{err}");
         assert_eq!(calls.get(), 1, "出错后不得继续解右半段");
+    }
+
+    #[test]
+    fn recover_by_splitting_stops_when_deadline_expires() {
+        let calls = std::cell::Cell::new(0usize);
+        let mut decode = |_: f32, _: f32| -> Result<Transcript, AsrError> {
+            calls.set(calls.get() + 1);
+            Ok(degenerate())
+        };
+        let mut remaining = MAX_SPLIT_CALLS;
+        let expired = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(1))
+            .unwrap();
+        let res = recover_by_splitting(
+            &mut decode,
+            &|| false,
+            &mut remaining,
+            Some(expired),
+            0.0,
+            60.0,
+            MAX_SPLIT_DEPTH,
+        )
+        .unwrap();
+        assert!(res.is_none());
+        assert_eq!(calls.get(), 0, "墙钟预算耗尽后不得再发起子段推理");
+    }
+
+    #[test]
+    fn recover_by_splitting_checks_deadline_between_siblings_and_cancel_wins() {
+        // 兄弟之间超时：第 1 段返回后越过截止时间，不得再解第 2 段。
+        let calls = std::cell::Cell::new(0usize);
+        let mut decode = |_: f32, _: f32| -> Result<Transcript, AsrError> {
+            calls.set(calls.get() + 1);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            Ok(ok_transcript("left"))
+        };
+        let mut remaining = MAX_SPLIT_CALLS;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(10);
+        let res = recover_by_splitting(
+            &mut decode,
+            &|| false,
+            &mut remaining,
+            Some(deadline),
+            0.0,
+            60.0,
+            MAX_SPLIT_DEPTH,
+        )
+        .unwrap();
+        assert!(res.is_none());
+        assert_eq!(calls.get(), 1, "左半段已越过截止时间，右半段不得再启动");
+        assert_eq!(remaining, MAX_SPLIT_CALLS - 1);
+
+        // 同时取消与超时：Cancelled 必须优先于 Ok(None)。
+        let cancelled = true;
+        let expired = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(1))
+            .unwrap();
+        let mut unused = |_: f32, _: f32| -> Result<Transcript, AsrError> {
+            panic!("不得在取消+超时后调用 decode")
+        };
+        let res = recover_by_splitting(
+            &mut unused,
+            &|| cancelled,
+            &mut remaining,
+            Some(expired),
+            0.0,
+            60.0,
+            MAX_SPLIT_DEPTH,
+        );
+        assert!(matches!(res, Err(AsrError::Cancelled)));
     }
 
     #[test]

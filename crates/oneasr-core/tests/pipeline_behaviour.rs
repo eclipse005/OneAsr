@@ -1544,3 +1544,211 @@ fn aligning_progress_reports_completed_segments_only() {
         assert!(done < total, "对齐进度不能在段完成前先报满：{aligning:?}");
     }
 }
+
+#[test]
+fn all_zero_audio_skips_asr_and_returns_empty_transcribe() {
+    let run = Run::new("all_zero_skips_asr", false);
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 16_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&run.input, spec).expect("create wav");
+    for _ in 0..32_000 {
+        writer.write_sample(0i16).expect("write zero");
+    }
+    writer.finalize().expect("finalize wav");
+
+    let provider = FakeProvider::new("不应被调用", tokens());
+    let (_, result) = run.run(&provider);
+    let err = result.expect_err("全零音频应诚实返回 EmptyTranscribe");
+    assert_eq!(
+        err,
+        oneasr_core::asr::AsrError::EmptyTranscribe(1).to_string(),
+        "unexpected error: {err}"
+    );
+    assert!(
+        !provider
+            .log()
+            .entries()
+            .iter()
+            .any(|e| e == "asr.transcribe"),
+        "全零音频不得送进 asr.transcribe：{:?}",
+        provider.log().entries()
+    );
+}
+
+#[test]
+fn fully_resumed_transcribe_and_align_skip_loading_engines() {
+    let run = Run::new("fully_resumed_skips_engine_loads", false);
+    {
+        let mut store = oneasr_core::task::WorkStore::open(
+            &run.app_root,
+            &run.input,
+            oneasr_core::task::TaskKind::Transcribe,
+            &run.settings,
+        )
+        .expect("open work store");
+        store.set_duration(4.0);
+        store.save_plan(&oneasr_core::task::PlanRecord {
+            duration_secs: 4.0,
+            chunk_sec: run
+                .settings
+                .chunk_target_seconds_of(run.settings.selected_asr_id()),
+            chunks: vec![(0.0, 4.0)],
+            speech_segments: vec![(0.0, 4.0)],
+            multi_chunk: false,
+            vad_refine: false,
+        });
+        let producer = oneasr_core::task::Producer::default();
+        assert!(store.commit_bytes(
+            oneasr_core::task::StageKey::chunk(0),
+            &oneasr_core::task::ChunkRecord {
+                i: 0,
+                segments: vec![oneasr_core::task::ChunkSegment {
+                    start: 0.0,
+                    end: 4.0,
+                    text: "你好世界。".into(),
+                    lang: "zh".into(),
+                    words: None,
+                }],
+            },
+            &producer,
+        ));
+        assert!(store.commit_bytes(
+            oneasr_core::task::StageKey::align(0),
+            &oneasr_core::task::AlignRecord {
+                i: 0,
+                tokens: vec![
+                    oneasr_core::task::AlignToken {
+                        t: "你好".into(),
+                        s: 0.2,
+                        e: 0.8,
+                    },
+                    oneasr_core::task::AlignToken {
+                        t: "世界。".into(),
+                        s: 0.8,
+                        e: 1.5,
+                    },
+                ],
+            },
+            &producer,
+        ));
+    }
+
+    let provider = FakeProvider::new("不应调用", tokens());
+    let (_, result) = run.run(&provider);
+    result.expect("fully resumed pipeline should succeed without loading engines");
+    let entries = provider.log().entries();
+    assert!(
+        entries.is_empty(),
+        "全部断点已完成时不应加载任何引擎：{entries:?}"
+    );
+}
+
+#[test]
+fn recomputing_corrupt_earlier_chunk_invalidates_stale_alignment() {
+    // 复现 Codex P1 #2：旧跑给静音 chunk 0 提交了幻觉，给 chunk 1 提交了真实语音，并缓存了 align 0。
+    // 当 chunk 0 损坏并在续跑时被重算为空块，chunk 1 会前移到下标 0；旧 align 0 必须作废。
+    let run = Run::new("invalidate_stale_align", false);
+    write_master_wav(&run.input, 8.0);
+    // 让第 0 块（0..4s）是全零静音，第 1 块（4..8s）是正弦音。
+    {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&run.input, spec).unwrap();
+        for _ in 0..(16_000 * 4) {
+            w.write_sample(0i16).unwrap();
+        }
+        for i in 0..(16_000 * 4) {
+            w.write_sample(((i as f32 * 0.01).sin() * 200.0) as i16)
+                .unwrap();
+        }
+        w.finalize().unwrap();
+    }
+    let work_dir = {
+        let mut store = oneasr_core::task::WorkStore::open(
+            &run.app_root,
+            &run.input,
+            oneasr_core::task::TaskKind::Transcribe,
+            &run.settings,
+        )
+        .unwrap();
+        store.set_duration(8.0);
+        store.save_plan(&oneasr_core::task::PlanRecord {
+            duration_secs: 8.0,
+            chunk_sec: run
+                .settings
+                .chunk_target_seconds_of(run.settings.selected_asr_id()),
+            chunks: vec![(0.0, 4.0), (4.0, 8.0)],
+            speech_segments: vec![(0.0, 8.0)],
+            multi_chunk: true,
+            vad_refine: false,
+        });
+        let producer = oneasr_core::task::Producer::default();
+        assert!(store.commit_bytes(
+            oneasr_core::task::StageKey::chunk(0),
+            &oneasr_core::task::ChunkRecord {
+                i: 0,
+                segments: vec![oneasr_core::task::ChunkSegment {
+                    start: 0.0,
+                    end: 4.0,
+                    text: "旧幻觉".into(),
+                    lang: "zh".into(),
+                    words: None,
+                }],
+            },
+            &producer,
+        ));
+        assert!(store.commit_bytes(
+            oneasr_core::task::StageKey::chunk(1),
+            &oneasr_core::task::ChunkRecord {
+                i: 1,
+                segments: vec![oneasr_core::task::ChunkSegment {
+                    start: 4.0,
+                    end: 8.0,
+                    text: "真实语音。".into(),
+                    lang: "zh".into(),
+                    words: None,
+                }],
+            },
+            &producer,
+        ));
+        assert!(store.commit_bytes(
+            oneasr_core::task::StageKey::align(0),
+            &oneasr_core::task::AlignRecord {
+                i: 0,
+                tokens: vec![oneasr_core::task::AlignToken {
+                    t: "旧幻觉".into(),
+                    s: 0.1,
+                    e: 1.0,
+                }],
+            },
+            &producer,
+        ));
+        store.dir().to_path_buf()
+    };
+    // 破坏 chunk 0 产物触发重算。
+    std::fs::write(work_dir.join("chunks").join("0000.json"), b"corrupt").unwrap();
+    let provider = FakeProvider::new(
+        "真实语音。",
+        vec![AlignedToken {
+            text: "真实语音。".into(),
+            start_sec: 0.2,
+            end_sec: 1.2,
+        }],
+    );
+    let (_, result) = run.run(&provider);
+    let srt = result.expect("resume should succeed");
+    let body = std::fs::read_to_string(&srt).unwrap();
+    assert!(
+        !body.contains("旧幻觉"),
+        "重算 chunk 0 后不得复用旧的 align 0：{body}"
+    );
+    assert!(body.contains("真实语音"), "真实语音必须保留：{body}");
+}

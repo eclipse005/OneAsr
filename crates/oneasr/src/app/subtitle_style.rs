@@ -629,12 +629,25 @@ pub(crate) fn font_app_root() -> Option<PathBuf> {
     }
 }
 
-fn loaded_font_paths() -> &'static Mutex<HashSet<PathBuf>> {
-    static LOADED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
-    LOADED.get_or_init(|| Mutex::new(HashSet::new()))
+type FontCacheEntry = (
+    u64,
+    Option<std::time::SystemTime>,
+    oneasr_core::subtitle::fonts::DiscoveredFont,
+);
+
+#[derive(Default)]
+struct FontLoadCache {
+    registered: HashSet<PathBuf>,
+    metadata: std::collections::HashMap<PathBuf, FontCacheEntry>,
+}
+
+fn font_load_cache() -> &'static Mutex<FontLoadCache> {
+    static LOADED: OnceLock<Mutex<FontLoadCache>> = OnceLock::new();
+    LOADED.get_or_init(|| Mutex::new(FontLoadCache::default()))
 }
 
 /// 扫 `fonts/`，并把还没登记过的文件交给 GPUI。同一路径进程内只 `add_fonts` 一次；
+/// 已登记且 `(size, mtime)` 未变的字体直接复用缓存元数据，不再重复读取整文件字节。
 /// 读失败或登记失败不记入集合，下次刷新还能再试。
 pub(crate) fn load_subtitle_fonts_into_text_system(
     app_root: Option<&Path>,
@@ -642,16 +655,46 @@ pub(crate) fn load_subtitle_fonts_into_text_system(
     text_system: &gpui_kit::TextSystem,
 ) -> (PathBuf, Vec<oneasr_core::subtitle::fonts::DiscoveredFont>) {
     let fonts_dir = oneasr_core::paths::resolve_fonts_dir(app_root, data_root);
-    let discovered =
-        oneasr_core::subtitle::fonts::scan_fonts_with_faces(&fonts_dir, |path, bytes| {
+    let discovered = oneasr_core::subtitle::fonts::scan_fonts_with_cache(
+        &fonts_dir,
+        |path, len, mtime| {
             let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-            let mut seen = loaded_font_paths()
+            let mut cache = font_load_cache()
                 .lock()
                 .unwrap_or_else(|err| err.into_inner());
-            if !seen.contains(&key) && text_system.add_fonts(vec![Cow::Owned(bytes)]).is_ok() {
-                seen.insert(key);
+            if let Some((cached_len, cached_mtime, font)) = cache.metadata.get(&key) {
+                if *cached_len == len && *cached_mtime == mtime && cache.registered.contains(&key) {
+                    return Some(font.clone());
+                }
+                // 文件签名已变：一并失效已注册标记，避免暂态读失败后缓存回退名。
+                if *cached_len != len || *cached_mtime != mtime {
+                    cache.registered.remove(&key);
+                    cache.metadata.remove(&key);
+                }
             }
-        });
+            None
+        },
+        |path, len, mtime, font| {
+            let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            let mut cache = font_load_cache()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if cache.registered.contains(&key) {
+                cache.metadata.insert(key, (len, mtime, font.clone()));
+            }
+        },
+        |path, bytes| {
+            let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            let mut cache = font_load_cache()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if !cache.registered.contains(&key)
+                && text_system.add_fonts(vec![Cow::Owned(bytes)]).is_ok()
+            {
+                cache.registered.insert(key);
+            }
+        },
+    );
     (fonts_dir, discovered)
 }
 
