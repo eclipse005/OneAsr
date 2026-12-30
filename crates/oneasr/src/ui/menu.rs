@@ -35,6 +35,7 @@ pub struct OneAsrMenuItem {
     shortcut: Option<SharedString>,
     chord: Option<crate::keymap::KeyChord>,
     icon: Option<Icon>,
+    swatch: Option<oneasr_core::subtitle::styled::AssStyle>,
     checked: bool,
     disabled: bool,
     danger: bool,
@@ -59,6 +60,11 @@ impl OneAsrMenuItem {
     }
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+    /// 在菜单文字前展示字幕样式缩略块，与设置页和预设列表共用同一视觉。
+    pub fn swatch(mut self, style: oneasr_core::subtitle::styled::AssStyle) -> Self {
+        self.swatch = Some(style);
         self
     }
     /// 同时设置右侧快捷键显示与菜单打开时的按键直达触发。
@@ -359,6 +365,13 @@ impl MenuPane {
                             .size(px(16.))
                             .flex_none()
                             .children(item.icon.clone().map(|i| i.size(px(16.)))),
+                    )
+                })
+                .when_some(item.swatch.as_ref(), |r, style| {
+                    r.child(
+                        div()
+                            .flex_none()
+                            .child(crate::ui::subtitle_style::preset_swatch(style)),
                     )
                 })
                 .map(|row| {

@@ -28,8 +28,8 @@ use oneasr_core::subtitle::burn::{
     BurnCaps, BurnEncoder, BurnError, BurnOutcome, BurnOutputMode, BurnPhase, BurnProgress,
 };
 use oneasr_core::subtitle::presets::{
-    DEFAULT_STYLE_PRESET_ID, ResolvedStylePreset, UserStylePresetStore, builtin_preset_ref,
-    resolve_style_preset, user_preset_ref,
+    DEFAULT_STYLE_PRESET_ID, ResolvedStylePreset, UserStylePresetStore, resolve_style_preset,
+    user_preset_ref,
 };
 use oneasr_core::subtitle::styled::{AssAlignment, AssStyle, MARGIN_MAX, Rgba8};
 
@@ -1439,24 +1439,21 @@ impl OneAsrApp {
         let Some(style) = oneasr_core::subtitle::styled::preset_by_id(id) else {
             return;
         };
-        let canonical = oneasr_core::subtitle::styled::canonical_preset_id(id).unwrap_or(id);
-        let (_, effects) = self
-            .settings
-            .save_default_style_preset(builtin_preset_ref(canonical));
-        self.apply_effects(effects, cx);
         if self.apply_style_change(style) {
             self.sync_style_controls(window, cx);
         }
         cx.notify();
     }
 
-    pub(crate) fn default_style_preset_label(&self) -> String {
+    pub(crate) fn default_style_preset_resolved(&self) -> (AssStyle, String) {
         match resolve_style_preset(
             &self.settings().default_style_preset,
             &self.subtitle_style.user_presets,
         ) {
-            ResolvedStylePreset::Builtin { id, .. } => i18n::se_preset_label(id).to_owned(),
-            ResolvedStylePreset::User { name, .. } => name,
+            ResolvedStylePreset::Builtin { id, style } => {
+                (style, i18n::se_preset_label(id).to_owned())
+            }
+            ResolvedStylePreset::User { name, style, .. } => (style, name),
         }
     }
 
@@ -1502,24 +1499,8 @@ impl OneAsrApp {
             return;
         }
         if self.persist_user_presets(next, cx) {
-            let saved_id = self
-                .subtitle_style
-                .user_presets
-                .presets()
-                .last()
-                .map(|p| p.id.clone());
-            let mut settings_ok = true;
-            if let Some(id) = saved_id {
-                let (ok, effects) = self
-                    .settings
-                    .save_default_style_preset(user_preset_ref(&id));
-                settings_ok = ok;
-                self.apply_effects(effects, cx);
-            }
             input.update(cx, |state, cx| state.set_value("", window, cx));
-            if settings_ok {
-                self.notice = Some(Notice::ok(t(L::SE_PRESET_SAVED)));
-            }
+            self.notice = Some(Notice::ok(t(L::SE_PRESET_SAVED)));
         }
     }
     pub(crate) fn apply_user_style_preset(
@@ -1536,8 +1517,6 @@ impl OneAsrApp {
         else {
             return;
         };
-        let (_, effects) = self.settings.save_default_style_preset(user_preset_ref(id));
-        self.apply_effects(effects, cx);
         if self.apply_style_change(style) {
             self.sync_style_controls(window, cx);
         }
@@ -1618,10 +1597,6 @@ impl OneAsrApp {
 
     pub(crate) fn reset_style_to_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let classic = oneasr_core::subtitle::styled::preset_by_id("classic").unwrap_or_default();
-        let (_, effects) = self
-            .settings
-            .save_default_style_preset(DEFAULT_STYLE_PRESET_ID.to_owned());
-        self.apply_effects(effects, cx);
         if self.apply_style_change(classic) {
             self.sync_style_controls(window, cx);
         }

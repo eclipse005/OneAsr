@@ -1084,8 +1084,81 @@ fn formats_control(s: &Settings, enabled: usize, cx: &mut Context<OneAsrApp>) ->
 }
 
 fn default_style_row(app: &OneAsrApp, ink: &Ink, s: &Settings, cx: &mut Context<OneAsrApp>) -> Div {
-    let style_name = app.default_style_preset_label();
+    use crate::ui::menu::{DropdownMenuExt as _, OneAsrMenuItem};
+    use oneasr_core::subtitle::presets::{
+        ResolvedStylePreset, builtin_preset_ref, resolve_style_preset, user_preset_ref,
+    };
+    use oneasr_core::subtitle::styled;
+
+    let (style, style_name) = app.default_style_preset_resolved();
     let burn_blocked = s.output_burn_mp4 && app.burn_caps().is_some_and(|caps| !caps.ready());
+    let app_entity = cx.entity();
+    let trigger = btn::secondary("settings-default-style-value")
+        .small()
+        .accessibility_label(style_name.clone())
+        .child(crate::ui::subtitle_style::preset_swatch(&style))
+        .child(div().max_w(px(180.)).min_w_0().truncate().child(style_name));
+    let picker = crate::ui::dropdown_button(ink, trigger).dropdown_menu_with_anchor(
+        Anchor::TopRight,
+        move |menu, _, cx| {
+            let (selected_ref, user_presets) = {
+                let app = app_entity.read(cx);
+                let active_ref = match resolve_style_preset(
+                    &app.settings().default_style_preset,
+                    &app.style_state().user_presets,
+                ) {
+                    ResolvedStylePreset::Builtin { id, .. } => builtin_preset_ref(id),
+                    ResolvedStylePreset::User { id, .. } => user_preset_ref(&id),
+                };
+                let users: Vec<_> = app
+                    .style_state()
+                    .user_presets
+                    .presets()
+                    .iter()
+                    .map(|p| (user_preset_ref(&p.id), p.name.clone(), p.style.clone()))
+                    .collect();
+                (active_ref, users)
+            };
+            let mut menu = menu.max_h(px(360.)).min_w(px(210.));
+            if !user_presets.is_empty() {
+                menu = menu.item(OneAsrMenuItem::new(t(L::SE_USER_PRESETS)).disabled(true));
+                for (target_ref, name, user_style) in user_presets {
+                    let checked = selected_ref == target_ref;
+                    let app_click = app_entity.clone();
+                    menu = menu.item(
+                        OneAsrMenuItem::new(name)
+                            .swatch(user_style)
+                            .checked(checked)
+                            .on_click(move |_, _, cx| {
+                                let target = target_ref.clone();
+                                app_click.update(cx, |this, cx| {
+                                    this.update_settings(cx, |s| s.default_style_preset = target);
+                                });
+                            }),
+                    );
+                }
+                menu = menu.item(OneAsrMenuItem::separator());
+            }
+            menu = menu.item(OneAsrMenuItem::new(t(L::S_STYLE_BUILTIN)).disabled(true));
+            for preset in styled::PRESETS {
+                let target_ref = builtin_preset_ref(preset.id);
+                let checked = selected_ref == target_ref;
+                let app_click = app_entity.clone();
+                menu = menu.item(
+                    OneAsrMenuItem::new(crate::i18n::se_preset_label(preset.id))
+                        .swatch(preset.style())
+                        .checked(checked)
+                        .on_click(move |_, _, cx| {
+                            let target = target_ref.clone();
+                            app_click.update(cx, |this, cx| {
+                                this.update_settings(cx, |s| s.default_style_preset = target);
+                            });
+                        }),
+                );
+            }
+            menu
+        },
+    );
     let mut row = div()
         .flex()
         .flex_col()
@@ -1117,20 +1190,12 @@ fn default_style_row(app: &OneAsrApp, ink: &Ink, s: &Settings, cx: &mut Context<
                         .items_center()
                         .justify_end()
                         .gap(px(space::S2))
-                        .child(
-                            div()
-                                .id("settings-default-style-value")
-                                .test_support()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(fs::META))
-                                .text_color(ink.muted)
-                                .child(style_name),
-                        )
+                        .child(picker)
                         .child(
                             btn::secondary("settings-edit-style")
                                 .small()
                                 .label(t(L::S_EDIT_STYLE))
+                                .tooltip(t(L::S_EDIT_STYLE_TIP))
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.open_subtitle_style_editor(window, cx);
                                 })),

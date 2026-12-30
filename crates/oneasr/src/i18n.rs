@@ -926,7 +926,12 @@ pub mod L {
         "Video only; saves a new subtitled MP4 without overwriting the source",
     );
     pub const S_DEFAULT_STYLE: Str = Str::new("默认字幕样式", "Default subtitle style");
-    pub const S_EDIT_STYLE: Str = Str::new("去字幕编辑器调整", "Edit in Subtitle Editor");
+    pub const S_EDIT_STYLE: Str = Str::new("编辑", "Edit");
+    pub const S_EDIT_STYLE_TIP: Str = Str::new(
+        "在字幕编辑器中编辑或新建样式",
+        "Edit or create styles in Subtitle Editor",
+    );
+    pub const S_STYLE_BUILTIN: Str = Str::new("内置样式", "Built-in");
     pub const S_BURN_UNAVAILABLE: Str = Str::new(
         "当前环境暂不支持自动导出字幕视频，字幕文件仍会正常导出。",
         "Automatic video export is unavailable here. Subtitles still export normally.",

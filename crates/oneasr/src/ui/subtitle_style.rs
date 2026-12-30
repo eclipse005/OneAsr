@@ -1830,7 +1830,7 @@ fn caps_status_line(app: &OneAsrApp, ink: &crate::design::Ink) -> (&'static str,
     }
 }
 
-fn preset_swatch(style: &oneasr_core::subtitle::styled::AssStyle) -> AnyElement {
+pub(crate) fn preset_swatch(style: &oneasr_core::subtitle::styled::AssStyle) -> AnyElement {
     use crate::app::subtitle_style::hsla_of;
     let base = if style.background_visible() {
         hsla_of(style.background.color)
@@ -2123,24 +2123,15 @@ fn scene_grid(app: &OneAsrApp, interactive: bool, cx: &mut Context<OneAsrApp>) -
     let state = app.style_state();
     let style = &state.style;
     use oneasr_core::subtitle::{styled, ui_prefs::PresetCategory as Cat};
-    let selected_ref = app.settings().default_style_preset.as_str();
-    let selected_builtin_id = match oneasr_core::subtitle::presets::parse_preset_ref(selected_ref) {
-        Some(oneasr_core::subtitle::presets::PresetRef::Builtin(id)) => {
-            styled::canonical_preset_id(id)
-        }
-        _ => None,
-    };
-    let current = selected_builtin_id.filter(|id| {
-        styled::preset_by_id(id).is_some_and(|preset| preset == style.clone().clamped())
-    });
-    let selected_user_name = match oneasr_core::subtitle::presets::parse_preset_ref(selected_ref) {
-        Some(oneasr_core::subtitle::presets::PresetRef::User(id)) => state
-            .user_presets
-            .get(id)
-            .filter(|preset| preset.style == style.clone().clamped())
-            .map(|preset| preset.name.as_str()),
-        _ => None,
-    };
+    let clamped = style.clone().clamped();
+    let current = styled::matched_preset_id(&clamped)
+        .filter(|id| styled::PRESETS.iter().any(|p| p.id == *id));
+    let selected_user_name = state
+        .user_presets
+        .presets()
+        .iter()
+        .find(|preset| preset.style == clamped)
+        .map(|preset| preset.name.as_str());
     let expanded = state.gallery;
     let category = state.prefs.category();
     let mut grid = div().w_full().flex().flex_col().gap(px(space::S1));
@@ -2339,8 +2330,18 @@ fn style_card(
     if state.gallery
         && state.prefs.category() == oneasr_core::subtitle::ui_prefs::PresetCategory::Mine
     {
+        let matched_user_ref = {
+            let clamped = style.clone().clamped();
+            state
+                .user_presets
+                .presets()
+                .iter()
+                .find(|preset| preset.style == clamped)
+                .map(|preset| oneasr_core::subtitle::presets::user_preset_ref(&preset.id))
+                .unwrap_or_default()
+        };
         content.push(user_preset_rows(
-            &app.settings().default_style_preset,
+            &matched_user_ref,
             state,
             controls,
             cx,
@@ -2349,9 +2350,7 @@ fn style_card(
     }
     let reset = t(L::SE_STYLE_RESET);
     let classic = oneasr_core::subtitle::styled::preset_by_id("classic").unwrap_or_default();
-    let reset_disabled = style == &classic
-        && app.settings().default_style_preset
-            == oneasr_core::subtitle::presets::DEFAULT_STYLE_PRESET_ID;
+    let reset_disabled = style == &classic;
     let reset_btn = btn::danger_ghost("se-style-reset")
         .small()
         .icon(IconName::RotateCcw)

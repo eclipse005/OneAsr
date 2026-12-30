@@ -3256,39 +3256,24 @@ fn default_style_preset_syncs_with_settings_and_burn_toggle(cx: &mut TestAppCont
     });
     let handle = open_sized_window(cx, &app, 1360., 760.);
     cx.update_window(handle, |_, w, cx| {
+        // 字幕编辑器切换预设只作用于当前字幕，不再静默改写设置页任务列表压制默认样式。
         app.update(cx, |app, cx| {
             app.toggle_style_inspector(w, cx);
             app.apply_style_preset("doc", w, cx);
         });
-        assert_eq!(app.read(cx).settings().default_style_preset, "builtin:doc");
-        // 未保存改动存在时，切预设也绝不连带落盘其它脏设置。
+        assert_eq!(
+            app.read(cx).settings().default_style_preset,
+            oneasr_core::subtitle::presets::DEFAULT_STYLE_PRESET_ID
+        );
         app.update(cx, |app, cx| {
-            app.update_settings(cx, |s| s.language = "en".into());
             app.apply_style_preset("cinema", w, cx);
         });
         assert_eq!(
             app.read(cx).settings().default_style_preset,
-            "builtin:cinema"
+            oneasr_core::subtitle::presets::DEFAULT_STYLE_PRESET_ID
         );
-        assert_eq!(app.read(cx).settings().language, "en");
-        assert!(app.read(cx).settings_dirty());
-        let saved = oneasr_core::Settings::load();
-        assert_eq!(saved.default_style_preset, "builtin:cinema");
-        assert_ne!(saved.language, "en", "切预设不得连带保存其它脏设置");
 
-        // 切到设置页：可见只读样式值、压制开关与跳转按钮。
-        app.update(cx, |app, cx| app.go_screen(Screen::Settings, w, cx));
-        w.render_frame(cx);
-        w.find("settings-default-style-value");
-        w.find("sw-burn-mp4");
-        w.find("settings-edit-style");
-        w.click("sw-burn-mp4", cx);
-        assert!(app.read(cx).settings().output_burn_mp4);
-        w.click("settings-edit-style", cx);
-        assert_eq!(app.read(cx).screen, Screen::SubtitleEdit);
-        assert!(app.read(cx).style_state().inspector_open);
-
-        // 自定义预设被删除后，全局默认样式自动回退到 builtin:classic。
+        // 切到设置页：下拉直接可选内置预设与自定义预设，独立控制任务列表压制样式；编辑钮跳转编辑器。
         app.update(cx, |app, cx| {
             let mut store = app.style_state().user_presets.clone();
             store
@@ -3299,7 +3284,50 @@ fn default_style_preset_syncs_with_settings_and_burn_toggle(cx: &mut TestAppCont
                 .unwrap();
             store.save().unwrap();
             app.subtitle_style.user_presets = store;
+            app.go_screen(Screen::Settings, w, cx);
+        });
+        w.render_frame(cx);
+        w.find("settings-default-style-value");
+        w.find("sw-burn-mp4");
+        w.find("settings-edit-style");
+        w.click("settings-default-style-value", cx);
+        w.render_frame(cx);
+        let news_label = crate::i18n::se_preset_label("news");
+        assert!(
+            w.within("popup-menu")
+                .try_find_by_label(news_label)
+                .is_some(),
+            "设置页下拉应列出内置预设 {news_label}"
+        );
+        assert!(
+            w.within("popup-menu")
+                .try_find_by_label("临测预设")
+                .is_some(),
+            "设置页下拉应列出自定义预设"
+        );
+        // 菜单项顺序：0 自定义标题，1 临测预设，2 分隔线，3 内置标题，4..=15 内置预设。
+        w.click(("menu-row", 1usize), cx);
+        w.render_frame(cx);
+        assert_eq!(
+            app.read(cx).settings().default_style_preset,
+            "user:user-1",
+            "设置页下拉选中自定义预设应写入 settings 草稿"
+        );
+        assert!(app.read(cx).settings_dirty());
+        w.click("sw-burn-mp4", cx);
+        assert!(app.read(cx).settings().output_burn_mp4);
+        w.click("settings-edit-style", cx);
+        assert_eq!(app.read(cx).screen, Screen::SubtitleEdit);
+        assert!(app.read(cx).style_state().inspector_open);
+
+        // 编辑器内切到另一个预设不改写设置页选中的值；只有该自定义预设被删除时才回退。
+        app.update(cx, |app, cx| {
+            app.apply_style_preset("doc", w, cx);
+            assert_eq!(app.settings().default_style_preset, "user:user-1");
             app.apply_user_style_preset("user-1", w, cx);
+            assert_eq!(app.settings().default_style_preset, "user:user-1");
+            let (_, effects) = app.settings.save_default_style_preset("user:user-1".into());
+            app.apply_effects(effects, cx);
             assert_eq!(app.settings().default_style_preset, "user:user-1");
             app.delete_user_style_preset("user-1", cx);
             assert_eq!(
