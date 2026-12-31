@@ -782,7 +782,7 @@ pub fn status_bar(window: &mut Window, app: &OneAsrApp, cx: &mut Context<OneAsrA
         })
     } else {
         app.notice.as_ref().map(|notice| StatusMessage {
-            text: notice.message(app.ui_lang()),
+            text: script_polish_notice_text(notice.message(lang), notice.kind, app.screen, lang),
             tone: match notice.kind {
                 NoticeKind::Ok => ink.success,
                 NoticeKind::Warn => ink.warn,
@@ -1137,6 +1137,24 @@ struct StatusMessage {
 /// 官方 Presence 只管进度不存内容：退场期间要继续渲染的最后一帧消息存这里。
 struct StatusLastMessage {
     last: Rc<RefCell<Option<StatusMessage>>>,
+}
+
+/// 文稿页「整理文稿」的结果通知在文稿页显示为「整理文稿…」，与历史页「字幕美化」的 `POLISHED` 标签分开；
+/// 只拦截文稿页 Ok 级且原文恰为 `POLISHED` 的通知，其它通知原样显示。
+fn script_polish_notice_text(
+    message: String,
+    kind: crate::app::NoticeKind,
+    screen: Screen,
+    lang: oneasr_core::i18n::UiLang,
+) -> String {
+    if screen == Screen::Transcript
+        && kind == crate::app::NoticeKind::Ok
+        && message == L::POLISHED.get(lang)
+    {
+        L::POLISH_OK.get(lang).to_owned()
+    } else {
+        message
+    }
 }
 
 fn status_message_row(
@@ -2255,9 +2273,52 @@ fn engine_asr_row(
 
 #[cfg(test)]
 mod tests {
-    use super::{nav_anim_spec, nav_pill_rect, notice_anim_id};
+    use super::{nav_anim_spec, nav_pill_rect, notice_anim_id, script_polish_notice_text};
     use crate::app::Notice;
+    use crate::app::NoticeKind;
+    use crate::ui::Screen;
     use oneasr_core::ModelId;
+    use oneasr_core::i18n::UiLang;
+
+    #[test]
+    fn polish_result_notice_renamed_only_for_transcript_ok_notice() {
+        for lang in [UiLang::Zh, UiLang::En] {
+            let polished = crate::i18n::L::POLISHED.get(lang).to_owned();
+            assert_eq!(
+                script_polish_notice_text(
+                    polished.clone(),
+                    NoticeKind::Ok,
+                    Screen::Transcript,
+                    lang
+                ),
+                crate::i18n::L::POLISH_OK.get(lang)
+            );
+            assert_eq!(
+                script_polish_notice_text(polished.clone(), NoticeKind::Ok, Screen::History, lang),
+                polished,
+                "历史页等非文稿页不误改字幕美化相关文本"
+            );
+            assert_eq!(
+                script_polish_notice_text(
+                    polished.clone(),
+                    NoticeKind::Info,
+                    Screen::Transcript,
+                    lang
+                ),
+                polished,
+                "非 Ok 通知不套用整理文稿结果文案"
+            );
+            assert_eq!(
+                script_polish_notice_text(
+                    "其他通知".into(),
+                    NoticeKind::Ok,
+                    Screen::Transcript,
+                    lang
+                ),
+                "其他通知"
+            );
+        }
+    }
 
     #[test]
     fn only_the_active_nav_item_carries_an_animation() {

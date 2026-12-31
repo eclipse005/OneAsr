@@ -667,6 +667,74 @@ pub(crate) fn solve_cue_drag(params: CueDragSolveParams<'_>) -> (u64, u64, Optio
     }
 }
 
+/// 字幕块拖动时只读反馈给 UI 的边界状态（不参与位移求解、不碰文档）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CueDragBoundaryHint {
+    /// 预览已贴住上一条相邻字幕（剩余间隔 0 ms）。
+    PrevAdjacent,
+    /// 预览已贴住下一条相邻字幕（剩余间隔 0 ms）。
+    NextAdjacent,
+    /// 正在往上一条方向拖，实际剩余间隔（毫秒）。
+    GapPrev(u64),
+    /// 正在往下一条方向拖，实际剩余间隔（毫秒）。
+    GapNext(u64),
+    /// 已到媒体起点且前方无相邻字幕。
+    MediaStart,
+    /// 已到媒体末尾且后方无相邻字幕。
+    MediaEnd,
+}
+
+/// 只读计算当前拖拽预览相对相邻非拖拽条目的剩余间隔与边界提示。
+/// `delta_ms` 是本次请求的未钳制位移：负值表示继续往左/上一条推，正值表示往右/下一条推。
+/// 邻块资格与 `cue_bounds` 一致（不按索引之外的远邻凑数）；分组多选拖动不套用单条邻块提示。
+pub(crate) fn cue_drag_boundary_hint(
+    cues: &[oneasr_core::Cue],
+    drag: &CueDragState,
+    group: &[usize],
+    duration_ms: u64,
+    delta_ms: i64,
+) -> Option<CueDragBoundaryHint> {
+    if !group.is_empty() || drag.ix >= cues.len() {
+        return None;
+    }
+    let prev_end = drag.ix.checked_sub(1).and_then(|prev_ix| {
+        cues.get(prev_ix)
+            .filter(|prev| prev.end_ms <= drag.orig_start_ms)
+            .map(|prev| prev.end_ms)
+    });
+    let next_start = cues
+        .get(drag.ix.saturating_add(1))
+        .filter(|next| next.start_ms >= drag.orig_end_ms)
+        .map(|next| next.start_ms);
+    let gap_prev = prev_end.map(|end| drag.preview_start_ms.saturating_sub(end));
+    let gap_next = next_start.map(|start| start.saturating_sub(drag.preview_end_ms));
+
+    let push_prev = drag.kind != CueDragKind::TrimEnd && delta_ms < 0;
+    let push_next = drag.kind != CueDragKind::TrimStart && delta_ms > 0;
+    if push_prev {
+        if let Some(gap) = gap_prev {
+            return Some(if gap == 0 {
+                CueDragBoundaryHint::PrevAdjacent
+            } else {
+                CueDragBoundaryHint::GapPrev(gap)
+            });
+        }
+        return (drag.preview_start_ms == 0).then_some(CueDragBoundaryHint::MediaStart);
+    }
+    if push_next {
+        if let Some(gap) = gap_next {
+            return Some(if gap == 0 {
+                CueDragBoundaryHint::NextAdjacent
+            } else {
+                CueDragBoundaryHint::GapNext(gap)
+            });
+        }
+        return (duration_ms > 0 && drag.preview_end_ms >= duration_ms)
+            .then_some(CueDragBoundaryHint::MediaEnd);
+    }
+    None
+}
+
 /// 可见条目集合：起止时间均非递减的字幕用 `Range` 二分定位，零分配；
 /// 外来源乱序或嵌套（后条结束早于前条）时退化成线性筛选，结果一条不漏。
 pub(crate) enum VisibleCues {
@@ -944,6 +1012,95 @@ mod tests {
             speech_boundaries: speech,
             allow_snap,
         })
+    }
+
+    #[test]
+    fn cue_drag_boundary_reports_three_ms_gap_and_zero_adjacency_both_sides() {
+        use super::CueDragBoundaryHint as H;
+        let cues = vec![cue(0, 1_000), cue(1_003, 2_000), cue(2_003, 3_000)];
+
+        // 第二条往前推到还剩 3 ms 间隙：如实报 3 ms 剩余间隔。
+        let mut left_drag = dragging(1, CueDragKind::Move, 1_003, 2_000);
+        left_drag.preview_start_ms = 1_003;
+        assert_eq!(
+            super::cue_drag_boundary_hint(&cues, &left_drag, &[], 10_000, -1),
+            Some(H::GapPrev(3))
+        );
+        // 再推 3 ms 贴上上一条（或原本就紧邻继续左推拖不动）：报已紧邻上一条。
+        left_drag.preview_start_ms = 1_000;
+        assert_eq!(
+            super::cue_drag_boundary_hint(&cues, &left_drag, &[], 10_000, -3),
+            Some(H::PrevAdjacent)
+        );
+        // 远离上一条（往右拖）时不报左侧提示。
+        left_drag.preview_start_ms = 1_010;
+        left_drag.preview_end_ms = 2_007;
+        assert_eq!(
+            super::cue_drag_boundary_hint(&cues, &left_drag, &[], 10_000, 0),
+            None
+        );
+
+        // 第二条往后推到下一条还剩 3 ms，再贴住下一条。
+        let mut right_drag = dragging(1, CueDragKind::Move, 1_003, 2_000);
+        right_drag.preview_end_ms = 2_000;
+        assert_eq!(
+            super::cue_drag_boundary_hint(&cues, &right_drag, &[], 10_000, 5),
+            Some(H::GapNext(3))
+        );
+        right_drag.preview_end_ms = 2_003;
+        assert_eq!(
+            super::cue_drag_boundary_hint(&cues, &right_drag, &[], 10_000, 3),
+            Some(H::NextAdjacent)
+        );
+    }
+
+    #[test]
+    fn cue_drag_boundary_respects_trim_side_media_edges_and_groups() {
+        use super::CueDragBoundaryHint as H;
+        let cues = vec![cue(0, 1_000), cue(1_003, 2_000), cue(2_003, 3_000)];
+        // 右修边（TrimEnd）往左收不触发上一条提示；左修边（TrimStart）往右收不触发下一条提示。
+        let mut trim_end = dragging(1, CueDragKind::TrimEnd, 1_003, 2_000);
+        trim_end.preview_end_ms = 1_500;
+        assert_eq!(
+            super::cue_drag_boundary_hint(&cues, &trim_end, &[], 10_000, -100),
+            None
+        );
+        trim_end.preview_end_ms = 2_003;
+        assert_eq!(
+            super::cue_drag_boundary_hint(&cues, &trim_end, &[], 10_000, 500),
+            Some(H::NextAdjacent)
+        );
+        let mut trim_start = dragging(1, CueDragKind::TrimStart, 1_003, 2_000);
+        trim_start.preview_start_ms = 1_003;
+        assert_eq!(
+            super::cue_drag_boundary_hint(&cues, &trim_start, &[], 10_000, 5),
+            None
+        );
+
+        // 首尾贴媒体边界。
+        let head = vec![cue(0, 500)];
+        let mut first = dragging(0, CueDragKind::Move, 0, 500);
+        assert_eq!(
+            super::cue_drag_boundary_hint(&head, &first, &[], 10_000, -20),
+            Some(H::MediaStart)
+        );
+        first.preview_start_ms = 1_000;
+        first.preview_end_ms = 1_500;
+        let _ = first;
+        let mut last = dragging(0, CueDragKind::Move, 0, 500);
+        last.preview_start_ms = 9_500;
+        last.preview_end_ms = 10_000;
+        assert_eq!(
+            super::cue_drag_boundary_hint(&head, &last, &[], 10_000, 20),
+            Some(H::MediaEnd)
+        );
+
+        // 分组拖动：不返回单条邻块提示，预览与分组计算本身不变。
+        let gdrag = dragging(1, CueDragKind::Move, 1_003, 2_000);
+        assert_eq!(
+            super::cue_drag_boundary_hint(&cues, &gdrag, &[1, 2], 10_000, -100),
+            None
+        );
     }
 
     #[test]

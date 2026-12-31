@@ -1924,22 +1924,29 @@ fn cue_row(
 pub(super) fn edit_at_pointer(
     app: &mut OneAsrApp,
     ix: usize,
-    layout: &TextLayout,
+    layout: Option<&TextLayout>,
     position: Point<Pixels>,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) {
-    let hit = layout
-        .index_for_position(position)
-        .unwrap_or_else(|edge| edge);
+    // 窄胶囊（纯色条）没有绘制文本 layout：直接落到正文起点，绝不读未挂载布局。
+    let hit = layout.map(|layout| {
+        layout
+            .index_for_position(position)
+            .unwrap_or_else(|edge| edge)
+    });
     app.begin_subtitle_edit(ix, window, cx);
     if let Some((row, _, _, input)) = &app.subtitle_edit
         && *row == ix
     {
         input.update(cx, |field, cx| {
             let text = field.value();
-            let mut offset = text.floor_char_boundary(hit.min(text.len()));
-            if let Some(ch) = text[offset..].chars().next()
+            let mut offset = match hit {
+                Some(hit) => text.floor_char_boundary(hit.min(text.len())),
+                None => 0,
+            };
+            if let Some(layout) = layout
+                && let Some(ch) = text[offset..].chars().next()
                 && let Some(left) = layout.position_for_index(offset)
                 && let Some(right) = layout.position_for_index(offset + ch.len_utf8())
                 && left.y == right.y
@@ -2317,7 +2324,7 @@ fn cue_row_view(
             if plain {
                 this.seek_to_cue_selection(cue_start_ms as i64, window, cx);
                 if ev.click_count() >= 2 {
-                    edit_at_pointer(this, ix, &layout, ev.position(), window, cx);
+                    edit_at_pointer(this, ix, Some(&layout), ev.position(), window, cx);
                 }
             }
         }))

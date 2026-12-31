@@ -7083,3 +7083,251 @@ fn narrow_880_mounts_list_and_edits(cx: &mut TestAppContext) {
 fn narrow_1000_mounts_list_and_edits(cx: &mut TestAppContext) {
     run_narrow_mount_and_edit_check(cx, 1000.0);
 }
+#[gpui_kit::test]
+fn timeline_pill_width_tiers_grapheme_fit_and_narrow_double_click(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "胶囊分级宽度.srt",
+        "1\n00:00:01,020 --> 00:00:01,050\n窄胶囊测试\n\n\
+         2\n00:00:01,300 --> 00:00:01,360\ne\u{0301}中abc混合文本\n\n\
+         3\n00:00:01,600 --> 00:00:01,800\n第三段需要足够长才能触发省略号截断的中文字幕正文\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: dir.join("clip.mp4"),
+                dimensions: None,
+                fps: None,
+                duration_sec: Some(30.),
+            });
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.subtitle_focus.clone().focus(window, cx));
+        window.render_frame(cx);
+        let track_w = f32::from(window.find("se-timeline").bounds().size.width);
+        let span_len = track_w.round().max(500.0) as u64;
+        let ms_per_px = span_len as f32 / track_w;
+        // 21px 内容 + 两侧 7px 手柄留白 + 2px 边框 + 2px 间隔 = 39px slot（手柄稳定显示）。
+        let dur0 = (39.0 * ms_per_px).round().max(1.0) as u64;
+        let dur1 = (52.0 * ms_per_px).round().max(1.0) as u64;
+        let dur2 = (158.0 * ms_per_px).round().max(1.0) as u64;
+        app.update(cx, |app, cx| {
+            app.subtitle_style.timeline.follow_playhead = false;
+            app.subtitle_style.timeline.view_start_ms = 1_000;
+            app.subtitle_style.timeline.view_len_ms = Some(span_len);
+            let state = app.subtitle.as_mut().unwrap();
+            state.doc.set_times(0, 1_020, 1_020 + dur0).unwrap();
+            state.doc.set_times(1, 1_300, 1_300 + dur1).unwrap();
+            state.doc.set_times(2, 1_600, 1_600 + dur2).unwrap();
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        let mut content_ws = Vec::new();
+        for ix in 0..3 {
+            let b = window.find(format!("se-block-{ix}")).bounds();
+            let has_handles = window
+                .try_find(format!("se-block-{ix}-trim-start"))
+                .is_some();
+            let slot_w = f32::from(b.size.width) + 2.0;
+            let inset = if has_handles { 7.0 } else { 1.0 };
+            let cw = (slot_w - 4.0 - 2.0 * inset).max(0.0);
+            content_ws.push(cw);
+        }
+
+        assert!(
+            content_ws[0] < 22.0 && (content_ws[0] - 21.0).abs() <= 1.5,
+            "第 0 条应精确落在 ~21px 窄胶囊档，实际 content_w={}",
+            content_ws[0]
+        );
+        assert!(
+            window.try_find("se-block-0-trim-start").is_some(),
+            "21px 目标胶囊按带手柄实测宽度计算"
+        );
+        assert!(
+            window.try_find("se-block-text-0").is_none(),
+            "纯色条胶囊不得渲染文字或省略号节点"
+        );
+
+        assert!(
+            (22.0..48.0).contains(&content_ws[1]),
+            "第 1 条应落在 22..48px 档，实际 content_w={}",
+            content_ws[1]
+        );
+        let mid_label = window.find("se-block-text-1").label().unwrap().to_owned();
+        let full1 = "e\u{0301}中abc混合文本";
+        assert!(!mid_label.is_empty(), "22..48px 应显示放得下的字素");
+        assert!(
+            !mid_label.contains('…'),
+            "22..48px 中胶囊不画省略号：{mid_label:?}"
+        );
+        assert!(
+            full1.starts_with(&mid_label),
+            "中胶囊内容必须是原文前缀：{mid_label:?}"
+        );
+        let rest = &full1[mid_label.len()..];
+        assert!(
+            !rest.starts_with('\u{0301}') && !rest.starts_with('\u{200d}'),
+            "不得切碎组合字符或 ZWJ 序列：{mid_label:?} | 剩余 {rest:?}"
+        );
+
+        assert!(
+            content_ws[2] >= 48.0,
+            "第 2 条应 >=48px，实际 {}",
+            content_ws[2]
+        );
+        assert_eq!(
+            window.find("se-block-text-2").label(),
+            Some("第三段需要足够长才能触发省略号截断的中文字幕正文"),
+            ">=48px 胶囊正常挂载完整文本并走省略号排版"
+        );
+
+        // 字素穷举在 subtitle_tracks::tests::pill_fitted_text_never_splits_graphemes_at_any_budget。
+
+        // 窄胶囊无文字 layout 时双击仍安全打开正文编辑且光标位置合法。
+        window.double_click("se-block-0", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).subtitle_editing_ix(), Some(0));
+        let editing_text = app
+            .read(cx)
+            .subtitle_edit
+            .as_ref()
+            .map(|(_, _, _, input)| input.read(cx).value().to_string());
+        assert_eq!(editing_text.as_deref(), Some("窄胶囊测试"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn timeline_pill_tooltip_and_drag_boundary_feedback(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{MouseButton, point, px};
+    use std::time::Duration;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "拖动间隙反馈.srt",
+        "1\n00:00:01,000 --> 00:00:02,000\n前一条字幕正文\n\n\
+         2\n00:00:02,003 --> 00:00:03,003\n后一条完整正文\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.set_ui_language("zh", cx);
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: dir.join("clip.mp4"),
+                dimensions: None,
+                fps: None,
+                duration_sec: Some(30.),
+            });
+            app.subtitle_style.timeline.follow_playhead = false;
+            app.subtitle_style.timeline.snap_enabled = false;
+            app.subtitle_style.timeline.view_start_ms = 1_000;
+            app.subtitle_style.timeline.view_len_ms = Some(4_000);
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("se-block-1", cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("se-pill-tooltip").label(),
+            Some("00:02.003 – 00:03.003\n后一条完整正文"),
+            "胶囊 tooltip 必须给毫秒级起止时间与完整正文"
+        );
+
+        // 开始向左拖动 B 块：越过 3ms 间隙贴住 A 右端（2000ms）。
+        let b = window.find("se-block-1").bounds();
+        let start = point(b.origin.x + px(20.), b.origin.y + px(16.));
+        window.pointer_move(start, None, cx);
+        window.pointer_down(start, MouseButton::Left, cx);
+        let pushed = point(start.x - px(30.), start.y);
+        window.pointer_move(pushed, Some(MouseButton::Left), cx);
+        window.render_frame(cx);
+        assert!(
+            app.read(cx)
+                .style_state()
+                .timeline
+                .cue_drag
+                .is_some_and(|d| d.moved),
+            "已越过死区进入拖拽"
+        );
+        let fb_label = window
+            .find("se-drag-feedback")
+            .label()
+            .unwrap_or("")
+            .to_owned();
+        assert!(
+            fb_label.contains("已紧邻上一条字幕") && fb_label.contains("00:02.000"),
+            "贴住上一条时拖动反馈应给出紧邻提示与预览起点：{fb_label}"
+        );
+
+        // 往回松到精确 delta=-2ms：预览起点 2001ms、剩余间隔 1ms 且仍朝左推，无条件断言报实际剩余毫秒。
+        let track_w = f32::from(window.find("se-timeline").bounds().size.width);
+        let dx_for_minus_2ms = -2.0 * track_w / 4_000.0;
+        window.pointer_move(
+            point(start.x + px(dx_for_minus_2ms), start.y),
+            Some(MouseButton::Left),
+            cx,
+        );
+        window.render_frame(cx);
+        let preview_start = app
+            .read(cx)
+            .style_state()
+            .timeline
+            .cue_drag
+            .map(|d| d.preview_start_ms)
+            .unwrap();
+        assert_eq!(preview_start, 2_001, "delta=-2ms 时预览起点应为 2001ms");
+        let gap = preview_start - 2_000;
+        assert!(gap > 0, "非零剩余间隙必须实际走到");
+        let fb_label = window
+            .find("se-drag-feedback")
+            .label()
+            .unwrap_or("")
+            .to_owned();
+        assert!(
+            fb_label.contains(&format!("{gap} ms")) && !fb_label.contains("已紧邻"),
+            "剩余 {gap}ms 间隔应如实报出：{fb_label}"
+        );
+
+        // 拖动期间普通 hover tooltip 暂停（不弹 se-pill-tooltip）。
+        window.hover("se-block-1", cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("se-pill-tooltip").is_none(),
+            "拖拽过程中不得再弹普通胶囊 tooltip"
+        );
+        // 松手收尾，清理拖拽状态。
+        window.pointer_up(gpui_kit::point(px(5.0), px(5.0)), MouseButton::Left, cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).style_state().timeline.cue_drag.is_none());
+    })
+    .unwrap();
+}

@@ -3452,3 +3452,57 @@ fn subtitle_edit_dirty_only_here_shows_status_without_go_button(cx: &mut TestApp
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn ctc_status_tooltip_explains_fixed_ctc_and_click_lands_on_ctc_card(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    for (w_px, h_px) in [(1360.0, 760.0), (1024.0, 700.0), (880.0, 700.0)] {
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.set_ui_language("zh", cx);
+                app.setup = None;
+                app.screen = crate::ui::Screen::Transcript;
+                app.update_settings(cx, |s| {
+                    s.set_model_dir(
+                        oneasr_core::ModelId::OmniAsrCtc300M,
+                        dir.join(format!("ctc-ready-{w_px}")),
+                    );
+                });
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, w_px, h_px);
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let status = w.find("script-ctc-status");
+            let desc = status.description().unwrap_or("");
+            assert!(
+                desc.contains("文稿匹配固定使用 CTC 时间轴模型，不受转写模型的时间轴选择影响"),
+                "CTC 状态提示必须说明文稿匹配固定使用 CTC 且不受转写模型选择影响：{desc:?} (viewport {w_px}x{h_px})"
+            );
+            assert!(
+                !desc.contains("最快") && !desc.contains("更快"),
+                "CTC 提示不写未经验证的速度宣传：{desc}"
+            );
+            w.click("script-ctc-status", cx);
+            w.render_frame(cx);
+            assert_eq!(app.read(cx).screen, crate::ui::Screen::Models);
+
+            let card_id = format!(
+                "models-install-{}",
+                oneasr_core::ModelId::OmniAsrCtc300M.as_str()
+            );
+            let card = w.find(card_id.clone()).bounds();
+            let view = w.find("models-scroll").bounds();
+            assert!(
+                card.top() >= view.top() - gpui_kit::px(1.0)
+                    && card.bottom() <= view.bottom() + gpui_kit::px(1.0),
+                "点击 CTC 状态后 CTC 卡片必须完整落在模型页滚动视口内 (viewport {w_px}x{h_px}): card={card:?} view={view:?}"
+            );
+        })
+        .unwrap();
+    }
+}

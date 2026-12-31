@@ -2370,8 +2370,20 @@ fn style_inspector_burn_demotes_when_document_dirty(cx: &mut TestAppContext) {
         assert!(app.read(cx).subtitle_dirty(), "改样式后文档应为未保存脏态");
         assert_eq!(
             quad_bg(w, "se-burn"),
-            raised,
-            "有未保存改动时 se-burn 必须降为次按钮"
+            crate::design::ink(cx).accent_soft,
+            "有未保存改动时 se-burn 降为次按钮并使用强调浅底，不再像禁用"
+        );
+        assert_ne!(quad_bg(w, "se-burn"), raised);
+        assert_ne!(
+            w.find("se-burn").disabled(),
+            Some(true),
+            "脏文档下 se-burn 仍可点击（未禁用）"
+        );
+        let lang = app.read(cx).ui_lang();
+        assert_eq!(
+            w.find("se-burn").description(),
+            Some(crate::i18n::L::SE_BURN_DIRTY_TIP.get(lang)),
+            "脏文档下 se-burn tooltip 说明用当前字幕和样式导出且不保存字幕文件"
         );
         assert_eq!(
             quad_bg(w, "se-save"),
@@ -4147,4 +4159,105 @@ fn preview_long_filename_and_compact_clock_hover_tooltips(cx: &mut TestAppContex
     let (ms_text, ms_b) = found_ms.expect("时钟毫秒 tooltip 元素应挂载");
     assert!(f32::from(ms_b.size.width) > 10.0 && f32::from(ms_b.size.height) > 0.0);
     assert_eq!(ms_text, clock_full, "时钟 tooltip 必须给含毫秒完整时间");
+}
+
+#[gpui_kit::test]
+fn dirty_burn_button_stays_clickable_and_ass_exports_share_copy_semantics(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::{CapsState, LinkedVideo};
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::subtitle::burn::BurnCaps;
+    use oneasr_core::subtitle::finished::FinishedFormat;
+
+    let app = fresh_app(cx);
+    let dir = crate::app::task::TaskTestDir::new();
+    let srt_path = dir.0.join("副本语义.srt");
+    let srt_body = "1\n00:00:00,020 --> 00:00:01,040\n原始第一行\n";
+    std::fs::write(&srt_path, srt_body).unwrap();
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.set_ui_language("zh", cx);
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt_path.clone()), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.0.join("clip.mp4"),
+                dimensions: Some((1920, 1080)),
+                duration_sec: Some(10.),
+                fps: Some(24.),
+            });
+            app.subtitle_style.caps = CapsState::Ready(BurnCaps {
+                has_ass_filter: true,
+                has_libx264: true,
+                ..BurnCaps::NONE
+            });
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("se-style-toggle", cx);
+        w.render_frame(cx);
+        let scroll = &app.read(cx).subtitle_style.scroll;
+        let top = w.find("se-inspector-scroll").bounds().origin.y;
+        let target = w.find("se-export-styled").bounds().origin.y;
+        let mut offset = scroll.offset();
+        offset.y += top + gpui_kit::px(80.) - target;
+        scroll.set_offset(offset);
+        w.render_frame(cx);
+
+        // 修改样式使文档变脏。
+        app.update(cx, |app, cx| {
+            app.set_style_toggle(crate::app::subtitle_style::StyleToggleKind::Bold, true, cx);
+            assert!(app.subtitle_dirty(), "改样式后应为脏文档");
+            assert_eq!(app.burn_block_reason(), None, "环境满足压制条件");
+
+            // 两个 ASS 入口导出到不同副本文件，均不写回源 SRT、不清脏标记。
+            let copy1 = dir.0.join("styled-panel.ass");
+            let copy2 = dir.0.join("menu-export.ass");
+            app.styled_ass_export_picked(Some(copy1.clone()), cx);
+            assert!(copy1.exists(), "样式面板 ASS 副本应写出");
+            assert!(app.subtitle_dirty(), "样式面板导出副本后文档仍未保存");
+
+            app.subtitle_export_picked(Some(copy2.clone()), FinishedFormat::Ass, false, cx);
+            assert!(copy2.exists(), "菜单 ASS 入口应写出副本");
+            assert!(app.subtitle_dirty(), "菜单 ASS 导出副本后文档仍未保存");
+            assert_eq!(
+                std::fs::read_to_string(&srt_path).unwrap(),
+                srt_body,
+                "导出 ASS 副本绝不能回写源字幕文件"
+            );
+        });
+        w.render_frame(cx);
+
+        assert_ne!(
+            w.find("se-burn").disabled(),
+            Some(true),
+            "脏文档下 se-burn 未禁用"
+        );
+        assert_eq!(
+            w.find("se-burn").description(),
+            Some(crate::i18n::L::SE_BURN_DIRTY_TIP.get(oneasr_core::i18n::UiLang::Zh))
+        );
+        assert_eq!(
+            crate::i18n::L::SE_EXPORT_ASS.get(oneasr_core::i18n::UiLang::Zh),
+            crate::i18n::L::SE_EXPORT_STYLED.get(oneasr_core::i18n::UiLang::Zh)
+        );
+        assert_eq!(
+            w.find("se-export-styled").label(),
+            Some(crate::i18n::L::SE_EXPORT_ASS.get(oneasr_core::i18n::UiLang::Zh)),
+            "样式面板 ASS 按钮文案与菜单 ASS 入口统一"
+        );
+        assert_eq!(
+            w.find("se-export-styled").description(),
+            Some(crate::i18n::L::SE_EXPORT_ASS_TIP.get(oneasr_core::i18n::UiLang::Zh)),
+            "样式面板 ASS tooltip 明确副本与不保存当前文档"
+        );
+        assert!(
+            crate::i18n::L::SE_EXPORT_ASS_TIP
+                .get(oneasr_core::i18n::UiLang::Zh)
+                .contains("不保存当前文档")
+        );
+    })
+    .unwrap();
 }

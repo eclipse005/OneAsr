@@ -192,8 +192,8 @@ pub mod L {
 
     pub const MATCH_ADD_TASK: Str = Str::new("添加…", "Add…");
     pub const MATCH_ADD_TASK_TIP: Str = Str::new(
-        "拖入或选择音视频与同名文稿（txt/srt/vtt/ass）自动配对，也可先添加音视频",
-        "Drop or pick media with matching scripts (txt/srt/vtt/ass) to auto-pair, or add media first",
+        "将同名音视频与文稿（txt/srt/vtt/ass）一起拖入自动配对，也可点击添加选择",
+        "Drop same-name media and scripts (txt/srt/vtt/ass) together to auto-pair, or click Add to choose files",
     );
     pub const MATCH_UNPAIRED: Str = Str::new("未挂载文稿", "No script attached");
     pub const TR_UNPAIRED_HINT: Str = Str::new(
@@ -223,9 +223,11 @@ pub mod L {
     pub const TR_SHORT: Str = Str::new("短", "Short");
     pub const TR_STANDARD: Str = Str::new("标准", "Std");
     pub const TR_LOOSE: Str = Str::new("长", "Long");
-    pub const TR_POLISH: Str = Str::new("美化", "Beautify");
-    pub const TR_POLISH_TIP: Str =
-        Str::new("美化标点与空格（不改行）", "Beautify punctuation & spacing");
+    pub const TR_POLISH: Str = Str::new("整理文稿…", "Polish script…");
+    pub const TR_POLISH_TIP: Str = Str::new(
+        "整理文稿：按文本内容整理标点、全半角与间距（不改行）",
+        "Polish script: clean up punctuation, width & spacing by text (no line changes)",
+    );
     pub const TR_RELOAD: Str = Str::new("重新读取", "Reload");
     pub const TR_RELOAD_TIP: Str = Str::new(
         "重新读取源文件（放弃改动）",
@@ -259,8 +261,8 @@ pub mod L {
     pub const TR_SEARCH_NO_MATCH: Str = Str::new("无匹配", "No match");
     pub const TR_REPLACE_TOGGLE_TIP: Str =
         Str::new("展开/收起替换 ({replace})", "Toggle replace ({replace})");
-    pub const TR_REPLACE_ONE: Str = Str::new("替换", "Replace");
-    pub const TR_REPLACE_ALL: Str = Str::new("全部", "All");
+    pub const TR_REPLACE_ONE: Str = Str::new("替换当前", "Replace current");
+    pub const TR_REPLACE_ALL: Str = Str::new("全部替换", "Replace all");
     pub const TR_UNSAVED: Str = Str::new("未保存", "Unsaved");
     pub const TR_REREAD_TITLE: Str = Str::new("放弃未保存的修改？", "Discard unsaved changes?");
     pub const TR_REREAD_DESC: Str = Str::new(
@@ -338,7 +340,11 @@ pub mod L {
     pub const SE_EXPORT: Str = Str::new("导出", "Export");
     pub const SE_EXPORT_SRT: Str = Str::new("导出 SRT…", "Export SRT…");
     pub const SE_EXPORT_VTT: Str = Str::new("导出 VTT…", "Export VTT…");
-    pub const SE_EXPORT_ASS: Str = Str::new("导出 ASS…", "Export ASS…");
+    pub const SE_EXPORT_ASS: Str = Str::new("导出 ASS 样式副本…", "Export ASS style copy…");
+    pub const SE_EXPORT_ASS_TIP: Str = Str::new(
+        "导出当前样式的字幕副本（不保存当前文档）",
+        "Exports a subtitle copy in the current style (does not save the current document)",
+    );
     pub const SE_ADD_CUE: Str = Str::new("添加条目", "Add cue");
     pub const SE_DELETE_CUE: Str = Str::new("删除条目", "Delete cue");
     pub const SE_ALIGN_START: Str = Str::new("起点对齐播放头", "Align start to playhead");
@@ -704,6 +710,10 @@ pub mod L {
     );
     pub const SE_FFMPEG_READY: Str = Str::new("可以导出视频", "Ready to export video");
     pub const SE_BURN: Str = Str::new("导出字幕视频…", "Export subtitled video…");
+    pub const SE_BURN_DIRTY_TIP: Str = Str::new(
+        "使用当前字幕和样式导出，不会保存字幕文件",
+        "Exports using the current subtitles and style; does not save the subtitle file",
+    );
     pub const SE_BURN_RUNNING: Str = Str::new("正在导出视频", "Exporting video");
     pub const SE_BURN_RETRYING_CPU: Str = Str::new(
         "硬件加速暂不可用，正在改用 CPU 重新导出",
@@ -724,8 +734,7 @@ pub mod L {
     pub const SE_BURN_NO_DIR: Str = Str::new("输出目录不存在", "Output folder does not exist");
     pub const SE_BURN_NO_VIDEO: Str = Str::new("先关联一个视频再导出", "Link a video first");
     pub const SE_BURN_NO_CUES: Str = Str::new("字幕还没有可用的条目", "No cues to export yet");
-    pub const SE_EXPORT_STYLED: Str =
-        Str::new("导出 ASS（当前样式）…", "Export ASS (current style)…");
+    pub const SE_EXPORT_STYLED: Str = Str::new("导出 ASS 样式副本…", "Export ASS style copy…");
     pub const SE_OPEN_FONTS: Str = Str::new("浏览全部字体", "Browse all fonts");
 
     pub const HISTORY_CLEAR: Str = Str::new("清空选择", "Clear selection");
@@ -1142,10 +1151,13 @@ pub mod L {
     );
 
     pub const ADD_MEDIA_FILTER: Str = Str::new("音视频", "Media");
-    pub const MATCH_CTC_OPEN: Str = Str::new("查看 CTC 时间轴模型", "View CTC timing model");
+    pub const MATCH_CTC_OPEN: Str = Str::new(
+        "查看 CTC 时间轴模型。文稿匹配固定使用 CTC 时间轴模型，不受转写模型的时间轴选择影响。",
+        "View CTC timing model. Script matching always uses the CTC timing model, unaffected by the ASR model's timing choice.",
+    );
     pub const MATCH_CTC_MISSING: Str = Str::new(
-        "文稿匹配需要 CTC，前往下载",
-        "Script matching needs CTC · View download",
+        "文稿匹配需要 CTC，前往下载。文稿匹配固定使用 CTC 时间轴模型，不受转写模型的时间轴选择影响。",
+        "Script matching needs CTC · View download. Script matching always uses the CTC timing model, unaffected by the ASR model's timing choice.",
     );
     pub const QUEUE_MEDIA_ONLY_NOTICE: Str =
         Str::new("请在「文稿匹配」添加文稿", "Add scripts in Script matching");
@@ -1267,13 +1279,12 @@ pub mod L {
         "A task is running; quitting will stop it first.",
     );
     pub const QUIT_UNSAVED_BODY: Str = Str::new("未保存：", "Unsaved: ");
-    pub const POLISH_TITLE: Str =
-        Str::new("把文稿收成字幕体？", "Polish the script for subtitles?");
+    pub const POLISH_TITLE: Str = Str::new("整理文稿…", "Polish script…");
     pub const POLISH_BODY: Str = Str::new(
-        "会把逗号、句号收成空格并统一全半角。点「保存文稿」会把当前改动写入源文件；开始匹配或启动任务时也会先保存可回写的未保存文稿（行数变化的 SRT 留在内存），只读格式（VTT/ASS）或无源路径文稿不会写回原文件。",
-        "Turns commas and periods into spaces and normalizes width. Save script writes current edits to the source file; starting a match or task also saves dirty scripts that can be written back (SRTs whose line count changed stay in memory). Read-only formats (VTT/ASS) and scripts without a source path are never written back to their original file.",
+        "按文本内容逐行整理标点、全半角与汉字间距：纯 ASCII 英文行可能保持原样，中英文混排可能调整 ASCII 标点（如逗号、句点、引号）。点「保存文稿」会把当前改动写入源文件；开始匹配或启动任务时也会先保存可回写的未保存文稿（行数变化的 SRT 留在内存），只读格式（VTT/ASS）或无源路径文稿不会写回原文件。",
+        "Cleans up punctuation, full/half-width characters and spacing line by line from text content: pure ASCII English lines may stay unchanged, while ASCII punctuation (commas, periods, quotes) in mixed Chinese-English lines may be adjusted. Clicking Save script writes current edits to the source file; starting a match or task also saves dirty scripts that can be written back (SRTs whose line count changed stay in memory). Read-only formats (VTT/ASS) and scripts without a source path are never written back to their original file.",
     );
-    pub const POLISH_OK: Str = Str::new("美化", "Polish");
+    pub const POLISH_OK: Str = Str::new("整理文稿…", "Polish script…");
     pub const RESET_SETTINGS_TITLE: Str =
         Str::new("恢复全部默认设置？", "Restore all default settings?");
     pub const RESET_SETTINGS_BODY: Str = Str::new(
@@ -1285,7 +1296,7 @@ pub mod L {
     pub const HW_DELETE_OK: Str = Str::new("删除词组", "Delete group");
     pub const SPLIT_NO_CHANGE: Str =
         Str::new("已是当前断句，无需调整", "Already segmented cleanly");
-    pub const TASK_START_ALIGN: Str = Str::new("开始时间轴", "Start aligning");
+    pub const TASK_START_ALIGN: Str = Str::new("开始匹配", "Start matching");
     pub const MATCH_REMATCH: Str = Str::new("重新匹配", "Rematch");
     pub const TASK_STOP_ALIGN: Str = Str::new("停止时间轴", "Stop aligning");
 
@@ -3066,6 +3077,28 @@ pub fn elapsed(label: &str) -> String {
     }
 }
 
+/// 拖动反馈气泡里的边界提示文案（None 表示不附加提示）。
+pub(crate) fn cue_drag_boundary_text(
+    hint: crate::app::subtitle_timeline::CueDragBoundaryHint,
+    lang: UiLang,
+) -> Option<String> {
+    use crate::app::subtitle_timeline::CueDragBoundaryHint as H;
+    match (hint, lang) {
+        (H::PrevAdjacent, UiLang::Zh) => Some("已紧邻上一条字幕".to_owned()),
+        (H::PrevAdjacent, UiLang::En) => Some("Flush against previous subtitle".to_owned()),
+        (H::NextAdjacent, UiLang::Zh) => Some("已紧邻下一条字幕".to_owned()),
+        (H::NextAdjacent, UiLang::En) => Some("Flush against next subtitle".to_owned()),
+        (H::GapPrev(ms), UiLang::Zh) => Some(format!("距上一条还剩 {ms} ms")),
+        (H::GapPrev(ms), UiLang::En) => Some(format!("{ms} ms to previous subtitle")),
+        (H::GapNext(ms), UiLang::Zh) => Some(format!("距下一条还剩 {ms} ms")),
+        (H::GapNext(ms), UiLang::En) => Some(format!("{ms} ms to next subtitle")),
+        (H::MediaStart, UiLang::Zh) => Some("已到媒体起点".to_owned()),
+        (H::MediaStart, UiLang::En) => Some("At media start".to_owned()),
+        (H::MediaEnd, UiLang::Zh) => Some("已到媒体末尾".to_owned()),
+        (H::MediaEnd, UiLang::En) => Some("At media end".to_owned()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -3733,8 +3766,68 @@ mod tests {
     }
 
     #[test]
+    fn batch6_script_and_timeline_copy_are_unambiguous_and_keep_writeback_rules() {
+        use crate::app::subtitle_timeline::CueDragBoundaryHint as H;
+        // P1-6：文稿整理不再与设置页「字幕美化」同名，写回规则原样保留。
+        assert_eq!(L::S_POLISH.get(UiLang::Zh), "字幕美化");
+        for item in [L::TR_POLISH, L::POLISH_TITLE, L::POLISH_OK] {
+            assert_eq!(item.get(UiLang::Zh), "整理文稿…");
+            assert_eq!(item.get(UiLang::En), "Polish script…");
+        }
+        for lang in [UiLang::Zh, UiLang::En] {
+            let body = L::POLISH_BODY.get(lang);
+            assert!(body.contains("ASCII"), "{body}");
+            assert!(body.contains("SRT"), "{body}");
+        }
+        assert_eq!(L::TR_REPLACE_ONE.get(UiLang::Zh), "替换当前");
+        assert_eq!(L::TR_REPLACE_ALL.get(UiLang::Zh), "全部替换");
+        assert_eq!(L::TR_REPLACE_ONE.get(UiLang::En), "Replace current");
+        assert_eq!(L::TR_REPLACE_ALL.get(UiLang::En), "Replace all");
+        assert_eq!(L::TASK_START_ALIGN.get(UiLang::Zh), "开始匹配");
+        assert_eq!(L::TASK_START_ALIGN.get(UiLang::En), "Start matching");
+
+        // X06 / X14 文案。
+        for tip in [L::MATCH_CTC_OPEN, L::MATCH_CTC_MISSING] {
+            for lang in [UiLang::Zh, UiLang::En] {
+                let s = tip.get(lang);
+                assert!(s.contains("CTC"), "{s}");
+                assert!(
+                    s.contains("文稿匹配固定使用 CTC") || s.contains("always uses the CTC"),
+                    "{s}"
+                );
+            }
+        }
+        assert!(L::SE_BURN_DIRTY_TIP.zh.contains("不会保存字幕文件"));
+        assert_eq!(
+            L::SE_EXPORT_ASS.get(UiLang::Zh),
+            L::SE_EXPORT_STYLED.get(UiLang::Zh)
+        );
+        assert_eq!(
+            L::SE_EXPORT_ASS.get(UiLang::En),
+            L::SE_EXPORT_STYLED.get(UiLang::En)
+        );
+        assert!(L::SE_EXPORT_ASS.zh.ends_with('…') && L::SE_EXPORT_ASS.en.ends_with('…'));
+        assert!(L::SE_EXPORT_ASS_TIP.zh.contains("不保存当前文档"));
+        assert!(L::SE_EXPORT_ASS_TIP.en.contains("does not save"));
+
+        assert_eq!(
+            cue_drag_boundary_text(H::PrevAdjacent, UiLang::Zh).as_deref(),
+            Some("已紧邻上一条字幕")
+        );
+        assert_eq!(
+            cue_drag_boundary_text(H::NextAdjacent, UiLang::En).as_deref(),
+            Some("Flush against next subtitle")
+        );
+        assert_eq!(
+            cue_drag_boundary_text(H::GapNext(3), UiLang::Zh).as_deref(),
+            Some("距下一条还剩 3 ms")
+        );
+    }
+
+    #[test]
     fn script_copy_uses_current_ui_labels() {
-        assert!(L::MATCH_ADD_TASK_TIP.zh.contains("也可先添加音视频"));
+        assert!(L::MATCH_ADD_TASK_TIP.zh.contains("一起拖入"));
+        assert!(L::MATCH_ADD_TASK_TIP.en.contains("together"));
         assert!(L::SCRIPT_NO_MEDIA.zh.contains("「挂载文稿」"));
         assert!(L::SCRIPT_NO_MEDIA.en.contains("Attach script"));
         assert!(!L::SCRIPT_NO_MEDIA.zh.contains("加文稿"));

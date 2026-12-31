@@ -2,7 +2,8 @@
 use super::btn;
 use super::menu::ContextMenuExt as _;
 use crate::app::subtitle_timeline::{
-    CueDragKind, MiddleDragAxis, PanDragState, TimelineSpan, visible_cue_indices,
+    CueDragKind, MiddleDragAxis, PanDragState, TimelineSpan, cue_drag_boundary_hint,
+    visible_cue_indices,
 };
 use crate::app::subtitle_waveform::WaveSample;
 use crate::app::{
@@ -55,6 +56,104 @@ const RULER_LABEL_END_PAD_PX: f32 = 38.0;
 const RULER_LABEL_INSET_PX: f32 = 2.0;
 /// 左侧固定轨道头栏宽（tools/字幕/音频标签那一列）。
 const TRACK_HEADER_W: f32 = 120.0;
+
+/// 胶囊文字分级：`<22px` 纯色条（不画字），`22..48px` 实测字素前缀（无省略号），`>=48px` 正常省略号文本。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PillTextTier {
+    Bar,
+    Glyphs,
+    Full,
+}
+
+const PILL_GAP_PX: f32 = 2.0;
+const PILL_BORDER_PX: f32 = 1.0;
+const PILL_HANDLE_PX: f32 = 6.0;
+const PILL_TEXT_MIN_PX: f32 = 22.0;
+const PILL_TEXT_FULL_MIN_PX: f32 = 48.0;
+
+fn pill_has_handles(left_frac: f32, right_frac: f32) -> bool {
+    right_frac - left_frac >= 0.025
+}
+
+fn pill_text_side_inset_px(has_handles: bool) -> f32 {
+    // 有手柄时让开 6px 手柄再留 1px 呼吸位；无手柄只留 1px 避开圆角。
+    if has_handles {
+        PILL_HANDLE_PX + 1.0
+    } else {
+        1.0
+    }
+}
+
+/// 胶囊外层 slot 宽（含右侧 2px 间隔）换算成文字实际可用的绘制宽度。
+pub(crate) fn pill_content_width_px(slot_w_px: f32, has_handles: bool) -> f32 {
+    let slot = if slot_w_px.is_finite() && slot_w_px > 0.0 {
+        slot_w_px
+    } else {
+        0.0
+    };
+    let pill_border_box = (slot - PILL_GAP_PX).max(0.0);
+    let side_inset = pill_text_side_inset_px(has_handles);
+    (pill_border_box - 2.0 * PILL_BORDER_PX - 2.0 * side_inset).max(0.0)
+}
+
+fn pill_text_tier(content_w_px: f32) -> PillTextTier {
+    if !content_w_px.is_finite() || content_w_px < PILL_TEXT_MIN_PX {
+        PillTextTier::Bar
+    } else if content_w_px < PILL_TEXT_FULL_MIN_PX {
+        PillTextTier::Glyphs
+    } else {
+        PillTextTier::Full
+    }
+}
+
+/// 用字体排版的真实字宽 + GPUI 内建 UAX #29 分词截断（空后缀、不加省略号），只切在字素边界上。
+pub(crate) fn pill_fitted_text(
+    text: &str,
+    budget_px: f32,
+    font: Font,
+    text_system: &std::sync::Arc<gpui_kit::TextSystem>,
+) -> String {
+    if text.is_empty() || budget_px <= 0.0 {
+        return String::new();
+    }
+    // 若首字素本身放不下（或前缀全被 trim）返回空串，由纯色胶囊底色承载：
+    // 不硬塞超宽字素、不切碎组合字符，也不画被截半的字。
+    let mut wrapper = text_system.line_wrapper(font, px(fs::BODY));
+    match wrapper.truncation_range(text, px(budget_px), "", TruncateFrom::End) {
+        None => text.to_owned(),
+        Some(removed) => text[..removed.start].to_owned(),
+    }
+}
+
+/// 截短后已唱词高亮区间同步夹到可见前缀内，越界区间丢弃。
+fn clamp_highlights(
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    text: &str,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    highlights
+        .into_iter()
+        .filter_map(|(range, style)| {
+            let start = range.start.min(text.len());
+            let end = range.end.min(text.len());
+            (start < end && text.is_char_boundary(start) && text.is_char_boundary(end))
+                .then_some((start..end, style))
+        })
+        .collect()
+}
+
+fn cue_timecode_ms(ms: u64) -> String {
+    let secs = ms / 1_000;
+    format!("{:02}:{:02}.{:03}", secs / 60, secs % 60, ms % 1_000)
+}
+
+fn cue_pill_tooltip_text(start_ms: u64, end_ms: u64, body: &str) -> String {
+    format!(
+        "{} – {}\n{}",
+        cue_timecode_ms(start_ms),
+        cue_timecode_ms(end_ms),
+        body
+    )
+}
 
 fn ruler_label_aligns_right(fraction: f32, width_px: f32) -> bool {
     let width = if width_px.is_finite() && width_px > 0. {
@@ -894,6 +993,8 @@ pub(super) fn tracks(
                 .child(label),
         );
     }
+    let font = window.text_style().font();
+    let text_system = cx.text_system().clone();
     let mut blocks = div().relative().h(px(38.)).w_full().overflow_hidden();
     if let Some(doc) = app.subtitle_state() {
         let style = app.effective_style();
@@ -977,9 +1078,73 @@ pub(super) fn tracks(
                 block_bg,
                 block_fg,
             );
-            let label =
-                StyledText::new(cue.text.replace('\n', " ")).with_highlights(block_highlights);
-            let layout = label.layout().clone();
+            let full_text = cue.text.replace('\n', " ");
+            // 实际内容宽：扣掉块间 2px 间隔、两侧 1px 边框与可见手柄，再扣文字区左右留白。
+            let slot_w_px = (right - left) * track_w;
+            let has_handles = pill_has_handles(left, right);
+            let side_inset = pill_text_side_inset_px(has_handles);
+            let content_w_px = pill_content_width_px(slot_w_px, has_handles);
+            let tier = pill_text_tier(content_w_px);
+            let tip_text = cue_pill_tooltip_text(cue_start, cue_end, &cue.text);
+            // layout 只取实际挂进树的 label；纯色条不画文字，也不构造会被误读的未排版 layout。
+            let text_id = ElementId::Name(format!("se-block-text-{ix}").into());
+            let fitted_text = match tier {
+                PillTextTier::Glyphs => {
+                    pill_fitted_text(&full_text, content_w_px, font.clone(), &text_system)
+                }
+                _ => String::new(),
+            };
+            let (text_child, edit_layout): (Option<AnyElement>, Option<TextLayout>) = match tier {
+                PillTextTier::Bar => (None, None),
+                PillTextTier::Glyphs if !fitted_text.is_empty() => {
+                    let fitted = fitted_text;
+                    let highlights = clamp_highlights(block_highlights, &fitted);
+                    let label = StyledText::new(fitted.clone()).with_highlights(highlights);
+                    let layout = label.layout().clone();
+                    (
+                        Some(
+                            div()
+                                .id(text_id)
+                                .test_support()
+                                .aria_label(fitted)
+                                .absolute()
+                                .left(px(side_inset))
+                                .right(px(side_inset))
+                                .top_0()
+                                .bottom_0()
+                                .justify_center()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(label)
+                                .into_any_element(),
+                        ),
+                        Some(layout),
+                    )
+                }
+                PillTextTier::Glyphs => (None, None),
+                PillTextTier::Full => {
+                    let label =
+                        StyledText::new(full_text.clone()).with_highlights(block_highlights);
+                    let layout = label.layout().clone();
+                    (
+                        Some(
+                            div()
+                                .id(text_id)
+                                .test_support()
+                                .aria_label(full_text.clone())
+                                .size_full()
+                                .px(px(space::S2))
+                                .justify_center()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(label)
+                                .into_any_element(),
+                        ),
+                        Some(layout),
+                    )
+                }
+            };
             let mut pill = div()
                 .id(ElementId::Name(format!("se-block-{ix}").into()))
                 .test_support()
@@ -1003,12 +1168,26 @@ pub(super) fn tracks(
                 .hover(|el| el.border_color(ink.accent))
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_ellipsis()
                 .text_color(block_fg)
                 .text_size(px(fs::BODY))
                 .line_height(px(30.))
-                .px(px(space::S2))
-                .child(label)
+                .children(text_child)
+                .when(state.timeline.cue_drag.is_none(), |el| {
+                    let tip = tip_text.clone();
+                    el.tooltip(move |window, cx| {
+                        let tip_for_view = tip.clone();
+                        gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+                            let text = tip_for_view.clone();
+                            div()
+                                .id("se-pill-tooltip")
+                                .test_support()
+                                .aria_label(text.clone())
+                                .child(text)
+                                .into_any_element()
+                        })
+                        .build(window, cx)
+                    })
+                })
                 .when(active, |el| {
                     el.child(
                         div()
@@ -1023,7 +1202,7 @@ pub(super) fn tracks(
                 });
             // 修边手柄放在圆角块内部（紧贴内容边缘并随圆角裁切，不伸进块间 2px 缝隙），
             // 只在块足够宽（占视口 2.5% 以上）时出现；悬停仅改透明度，不改边框/尺寸。
-            if right - left >= 0.025 {
+            if has_handles {
                 for (kind, id, side) in [
                     (
                         CueDragKind::TrimStart,
@@ -1085,7 +1264,12 @@ pub(super) fn tracks(
                                 .scroll_to_item(ix, ScrollStrategy::Center);
                             this.seek_to_cue_selection(cue_start as i64, window, cx);
                             super::subtitle_edit::edit_at_pointer(
-                                this, ix, &layout, e.position, window, cx,
+                                this,
+                                ix,
+                                edit_layout.as_ref(),
+                                e.position,
+                                window,
+                                cx,
                             );
                             return;
                         }
@@ -1160,6 +1344,59 @@ pub(super) fn tracks(
         Some(MiddleDragAxis::Vertical) => CursorStyle::ResizeUpDown,
         None => CursorStyle::ClosedHand,
     });
+    let drag_feedback: Option<AnyElement> =
+        state
+            .timeline
+            .cue_drag
+            .filter(|drag| drag.moved)
+            .map(|drag| {
+                let live_w = f32::from(interaction.track_bounds.get().size.width);
+                let width = if live_w > 1. { live_w } else { track_w };
+                let dx_px = f32::from(window.mouse_position().x) - drag.anchor_x;
+                let delta_ms =
+                    (dx_px as f64 / width.max(1.0) as f64 * span.len as f64).round() as i64;
+                let cues = app.subtitle_state().map(|s| s.doc.cues()).unwrap_or(&[]);
+                let hint = cue_drag_boundary_hint(
+                    cues,
+                    &drag,
+                    &app.style_state().drag_group,
+                    duration,
+                    delta_ms,
+                )
+                .and_then(|h| crate::i18n::cue_drag_boundary_text(h, app.ui_lang()));
+                let label = match hint {
+                    Some(h) => format!(
+                        "{} – {}  ·  {}",
+                        cue_timecode_ms(drag.preview_start_ms),
+                        cue_timecode_ms(drag.preview_end_ms),
+                        h
+                    ),
+                    None => format!(
+                        "{} – {}",
+                        cue_timecode_ms(drag.preview_start_ms),
+                        cue_timecode_ms(drag.preview_end_ms)
+                    ),
+                };
+                div()
+                    .id("se-drag-feedback")
+                    .test_support()
+                    .absolute()
+                    .bottom(px(PAN_BAR_HEIGHT + 6.))
+                    .left(px(space::S3))
+                    .max_w(relative(0.9))
+                    .px(px(space::S2))
+                    .py(px(2.))
+                    .rounded(px(radius::CONTROL))
+                    .bg(ink.surface)
+                    .border_1()
+                    .border_color(ink.accent.alpha(0.5))
+                    .text_size(px(fs::META))
+                    .text_color(ink.fg)
+                    .font_features(crate::design::tabular())
+                    .aria_label(label.clone())
+                    .child(label)
+                    .into_any_element()
+            });
     let track = div()
         .id("se-timeline")
         .test_support()
@@ -1171,6 +1408,7 @@ pub(super) fn tracks(
         .child(ruler)
         .child(blocks)
         .child(waveform)
+        .children(drag_feedback)
         .child(build_pan_bar(
             ink,
             duration,
@@ -1397,12 +1635,121 @@ pub(super) fn tracks(
 #[cfg(test)]
 mod tests {
     use super::{
-        MIN_THUMB_FRACTION, PAN_BAR_HEIGHT, format_ruler_label, pan_click_start_ms,
-        pan_drag_target_ms, pan_thumb_layout, ruler_label_aligns_right, ruler_major_step_ms,
-        ruler_ticks, ruler_visible_labels, timeline_block_highlights, wave_bar_half_heights,
+        MIN_THUMB_FRACTION, PAN_BAR_HEIGHT, PillTextTier, clamp_highlights, cue_pill_tooltip_text,
+        cue_timecode_ms, format_ruler_label, pan_click_start_ms, pan_drag_target_ms,
+        pan_thumb_layout, pill_content_width_px, pill_has_handles, pill_text_tier,
+        ruler_label_aligns_right, ruler_major_step_ms, ruler_ticks, ruler_visible_labels,
+        timeline_block_highlights, wave_bar_half_heights,
     };
     use crate::app::subtitle_timeline::{TimelineSpan, TimelineViewport};
     use crate::app::subtitle_waveform::WaveSample;
+
+    #[test]
+    fn pill_text_tiers_cut_at_22_and_48_on_content_width() {
+        assert_eq!(pill_text_tier(0.0), PillTextTier::Bar);
+        assert_eq!(pill_text_tier(21.0), PillTextTier::Bar);
+        assert_eq!(pill_text_tier(21.99), PillTextTier::Bar);
+        assert_eq!(pill_text_tier(22.0), PillTextTier::Glyphs);
+        assert_eq!(pill_text_tier(47.0), PillTextTier::Glyphs);
+        assert_eq!(pill_text_tier(47.99), PillTextTier::Glyphs);
+        assert_eq!(pill_text_tier(48.0), PillTextTier::Full);
+        assert_eq!(pill_text_tier(f32::NAN), PillTextTier::Bar);
+
+        // slot 宽扣 2px 间隔 + 2px 边框 + 两侧留白/手柄后才参与分级。
+        // 无手柄：slot = content + 2 + 2 + 2 = content + 6；有手柄：两侧各 7px 留白 → content + 18。
+        assert_eq!(pill_content_width_px(27.0, false), 21.0);
+        assert_eq!(
+            pill_text_tier(pill_content_width_px(27.0, false)),
+            PillTextTier::Bar
+        );
+        assert_eq!(pill_content_width_px(28.0, false), 22.0);
+        assert_eq!(pill_content_width_px(46.0, false), 40.0);
+        assert_eq!(
+            pill_text_tier(pill_content_width_px(48.0 + 18.0, true)),
+            PillTextTier::Full,
+            "48px 内容 + 18px 间隔边框手柄 = 66px slot 进 Full"
+        );
+        assert_eq!(pill_content_width_px(40.0 + 18.0, true), 40.0);
+        assert_eq!(pill_content_width_px(0.0, true), 0.0);
+        assert!(!pill_has_handles(0.0, 0.024));
+        assert!(pill_has_handles(0.0, 0.025));
+    }
+
+    #[gpui_kit::test]
+    fn pill_fitted_text_never_splits_graphemes_at_any_budget(cx: &mut gpui_kit::TestAppContext) {
+        let (font, ts) = cx.update(|cx| {
+            let font = gpui_kit::TextStyle::default().font();
+            (font, cx.text_system().clone())
+        });
+        for probe in ["e\u{0301}中👨‍👩‍👧‍👦ab", "👨‍👩‍👧‍👦xyz", "ab\u{301}cd"]
+        {
+            for budget in 1..=64u32 {
+                let out = super::pill_fitted_text(probe, budget as f32, font.clone(), &ts);
+                assert!(
+                    probe.starts_with(&out),
+                    "budget={budget} 非原文前缀：{out:?}"
+                );
+                let tail = &probe[out.len()..];
+                assert!(
+                    !tail.starts_with('\u{0301}') && !tail.starts_with('\u{200d}'),
+                    "budget={budget} 切碎组合字符/ZWJ：{out:?}"
+                );
+                assert!(
+                    !out.ends_with('\u{200d}'),
+                    "budget={budget} 尾部悬空 ZWJ：{out:?}"
+                );
+            }
+        }
+        let prefixes: std::collections::HashSet<String> = (22..48u32)
+            .map(|b| super::pill_fitted_text("e\u{0301}中文字幕", b as f32, font.clone(), &ts))
+            .filter(|s| !s.is_empty())
+            .collect();
+        assert!(
+            prefixes.len() >= 2,
+            "22..48px 预算内应有不同字素前缀：{prefixes:?}"
+        );
+    }
+
+    #[test]
+    fn pill_timecode_and_tooltip_show_milliseconds_and_full_body() {
+        assert_eq!(cue_timecode_ms(1_687), "00:01.687");
+        assert_eq!(cue_timecode_ms(63_180), "01:03.180");
+        assert_eq!(cue_timecode_ms(0), "00:00.000");
+        assert_eq!(
+            cue_pill_tooltip_text(1_687, 3_180, "完整正文\n第二行"),
+            "00:01.687 – 00:03.180\n完整正文\n第二行"
+        );
+    }
+
+    #[test]
+    fn clamp_highlights_drops_ranges_past_truncated_prefix() {
+        let out = clamp_highlights(
+            vec![
+                (0..4, gpui_kit::HighlightStyle::default()),
+                (4..8, gpui_kit::HighlightStyle::default()),
+                (2..6, gpui_kit::HighlightStyle::default()),
+            ],
+            "abcd",
+        );
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].0, 0..4);
+        assert_eq!(out[1].0, 2..4);
+
+        // 窄胶囊分级截断后，未越界的已唱词高亮仍保留并传给 StyledText。
+        let sung = gpui_kit::yellow();
+        let bg = gpui_kit::hsla(0.08, 0.55, 0.18, 1.0);
+        let fg = gpui_kit::white();
+        let base = super::timeline_block_highlights(true, Some(0..3), sung, bg, fg);
+        assert_eq!(base.len(), 1);
+        let kept = clamp_highlights(base.clone(), "ab");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].0, 0..2);
+        assert_eq!(
+            clamp_highlights(base, "ab中").len(),
+            0,
+            "落在多字节字素中间的尾端不是字素边界，丢弃而不越界"
+        );
+    }
 
     #[test]
     fn ruler_ticks_keep_every_second_and_align_to_real_time() {

@@ -2399,3 +2399,112 @@ fn transcript_selection_slot_exposes_one_accessible_checkbox(cx: &mut TestAppCon
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn script_polish_copy_notice_replace_labels_and_empty_drop_hint(cx: &mut TestAppContext) {
+    use crate::i18n::L;
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::i18n::UiLang;
+    use oneasr_core::subtitle::polish::polish_text;
+
+    // 整理规则实测：纯 ASCII 英文行保持原样；混排行触发整理会改动 ASCII 标点。
+    let pure_en = "Hello, world. How are you?";
+    assert_eq!(polish_text(pure_en), pure_en);
+    let mixed = polish_text("你好, world, 欢迎.");
+    assert_ne!(mixed, "你好, world, 欢迎.");
+    assert!(!mixed.contains(", "), "混排逗号会被整理规则调整：{mixed}");
+
+    let (app, h, id) = fixture(cx, "polish-semantics", "你好, world", "zh", 1360., 760.);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.set_ui_language("zh", cx);
+            app.screen = crate::ui::Screen::Transcript;
+            app.select_match(&id, cx);
+        });
+    });
+    cx.update_window(h, |_, w, cx| {
+        cx.set_reduce_motion(true);
+        w.render_frame(cx);
+
+        let confirm = app.read(cx).queue.request_polish(&id).unwrap();
+        assert_eq!(confirm.title, "整理文稿…");
+        assert_eq!(confirm.primary, "整理文稿…");
+        assert!(
+            confirm.body.contains("纯 ASCII 英文行可能保持原样"),
+            "{}",
+            confirm.body
+        );
+        assert!(confirm.body.contains("中英文混排"), "{}", confirm.body);
+        assert!(confirm.body.contains("保存文稿"), "Batch 1 保存说明保留");
+        assert!(confirm.body.contains("开始匹配或启动任务时也会先保存"));
+        assert!(confirm.body.contains("行数变化的 SRT 留在内存"));
+        assert!(confirm.body.contains("只读格式") && confirm.body.contains("无源路径"));
+
+        assert_ne!(L::TR_POLISH.get(UiLang::Zh), L::S_POLISH.get(UiLang::Zh));
+        assert_eq!(L::TR_POLISH.get(UiLang::Zh), "整理文稿…");
+        assert_eq!(L::S_POLISH.get(UiLang::Zh), "字幕美化");
+        // 宽屏图标按钮的可达名称也是「整理文稿…」。
+        assert_eq!(w.find("tr-polish").label(), Some("整理文稿…"));
+
+        app.update(cx, |app, cx| app.polish_now(&id, cx));
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("status-message").label(),
+            Some("整理文稿…"),
+            "文稿整理结果通知与按钮/确认框统一，且不再显示字幕美化的已美化"
+        );
+
+        // 查找替换按钮语义明确，长文案不溢出卡片。
+        w.click("tr-find", cx);
+        w.render_frame(cx);
+        w.click("tr-search-replace-toggle", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("tr-replace-one").label(), Some("替换当前"));
+        assert_eq!(w.find("tr-replace-all").label(), Some("全部替换"));
+        let bar = w.find("transcript-search-bar").bounds();
+        let all_b = w.find("tr-replace-all").bounds();
+        assert!(
+            all_b.right() <= bar.right() + gpui_kit::px(1.0),
+            "全部替换按钮不溢出搜索卡片：{all_b:?} vs {bar:?}"
+        );
+        assert_eq!(L::TR_REPLACE_ALL.get(UiLang::En), "Replace all");
+        assert_eq!(L::TR_REPLACE_ONE.get(UiLang::En), "Replace current");
+
+        // 空态「一起拖入」提示与开始匹配按钮语义。
+        assert!(L::MATCH_ADD_TASK_TIP.zh.contains("一起拖入"));
+        assert!(!L::MATCH_ADD_TASK_TIP.zh.contains("也可先添加音视频"));
+        let task = app.read(cx).queue.find_task(&id).unwrap();
+        assert_eq!(
+            crate::ui::queue::start_verb(task, crate::app::task::TaskPageKind::Script, UiLang::Zh)
+                .label,
+            "开始匹配"
+        );
+        assert_eq!(
+            crate::ui::queue::start_verb(task, crate::app::task::TaskPageKind::Script, UiLang::En)
+                .label,
+            "Start matching"
+        );
+    })
+    .unwrap();
+
+    clear_rows(cx, &app);
+    cx.update_window(h, |_, w, cx| {
+        app.update(cx, |app, cx| {
+            app.screen = crate::ui::Screen::Transcript;
+            cx.notify();
+        });
+        w.render_frame(cx);
+        assert!(
+            w.try_find("match-empty").is_some(),
+            "清空队列后进入文稿空态"
+        );
+        if let Some(add) = w.try_find("match-add") {
+            assert_eq!(
+                add.description(),
+                Some(L::MATCH_ADD_TASK_TIP.get(UiLang::Zh)),
+                "添加按钮 tooltip 与空态副标题同源强调一起拖入"
+            );
+        }
+    })
+    .unwrap();
+}

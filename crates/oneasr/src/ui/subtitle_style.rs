@@ -4172,6 +4172,42 @@ fn sample_text_at(app: &OneAsrApp) -> String {
     t(L::SE_SAMPLE).to_owned()
 }
 
+/// 压制按钮：脏文档保持次按钮但增强可点击对比，不伪装成禁用；干净文档升主按钮。
+fn burn_action_button(
+    burn_reason: Option<&'static str>,
+    can_burn: bool,
+    dirty: bool,
+    ink: &crate::design::Ink,
+    cx: &mut Context<OneAsrApp>,
+    interactive: bool,
+) -> AnyElement {
+    if !interactive {
+        return static_action_box(t(L::SE_BURN), Some(IconName::Clapperboard), ink, false);
+    }
+    let tooltip = burn_reason.unwrap_or(t(if dirty {
+        L::SE_BURN_DIRTY_TIP
+    } else {
+        L::SE_BURN
+    }));
+    let mut btn = btn::commit("se-burn", !dirty)
+        .small()
+        .icon(IconName::Clapperboard)
+        .label(t(L::SE_BURN))
+        .accessibility_label(t(L::SE_BURN))
+        .tooltip(tooltip)
+        .disabled(!can_burn)
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.pick_burn_output(cx);
+        }));
+    if dirty {
+        btn = btn
+            .bg(ink.accent_soft)
+            .border_color(ink.accent.alpha(0.45))
+            .text_color(ink.accent_fg);
+    }
+    btn.into_any_element()
+}
+
 fn output_card(
     app: &OneAsrApp,
     has_doc: bool,
@@ -4188,7 +4224,7 @@ fn output_card(
             .icon(IconName::Download)
             .label(t(L::SE_EXPORT_STYLED))
             .accessibility_label(t(L::SE_EXPORT_STYLED))
-            .tooltip(t(L::SE_EXPORT_STYLED))
+            .tooltip(t(L::SE_EXPORT_ASS_TIP))
             .disabled(!has_doc)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.pick_styled_ass_export(cx);
@@ -4325,26 +4361,15 @@ fn output_card(
                 .into_any_element(),
         );
     } else {
-        let can_burn = burn_reason.is_none() && has_doc;
-        let burn_btn: AnyElement = if interactive {
-            let tooltip = burn_reason.unwrap_or(t(L::SE_BURN));
-            // 同一决策面只留一个实色主按钮：文档有未保存改动时主按钮归「保存」，
-            // 「压制」降为次按钮；文档干净时才升为唯一实色主按钮。
-            btn::commit("se-burn", !app.subtitle_dirty())
-                .small()
-                .icon(IconName::Clapperboard)
-                .label(t(L::SE_BURN))
-                .accessibility_label(t(L::SE_BURN))
-                .tooltip(tooltip)
-                .disabled(!can_burn)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.pick_burn_output(cx);
-                }))
-                .into_any_element()
-        } else {
-            static_action_box(t(L::SE_BURN), Some(IconName::Clapperboard), &ink, false)
-        };
-        children.push(burn_btn);
+        let dirty = app.subtitle_dirty();
+        children.push(burn_action_button(
+            burn_reason,
+            burn_reason.is_none() && has_doc,
+            dirty,
+            &ink,
+            cx,
+            interactive,
+        ));
         if let Some(reason) = burn_reason {
             children.push(hint_line(&ink, reason));
         }
