@@ -23,8 +23,9 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::app::subtitle_style::{
-    CapsState, ScrubSession, ScrubSource, StyleColorKind, StyleSliderKind, StyleToggleKind,
-    cue_coverage_runs, format_scrub_tip, format_transport_clock, fullscreen_scrub_ms,
+    CapsState, ScrubSession, ScrubSource, StyleColorKind, StyleEditTarget, StyleSliderKind,
+    StyleToggleKind, cue_coverage_runs, format_scrub_tip, format_transport_clock,
+    fullscreen_scrub_ms,
 };
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{ink, motion};
@@ -362,7 +363,7 @@ pub fn inspector(
 }
 
 fn section_card(
-    id: &'static str,
+    id: impl Into<ElementId>,
     icon: IconName,
     title: &'static str,
     trailing: Option<AnyElement>,
@@ -370,7 +371,7 @@ fn section_card(
     children: Vec<AnyElement>,
 ) -> AnyElement {
     div()
-        .id(ElementId::Name(id.into()))
+        .id(id)
         .test_support()
         .w_full()
         .min_w_0()
@@ -2371,30 +2372,143 @@ fn style_card(
         content,
     );
 
+    let parameter_cards = style_parameter_cards(
+        app,
+        StyleFields {
+            style,
+            controls,
+            target: StyleEditTarget::Document,
+        },
+        app.subtitle_has_karaoke_words(),
+        interactive,
+        window,
+        cx,
+    );
+    div()
+        .id("se-style-card")
+        .test_support()
+        .w_full()
+        .min_w_0()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(px(space::S2))
+        .child(presets_card)
+        .children(parameter_cards)
+        .into_any_element()
+}
+
+#[derive(Clone, Copy)]
+struct StyleFields<'a> {
+    style: &'a oneasr_core::subtitle::styled::AssStyle,
+    controls: &'a crate::app::subtitle_style::StyleControls,
+    target: StyleEditTarget,
+}
+
+fn id_prefix(target: StyleEditTarget) -> &'static str {
+    match target {
+        StyleEditTarget::Document => "se",
+        StyleEditTarget::DefaultPreset => "ds",
+    }
+}
+
+pub(crate) fn default_style_parameter_cards(
+    app: &OneAsrApp,
+    style: &oneasr_core::subtitle::styled::AssStyle,
+    controls: &crate::app::subtitle_style::StyleControls,
+    interactive: bool,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> Vec<AnyElement> {
+    style_parameter_cards(
+        app,
+        StyleFields {
+            style,
+            controls,
+            target: StyleEditTarget::DefaultPreset,
+        },
+        true,
+        interactive,
+        window,
+        cx,
+    )
+}
+
+fn style_parameter_cards(
+    app: &OneAsrApp,
+    fields: StyleFields<'_>,
+    has_karaoke: bool,
+    interactive: bool,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> Vec<AnyElement> {
+    let ink = ink(cx);
+    let style = fields.style;
+    let target = fields.target;
+    let prefix = id_prefix(fields.target);
+    let mut out = Vec::with_capacity(3);
     // 2. 字体与字号：双列字体卡片（自带真实字体预览）+ 字体选择器 + 字号滑块。
     let open_tip = t(L::SE_FONT_OPEN_DIR);
     let refresh_tip = t(L::SE_FONT_REFRESH);
-    let font_tools = div()
-        .flex()
-        .items_center()
-        .gap(px(space::S1))
-        .child(
-            btn::icon("se-open-fonts-dir", IconName::FolderOpen, open_tip)
-                .small()
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_fonts_dir(cx))),
+    let font_tools = if fields.target == StyleEditTarget::Document {
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S1))
+                .child(
+                    btn::icon("se-open-fonts-dir", IconName::FolderOpen, open_tip)
+                        .small()
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.open_fonts_dir(cx)),
+                        ),
+                )
+                .child(
+                    btn::icon("se-refresh-fonts", IconName::RefreshCw, refresh_tip)
+                        .small()
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.refresh_subtitle_fonts(window, cx);
+                        })),
+                )
+                .into_any_element(),
         )
-        .child(
-            btn::icon("se-refresh-fonts", IconName::RefreshCw, refresh_tip)
-                .small()
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.refresh_subtitle_fonts(window, cx);
-                })),
-        )
-        .into_any_element();
-    let font_row: AnyElement = if interactive {
-        let row_bounds = state.font_suggest.row_bounds.clone();
-        let input_bounds = state.font_suggest.input_bounds.clone();
-        let suggest_open = state.font_suggest.open;
+    } else {
+        None
+    };
+    let font_row: AnyElement = if !interactive {
+        div()
+            .w_full()
+            .h(px(size::CONTROL_FIELD))
+            .px(px(space::S2))
+            .rounded(px(radius::CONTROL))
+            .bg(ink.surface)
+            .border_1()
+            .border_color(ink.border)
+            .flex()
+            .items_center()
+            .text_size(px(fs::META))
+            .text_color(ink.muted)
+            .truncate()
+            .child(style.font_name.clone())
+            .into_any_element()
+    } else if fields.target == StyleEditTarget::DefaultPreset {
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(space::S2))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(fields.controls.font_input())),
+            )
+            .child(font_menu_button(fields.target, cx))
+            .into_any_element()
+    } else {
+        let row_bounds = app.style_state().font_suggest.row_bounds.clone();
+        let input_bounds = app.style_state().font_suggest.input_bounds.clone();
+        let suggest_open = app.style_state().font_suggest.open;
         let suggest = font_suggest_popup(app, window, cx);
         div()
             .relative()
@@ -2439,32 +2553,16 @@ fn style_card(
                             .inset_0()
                             .size_full(),
                     )
-                    .child(Input::new(controls.font_input())),
+                    .child(Input::new(fields.controls.font_input())),
             )
-            .child(font_menu_button(app, cx))
+            .child(font_menu_button(fields.target, cx))
             .children(suggest)
-            .into_any_element()
-    } else {
-        div()
-            .w_full()
-            .h(px(size::CONTROL_FIELD))
-            .px(px(space::S2))
-            .rounded(px(radius::CONTROL))
-            .bg(ink.surface)
-            .border_1()
-            .border_color(ink.border)
-            .flex()
-            .items_center()
-            .text_size(px(fs::META))
-            .text_color(ink.muted)
-            .truncate()
-            .child(style.font_name.clone())
             .into_any_element()
     };
     let mut font_children: Vec<AnyElement> = Vec::new();
     font_children.push(font_row);
     font_children.push(slider_row(
-        app,
+        fields,
         StyleSliderKind::FontSize,
         t(L::SE_FONT_SIZE),
         &format!("{}", style.font_size.round() as i64),
@@ -2474,10 +2572,10 @@ fn style_card(
     ));
     font_children.push(font_hint(&ink));
     let font_card = section_card(
-        "se-font-section",
+        ElementId::Name(format!("{prefix}-font-section").into()),
         IconName::Type,
         t(L::SE_FONT),
-        if interactive { Some(font_tools) } else { None },
+        if interactive { font_tools } else { None },
         &ink,
         font_children,
     );
@@ -2494,21 +2592,21 @@ fn style_card(
     };
     let mut appearance_children: Vec<AnyElement> = vec![
         color_row(
-            app,
+            fields,
             StyleColorKind::Primary,
             t(L::SE_TEXT_COLOR),
             interactive,
             cx,
         ),
         color_row(
-            app,
+            fields,
             StyleColorKind::Outline,
             t(L::SE_OUTLINE_COLOR),
             interactive,
             cx,
         ),
         slider_row(
-            app,
+            fields,
             StyleSliderKind::OutlineWidth,
             t(L::SE_OUTLINE_WIDTH),
             &format!("{:.1}", style.outline_width),
@@ -2517,14 +2615,14 @@ fn style_card(
             cx,
         ),
         color_row(
-            app,
+            fields,
             StyleColorKind::Shadow,
             t(L::SE_SHADOW_COLOR),
             interactive,
             cx,
         ),
         slider_row(
-            app,
+            fields,
             StyleSliderKind::Shadow,
             t(L::SE_SHADOW),
             &format!("{:.1}", style.shadow),
@@ -2534,7 +2632,7 @@ fn style_card(
         ),
         divider(),
         toggle_row(
-            app,
+            target,
             StyleToggleKind::Bold,
             t(L::SE_BOLD),
             style.bold,
@@ -2543,7 +2641,7 @@ fn style_card(
             cx,
         ),
         toggle_row(
-            app,
+            target,
             StyleToggleKind::Italic,
             t(L::SE_ITALIC),
             style.italic,
@@ -2552,7 +2650,7 @@ fn style_card(
             cx,
         ),
         toggle_row(
-            app,
+            target,
             StyleToggleKind::Underline,
             t(L::SE_UNDERLINE),
             style.underline,
@@ -2562,7 +2660,7 @@ fn style_card(
         ),
         divider(),
         toggle_row(
-            app,
+            target,
             StyleToggleKind::Background,
             t(L::SE_BG_ENABLE),
             bg_on,
@@ -2573,23 +2671,26 @@ fn style_card(
     ];
     if interactive {
         if let Some(d) = sub_control_disclosure(
-            "se-bg-disclosure",
+            if fields.target == StyleEditTarget::Document {
+                "se-bg-disclosure"
+            } else {
+                "ds-bg-disclosure"
+            },
             bg_on,
-            bg_controls_body(app, true, cx),
-            bg_controls_body(app, false, cx),
+            bg_controls_body(fields, true, cx),
+            bg_controls_body(fields, false, cx),
             window,
             cx,
         ) {
             appearance_children.push(d);
         }
     } else if bg_on {
-        appearance_children.push(bg_controls_body(app, false, cx));
+        appearance_children.push(bg_controls_body(fields, false, cx));
     }
     appearance_children.push(divider());
-    let has_karaoke = app.subtitle_has_karaoke_words();
     let karaoke_on = has_karaoke && style.karaoke_enabled;
     appearance_children.push(toggle_row(
-        app,
+        target,
         StyleToggleKind::Karaoke,
         t(L::SE_KARAOKE_ENABLE),
         karaoke_on,
@@ -2599,17 +2700,21 @@ fn style_card(
     ));
     if interactive {
         if let Some(d) = sub_control_disclosure(
-            "se-karaoke-disclosure",
+            if fields.target == StyleEditTarget::Document {
+                "se-karaoke-disclosure"
+            } else {
+                "ds-karaoke-disclosure"
+            },
             karaoke_on,
-            karaoke_controls_body(app, true, cx),
-            karaoke_controls_body(app, false, cx),
+            karaoke_controls_body(fields, true, cx),
+            karaoke_controls_body(fields, false, cx),
             window,
             cx,
         ) {
             appearance_children.push(d);
         }
     } else if karaoke_on {
-        appearance_children.push(karaoke_controls_body(app, false, cx));
+        appearance_children.push(karaoke_controls_body(fields, false, cx));
     }
     if !has_karaoke {
         appearance_children.push(
@@ -2625,7 +2730,7 @@ fn style_card(
         );
     }
     let appearance_card = section_card(
-        "se-appearance-section",
+        ElementId::Name(format!("{prefix}-appearance-section").into()),
         IconName::Sparkles,
         t(L::SE_APPEARANCE),
         None,
@@ -2635,7 +2740,7 @@ fn style_card(
 
     // 4. 位置与边距：九宫格与双边距滑块并排，紧凑直观。
     let layout_card = section_card(
-        "se-layout-section",
+        ElementId::Name(format!("{prefix}-layout-section").into()),
         IconName::LayoutGrid,
         t(L::SE_LAYOUT),
         None,
@@ -2646,7 +2751,7 @@ fn style_card(
                 .flex()
                 .items_center()
                 .gap(px(space::S3))
-                .child(alignment_grid(app, window, interactive, cx))
+                .child(alignment_grid(fields, window, interactive, cx))
                 .child(
                     div()
                         .flex_1()
@@ -2655,7 +2760,7 @@ fn style_card(
                         .flex_col()
                         .gap(px(space::S2))
                         .child(slider_row(
-                            app,
+                            fields,
                             StyleSliderKind::MarginH,
                             t(L::SE_MARGIN_H),
                             &format!("{:.0}", style.margin_h),
@@ -2664,7 +2769,7 @@ fn style_card(
                             cx,
                         ))
                         .child(slider_row(
-                            app,
+                            fields,
                             StyleSliderKind::MarginV,
                             t(L::SE_MARGIN_V),
                             &format!("{:.0}", style.margin_v),
@@ -2677,20 +2782,8 @@ fn style_card(
         ],
     );
 
-    div()
-        .id("se-style-card")
-        .test_support()
-        .w_full()
-        .min_w_0()
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .gap(px(space::S2))
-        .child(presets_card)
-        .child(font_card)
-        .child(appearance_card)
-        .child(layout_card)
-        .into_any_element()
+    out.extend([font_card, appearance_card, layout_card]);
+    out
 }
 
 /// 子控制区的展开/收起过渡：用 `presence_sample` 驱动同一进度的透明度与裁切高度，
@@ -2765,9 +2858,12 @@ fn sub_control_disclosure(
     )
 }
 
-fn bg_controls_body(app: &OneAsrApp, interactive: bool, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn bg_controls_body(
+    fields: StyleFields<'_>,
+    interactive: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
     let ink = ink(cx);
-    let style = &app.style_state().style;
     div()
         .flex_shrink_0()
         .flex()
@@ -2777,47 +2873,47 @@ fn bg_controls_body(app: &OneAsrApp, interactive: bool, cx: &mut Context<OneAsrA
         .border_l_2()
         .border_color(ink.accent.alpha(0.35))
         .child(color_row(
-            app,
+            fields,
             StyleColorKind::Background,
             t(L::SE_BG_COLOR),
             interactive,
             cx,
         ))
         .child(slider_row(
-            app,
+            fields,
             StyleSliderKind::Opacity,
             t(L::SE_BG_OPACITY),
             &format!(
                 "{:.0}%",
-                crate::app::subtitle_style::opacity_pct(style.background.color[3])
+                crate::app::subtitle_style::opacity_pct(fields.style.background.color[3])
             ),
             false,
             interactive,
             cx,
         ))
         .child(slider_row(
-            app,
+            fields,
             StyleSliderKind::PaddingX,
             t(L::SE_PAD_X),
-            &format!("{}", style.background.padding_x.round() as i64),
+            &format!("{}", fields.style.background.padding_x.round() as i64),
             false,
             interactive,
             cx,
         ))
         .child(slider_row(
-            app,
+            fields,
             StyleSliderKind::PaddingY,
             t(L::SE_PAD_Y),
-            &format!("{}", style.background.padding_y.round() as i64),
+            &format!("{}", fields.style.background.padding_y.round() as i64),
             false,
             interactive,
             cx,
         ))
         .child(slider_row(
-            app,
+            fields,
             StyleSliderKind::Radius,
             t(L::SE_RADIUS),
-            &format!("{}", style.background.radius.round() as i64),
+            &format!("{}", fields.style.background.radius.round() as i64),
             false,
             interactive,
             cx,
@@ -2826,7 +2922,7 @@ fn bg_controls_body(app: &OneAsrApp, interactive: bool, cx: &mut Context<OneAsrA
 }
 
 fn karaoke_controls_body(
-    app: &OneAsrApp,
+    fields: StyleFields<'_>,
     interactive: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
@@ -2837,7 +2933,7 @@ fn karaoke_controls_body(
         .border_l_2()
         .border_color(ink.accent.alpha(0.35))
         .child(color_row(
-            app,
+            fields,
             StyleColorKind::Karaoke,
             t(L::SE_KARAOKE_COLOR),
             interactive,
@@ -2887,13 +2983,16 @@ fn font_hint(ink: &crate::design::Ink) -> AnyElement {
         .into_any_element()
 }
 
-fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn font_menu_button(target: StyleEditTarget, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let _ = app;
     let open_label = t(L::SE_OPEN_FONTS);
     let empty_label = t(L::SE_FONT_NONE);
     let app_entity = cx.entity();
-    let button = btn::secondary("se-font-menu")
+    let menu_id = match target {
+        StyleEditTarget::Document => "se-font-menu",
+        StyleEditTarget::DefaultPreset => "ds-font-menu",
+    };
+    let button = btn::secondary(menu_id)
         .small()
         .accessibility_label(open_label)
         .tooltip(open_label);
@@ -2902,17 +3001,37 @@ fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement 
             // 下拉真正展开时才读取草稿、筛选并构建菜单项；关闭态渲染零开销。
             let (raw_groups, app_click) = {
                 let app = app_entity.read(cx);
-                let state = app.style_state();
-                let current = state.style.font_name.clone();
+                let (current, draft_input) = match target {
+                    StyleEditTarget::Document => {
+                        let state = app.style_state();
+                        (
+                            state.style.font_name.clone(),
+                            state
+                                .controls()
+                                .map(|c| c.font_input().read(cx).value().to_string())
+                                .unwrap_or_default(),
+                        )
+                    }
+                    StyleEditTarget::DefaultPreset => app
+                        .default_style_draft()
+                        .map(|draft| {
+                            (
+                                draft.style.font_name.clone(),
+                                draft.controls.font_input().read(cx).value().to_string(),
+                            )
+                        })
+                        .unwrap_or_default(),
+                };
                 // 输入中的草稿才是查询。文档字体可能是本机没有的字体或别名。
-                let needle = state
-                    .controls()
-                    .map(|controls| controls.font_input().read(cx).value().to_string())
+                let needle = Some(draft_input)
                     .filter(|draft| draft != &current)
                     .unwrap_or_default()
                     .trim()
                     .to_ascii_lowercase();
-                (app.font_groups_for(&needle), app_entity.clone())
+                (
+                    app.font_groups_for_style(&needle, &current),
+                    app_entity.clone(),
+                )
             };
             let mut menu = menu.max_h(px(360.)).min_w(px(250.));
             let mut any = false;
@@ -2933,8 +3052,13 @@ fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement 
                         item = item.font_preview(preview_family.into(), languages.into());
                     }
                     menu = menu.item(item.checked(entry.checked).on_click(move |_, window, cx| {
-                        app_click.update(cx, |this, cx| {
-                            this.set_style_font(family.clone(), window, cx);
+                        app_click.update(cx, |this, cx| match target {
+                            StyleEditTarget::Document => {
+                                this.set_style_font(family.clone(), window, cx);
+                            }
+                            StyleEditTarget::DefaultPreset => {
+                                this.set_default_style_font(family.clone(), window, cx);
+                            }
                         });
                     }));
                 }
@@ -3209,7 +3333,7 @@ fn hint_line(ink: &crate::design::Ink, text: &'static str) -> AnyElement {
 }
 
 fn slider_row(
-    app: &OneAsrApp,
+    fields: StyleFields<'_>,
     kind: StyleSliderKind,
     label: &'static str,
     value_text: &str,
@@ -3261,15 +3385,12 @@ fn slider_row(
             )
             .into_any_element();
     }
-    let Some(controls) = app.style_state().controls() else {
-        return row.into_any_element();
-    };
     row.id(ElementId::Name(
-        format!("se-slider-{}", slider_name(kind)).into(),
+        format!("{}-slider-{}", id_prefix(fields.target), slider_name(kind)).into(),
     ))
     .test_support()
     .child(
-        Slider::new(controls.slider(kind))
+        Slider::new(fields.controls.slider(kind))
             .disabled(disabled)
             .accessibility_label(label),
     )
@@ -3291,7 +3412,7 @@ fn slider_name(kind: StyleSliderKind) -> &'static str {
 }
 
 fn color_row(
-    app: &OneAsrApp,
+    fields: StyleFields<'_>,
     kind: StyleColorKind,
     label: &'static str,
     interactive: bool,
@@ -3322,19 +3443,19 @@ fn color_row(
             )
             .into_any_element();
     }
-    let Some(controls) = app.style_state().controls() else {
-        return row.into_any_element();
+    let name = match kind {
+        StyleColorKind::Primary => "primary",
+        StyleColorKind::Outline => "outline",
+        StyleColorKind::Shadow => "shadow",
+        StyleColorKind::Karaoke => "karaoke",
+        StyleColorKind::Background => "background",
     };
-    row.id(match kind {
-        StyleColorKind::Primary => "se-color-primary",
-        StyleColorKind::Outline => "se-color-outline",
-        StyleColorKind::Shadow => "se-color-shadow",
-        StyleColorKind::Karaoke => "se-color-karaoke",
-        StyleColorKind::Background => "se-color-background",
-    })
+    row.id(ElementId::Name(
+        format!("{}-color-{name}", id_prefix(fields.target)).into(),
+    ))
     .test_support()
     .child(
-        ColorPicker::new(controls.picker(kind))
+        ColorPicker::new(fields.controls.picker(kind))
             .small()
             .accessibility_label(label),
     )
@@ -3342,7 +3463,7 @@ fn color_row(
 }
 
 fn toggle_row(
-    app: &OneAsrApp,
+    target: StyleEditTarget,
     which: StyleToggleKind,
     label: &'static str,
     checked: bool,
@@ -3350,15 +3471,15 @@ fn toggle_row(
     interactive: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
-    let _ = app;
     let ink = ink(cx);
-    let id = match which {
-        StyleToggleKind::Karaoke => "se-toggle-karaoke",
-        StyleToggleKind::Background => "se-toggle-bg",
-        StyleToggleKind::Bold => "se-toggle-bold",
-        StyleToggleKind::Italic => "se-toggle-italic",
-        StyleToggleKind::Underline => "se-toggle-underline",
+    let name = match which {
+        StyleToggleKind::Karaoke => "karaoke",
+        StyleToggleKind::Background => "bg",
+        StyleToggleKind::Bold => "bold",
+        StyleToggleKind::Italic => "italic",
+        StyleToggleKind::Underline => "underline",
     };
+    let id = format!("{}-toggle-{name}", id_prefix(target));
     let row = div()
         .flex()
         .items_center()
@@ -3390,15 +3511,18 @@ fn toggle_row(
             .checked(checked)
             .disabled(disabled)
             .accessibility_label(label)
-            .on_change(cx.listener(move |this, on: &bool, _, cx| {
-                this.set_style_toggle(which, *on, cx);
+            .on_change(cx.listener(move |this, on: &bool, _, cx| match target {
+                StyleEditTarget::Document => this.set_style_toggle(which, *on, cx),
+                StyleEditTarget::DefaultPreset => {
+                    this.set_default_style_toggle(which, *on, cx);
+                }
             })),
     )
     .into_any_element()
 }
 
 fn alignment_grid(
-    app: &OneAsrApp,
+    fields: StyleFields<'_>,
     window: &mut Window,
     interactive: bool,
     cx: &mut Context<OneAsrApp>,
@@ -3406,7 +3530,8 @@ fn alignment_grid(
     use oneasr_core::subtitle::styled::AssAlignment;
 
     let ink = ink(cx);
-    let current = app.style_state().style.alignment;
+    let prefix = id_prefix(fields.target);
+    let current = fields.style.alignment;
     let selected_ix = AssAlignment::ALL
         .iter()
         .position(|alignment| *alignment == current)
@@ -3419,14 +3544,14 @@ fn alignment_grid(
     let (hx, hy) = if interactive {
         (
             spring(
-                "se-align-highlight-x",
+                ElementId::Name(format!("{prefix}-align-highlight-x").into()),
                 target_x,
                 motion::spring_snappy_px(),
                 window,
                 cx,
             ),
             spring(
-                "se-align-highlight-y",
+                ElementId::Name(format!("{prefix}-align-highlight-y").into()),
                 target_y,
                 motion::spring_snappy_px(),
                 window,
@@ -3448,7 +3573,7 @@ fn alignment_grid(
         .border_color(ink.accent);
     let highlight: AnyElement = if interactive {
         highlight_base
-            .id("se-align-highlight")
+            .id(ElementId::Name(format!("{prefix}-align-highlight").into()))
             .test_support()
             .into_any_element()
     } else {
@@ -3462,7 +3587,7 @@ fn alignment_grid(
                 crate::ui::keyed_tab_focus(
                     window,
                     cx,
-                    ElementId::Name(format!("se-align-focus-{}", alignment.code()).into()),
+                    ElementId::Name(format!("{prefix}-align-focus-{}", alignment.code()).into()),
                 )
             })
             .collect(),
@@ -3510,7 +3635,7 @@ fn alignment_grid(
                 let tip = label.clone();
                 base_cell
                     .id(ElementId::Name(
-                        format!("se-align-{}", alignment.code()).into(),
+                        format!("{prefix}-align-{}", alignment.code()).into(),
                     ))
                     .test_support()
                     .track_focus(&focus)
@@ -3525,9 +3650,14 @@ fn alignment_grid(
                     .when(!selected, |el| {
                         el.hover(|s| s.bg(ink.hover).border_color(ink.control))
                     })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.set_style_alignment(alignment, cx);
-                    }))
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| match fields.target {
+                            StyleEditTarget::Document => this.set_style_alignment(alignment, cx),
+                            StyleEditTarget::DefaultPreset => {
+                                this.set_default_style_alignment(alignment, cx);
+                            }
+                        }),
+                    )
                     .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                         let m = &ev.keystroke.modifiers;
                         if m.control || m.platform || m.alt || m.shift {
@@ -3547,7 +3677,14 @@ fn alignment_grid(
                         if let Some(handle) = peers.get(next_ix) {
                             window.focus(handle, cx);
                         }
-                        this.set_style_alignment(AssAlignment::ALL[next_ix], cx);
+                        match fields.target {
+                            StyleEditTarget::Document => {
+                                this.set_style_alignment(AssAlignment::ALL[next_ix], cx);
+                            }
+                            StyleEditTarget::DefaultPreset => {
+                                this.set_default_style_alignment(AssAlignment::ALL[next_ix], cx);
+                            }
+                        }
                         window.prevent_default();
                         cx.stop_propagation();
                     }))
@@ -3575,7 +3712,7 @@ fn alignment_grid(
         .child(highlight)
         .children(rows);
     if interactive {
-        grid.id("se-align-grid")
+        grid.id(ElementId::Name(format!("{prefix}-align-grid").into()))
             .test_support()
             .role(Role::Group)
             .aria_label(t(L::SE_ALIGN))
@@ -3586,19 +3723,47 @@ fn alignment_grid(
 }
 
 fn sample_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let style = &app.style_state().style;
+    sample_preview_card(
+        style,
+        sample_text_at(app),
+        app.preview_font_family(&style.font_name),
+        "se",
+        cx,
+    )
+}
+
+pub(crate) fn default_style_sample_card(
+    style: &oneasr_core::subtitle::styled::AssStyle,
+    preview_family: &str,
+    sample_text: &str,
+    cx: &App,
+) -> AnyElement {
+    sample_preview_card(
+        style,
+        sample_text.to_owned(),
+        preview_family.to_owned(),
+        "ds",
+        cx,
+    )
+}
+
+fn sample_preview_card(
+    style: &oneasr_core::subtitle::styled::AssStyle,
+    sample_text: String,
+    preview_family: String,
+    prefix: &str,
+    cx: &App,
+) -> AnyElement {
     let ink = ink(cx);
-    let state = app.style_state();
-    let style = &state.style;
-    let sample_text = sample_text_at(app);
     // 样例按面板尺度缩：字号/内边距/圆角同 AssStyle 的四分之一，
     // 盒子宽高由 GPUI 布局量文本真实测得（不是拿字符数冒充）。
     let metrics = super::subtitle_overlay::scaled_metrics(style, 0.25);
-    let preview_family = app.preview_font_family(&style.font_name);
     let text_el =
         super::subtitle_overlay::styled_text_layers(style, &sample_text, metrics, &preview_family)
             .child(div().relative().child(sample_text));
     let sample_box = div()
-        .id("se-sample-box")
+        .id(ElementId::Name(format!("{prefix}-sample-box").into()))
         .test_support()
         .max_w(px(252.0))
         .when(style.background_visible(), |el| {
@@ -3614,7 +3779,7 @@ fn sample_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let vertical = style.alignment.vertical();
     let horizontal = style.alignment.horizontal();
     let stage = div()
-        .id("se-sample-stage")
+        .id(ElementId::Name(format!("{prefix}-sample-stage").into()))
         .test_support()
         .w_full()
         .h(px(88.))
@@ -3636,7 +3801,7 @@ fn sample_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element();
 
     section_card(
-        "se-sample-card",
+        ElementId::Name(format!("{prefix}-sample-card").into()),
         IconName::Eye,
         t(L::SE_SAMPLE),
         None,

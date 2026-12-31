@@ -82,6 +82,91 @@ pub(crate) enum StyleToggleKind {
     Underline,
 }
 
+/// 样式控件写回的目标：文档检查器（写文档并记撤销）或设置页默认样式弹窗（只写独立草稿）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StyleEditTarget {
+    Document,
+    DefaultPreset,
+}
+
+/// 设置页「默认字幕样式 → 编辑」的独立草稿：不借字幕文档、不动文档样式或撤销栈，
+/// 控件实体也是独立的一套，与字幕编辑器检查器的镜像与 `font_suggest` 完全分开。
+pub(crate) struct DefaultStyleDraft {
+    pub(crate) style: AssStyle,
+    pub(crate) source_name: String,
+    pub(crate) controls: StyleControls,
+    pub(crate) scroll: ScrollHandle,
+    pub(crate) error: Option<String>,
+    return_focus: Option<FocusHandle>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DefaultPresetNameError {
+    Empty,
+    TooLong,
+    Duplicate,
+}
+
+pub(crate) fn preset_name_taken(store: &UserStylePresetStore, name: &str) -> bool {
+    let needle = name.trim();
+    store
+        .presets()
+        .iter()
+        .any(|p| p.name.trim().eq_ignore_ascii_case(needle))
+}
+
+pub(crate) fn validate_default_preset_name(
+    raw: &str,
+    store: &UserStylePresetStore,
+) -> Result<String, DefaultPresetNameError> {
+    use oneasr_core::subtitle::presets::MAX_PRESET_NAME_CHARS;
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(DefaultPresetNameError::Empty);
+    }
+    if name.chars().count() > MAX_PRESET_NAME_CHARS {
+        return Err(DefaultPresetNameError::TooLong);
+    }
+    if preset_name_taken(store, name) {
+        return Err(DefaultPresetNameError::Duplicate);
+    }
+    Ok(name.to_owned())
+}
+
+/// 基于来源名生成一个不与既有自定义预设冲突的默认新名称。
+pub(crate) fn suggest_default_preset_name(
+    source_name: &str,
+    store: &UserStylePresetStore,
+    suffix: &str,
+) -> String {
+    use oneasr_core::subtitle::presets::{MAX_PRESET_NAME_CHARS, MAX_USER_PRESETS};
+    let trimmed = source_name.trim();
+    let base: String = if trimmed.is_empty() {
+        "Preset".to_owned()
+    } else {
+        trimmed
+            .chars()
+            .take(24)
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    };
+    // 预设上限 MAX_USER_PRESETS，候选数比上限多 2 个必有空位，且长度恒小于 MAX_PRESET_NAME_CHARS。
+    for n in 1..=(MAX_USER_PRESETS + 2) {
+        let candidate = if n == 1 {
+            format!("{base}{suffix}")
+        } else {
+            format!("{base}{suffix} {n}")
+        };
+        if candidate.chars().count() <= MAX_PRESET_NAME_CHARS
+            && !preset_name_taken(store, &candidate)
+        {
+            return candidate;
+        }
+    }
+    format!("{base}{suffix}")
+}
+
 /// 控件实体：检查器打开时才建（需要窗口造输入框），关了不销毁——值还在，
 /// 再打开不用重建。订阅存在 `subs` 里，实体活着订阅就活着。
 pub(crate) struct StyleControls {
@@ -1158,7 +1243,25 @@ impl OneAsrApp {
         if self.subtitle_style.system_fonts.is_empty() {
             self.subtitle_style.system_fonts = window.text_system().all_font_names();
         }
-        let style = &self.subtitle_style.style;
+        let style = self.subtitle_style.style.clone();
+        self.subtitle_style.controls = Some(Self::build_style_controls(
+            StyleEditTarget::Document,
+            &style,
+            "",
+            window,
+            cx,
+        ));
+        // 新控件直接按镜像建值，刚才的 stale 已兑现。
+        self.subtitle_style.style_controls_stale = false;
+    }
+
+    fn build_style_controls(
+        target: StyleEditTarget,
+        style: &AssStyle,
+        preset_name_default: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> StyleControls {
         let font_size = make_slider(cx, window, 24.0, 160.0, 1.0, style.font_size);
         let outline_width = make_slider(cx, window, 0.0, 12.0, 0.5, style.outline_width);
         let shadow = make_slider(cx, window, 0.0, 8.0, 0.5, style.shadow);
@@ -1199,7 +1302,14 @@ impl OneAsrApp {
             subs.push(
                 cx.subscribe_in(entity, window, move |this, _, event, window, cx| {
                     if let SliderEvent::Change(value) = event {
-                        this.style_slider_changed(kind, value.start(), window, cx);
+                        match target {
+                            StyleEditTarget::Document => {
+                                this.style_slider_changed(kind, value.start(), window, cx);
+                            }
+                            StyleEditTarget::DefaultPreset => {
+                                this.default_style_slider_changed(kind, value.start(), window, cx);
+                            }
+                        }
                     }
                 }),
             );
@@ -1221,7 +1331,14 @@ impl OneAsrApp {
             subs.push(
                 cx.subscribe_in(entity, window, move |this, _, event, window, cx| {
                     if let ColorPickerEvent::Change(Some(hsla)) = event {
-                        this.style_color_picked(kind, *hsla, window, cx);
+                        match target {
+                            StyleEditTarget::Document => {
+                                this.style_color_picked(kind, *hsla, window, cx);
+                            }
+                            StyleEditTarget::DefaultPreset => {
+                                this.default_style_color_picked(kind, *hsla, window, cx);
+                            }
+                        }
                     }
                 }),
             );
@@ -1240,9 +1357,11 @@ impl OneAsrApp {
         subs.push(cx.subscribe_in(
             &font_input,
             window,
-            |this, input, event, window, cx| match event {
-                InputEvent::Focus => input.update(cx, |state, cx| state.select_all(window, cx)),
-                InputEvent::Change => {
+            move |this, input, event, window, cx| match (target, event) {
+                (_, InputEvent::Focus) => {
+                    input.update(cx, |state, cx| state.select_all(window, cx))
+                }
+                (StyleEditTarget::Document, InputEvent::Change) => {
                     if !this.subtitle_style.font_suggest.syncing
                         && input.read(cx).focus_handle(cx).is_focused(window)
                     {
@@ -1252,25 +1371,55 @@ impl OneAsrApp {
                         cx.notify();
                     }
                 }
-                InputEvent::PressEnter { .. } => {
+                (StyleEditTarget::Document, InputEvent::PressEnter { .. }) => {
                     let fallback = input.read(cx).value().to_string();
                     this.apply_font_suggest_enter(fallback, window, cx);
                 }
-                InputEvent::Blur => {
+                (StyleEditTarget::Document, InputEvent::Blur) => {
                     this.close_font_suggest(true, window, cx);
                 }
+                (StyleEditTarget::DefaultPreset, InputEvent::Change) => {
+                    let value = input.read(cx).value().to_string();
+                    this.mutate_default_style(|style| style.font_name = value);
+                    cx.notify();
+                }
+                (StyleEditTarget::DefaultPreset, _) => {}
             },
         ));
-        let preset_name_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t(L::SE_PRESET_NAME_PH)));
+        let preset_name_input = cx.new(|cx| {
+            let state = InputState::new(window, cx).placeholder(t(L::SE_PRESET_NAME_PH));
+            if preset_name_default.is_empty() {
+                state
+            } else {
+                state.default_value(preset_name_default.to_owned())
+            }
+        });
         let preset_rename_input = cx.new(|cx| InputState::new(window, cx));
-        subs.push(
-            cx.subscribe_in(&preset_name_input, window, |this, _, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.save_current_as_user_preset(window, cx);
+        subs.push(cx.subscribe_in(
+            &preset_name_input,
+            window,
+            move |this, _, event, window, cx| match target {
+                StyleEditTarget::Document => {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.save_current_as_user_preset(window, cx);
+                    }
                 }
-            }),
-        );
+                StyleEditTarget::DefaultPreset => match event {
+                    InputEvent::Change => {
+                        if let Some(draft) = this.default_style_draft.as_mut()
+                            && draft.error.is_some()
+                        {
+                            draft.error = None;
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        this.confirm_default_style_draft(window, cx);
+                    }
+                    _ => {}
+                },
+            },
+        ));
         subs.push(cx.subscribe_in(
             &preset_rename_input,
             window,
@@ -1280,7 +1429,7 @@ impl OneAsrApp {
                 }
             },
         ));
-        self.subtitle_style.controls = Some(StyleControls {
+        StyleControls {
             focus: cx.focus_handle(),
             preset_name_input,
             preset_rename_input,
@@ -1300,9 +1449,7 @@ impl OneAsrApp {
             background_picker,
             font_input,
             _subs: subs,
-        });
-        // 新控件直接按镜像建值，刚才的 stale 已兑现。
-        self.subtitle_style.style_controls_stale = false;
+        }
     }
 
     /// 把当前参数写进全部控件实体（预设/字体下拉/颜色同步后调用；
@@ -1312,6 +1459,18 @@ impl OneAsrApp {
             return;
         };
         let style = self.subtitle_style.style.clone();
+        self.subtitle_style.font_suggest.syncing = true;
+        Self::write_style_controls_entities(controls, &style, window, cx);
+        self.subtitle_style.font_suggest.syncing = false;
+        self.subtitle_style.style_controls_stale = false;
+    }
+
+    fn write_style_controls_entities(
+        controls: &StyleControls,
+        style: &AssStyle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut set = |entity: &Entity<SliderState>, value: f32, cx: &mut Context<Self>| {
             entity.update(cx, |state, cx| state.set_value(value, window, cx));
         };
@@ -1341,12 +1500,11 @@ impl OneAsrApp {
             hsla_of(style.background.color),
             cx,
         );
-        self.subtitle_style.font_suggest.syncing = true;
         controls.font_input.update(cx, |state, cx| {
-            state.set_value(style.font_name.clone(), window, cx)
+            if state.value().as_ref() != style.font_name {
+                state.set_value(style.font_name.clone(), window, cx);
+            }
         });
-        self.subtitle_style.font_suggest.syncing = false;
-        self.subtitle_style.style_controls_stale = false;
     }
 
     /// 把 `sync_style_from_doc` 攒下的控件刷新兑现（需要 Window 的场合才调：
@@ -1457,25 +1615,293 @@ impl OneAsrApp {
         }
     }
 
+    pub(crate) fn default_style_modal_open(&self) -> bool {
+        self.default_style_modal_open
+    }
+
+    pub(crate) fn default_style_draft(&self) -> Option<&DefaultStyleDraft> {
+        self.default_style_draft.as_ref()
+    }
+
+    /// 设置页「默认字幕样式 → 编辑」：无论有没有打开字幕、字幕有没有未保存修改，
+    /// 都留在当前设置页打开独立弹窗草稿，绝不跳页、绝不改字幕文档。
     pub(crate) fn open_subtitle_style_editor(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.go_screen(crate::ui::Screen::SubtitleEdit, window, cx);
-        if self.subtitle.is_some() && !self.subtitle_style.inspector_open {
-            self.toggle_style_inspector(window, cx);
+        if self.default_style_modal_open || window.has_active_dialog(cx) {
+            return;
         }
+        let (style, source_name) = self.default_style_preset_resolved();
+        let style = style.clamped();
+        let suggested = suggest_default_preset_name(
+            &source_name,
+            &self.subtitle_style.user_presets,
+            t(L::DS_COPY_SUFFIX),
+        );
+        if self.subtitle_style.system_fonts.is_empty() {
+            self.subtitle_style.system_fonts = window.text_system().all_font_names();
+        }
+        let controls = Self::build_style_controls(
+            StyleEditTarget::DefaultPreset,
+            &style,
+            &suggested,
+            window,
+            cx,
+        );
+        let return_focus = Some(self.settings_style_edit_focus.clone());
+        let focus = controls.focus.clone();
+        self.default_style_draft = Some(DefaultStyleDraft {
+            style,
+            source_name,
+            controls,
+            scroll: ScrollHandle::new(),
+            error: None,
+            return_focus,
+        });
+        self.default_style_modal_open = true;
+        focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// 取消 / Esc / 点背景关闭：只丢弃弹窗草稿（样式缓存留到退场画完，下次打开必重建），
+    /// 把焦点还给打开弹窗前的控件。弹窗未打开时返回 false，让 Esc 继续走其它浮层。
+    pub(crate) fn close_default_style_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.default_style_modal_open {
+            return false;
+        }
+        self.default_style_modal_open = false;
+        let return_focus = self
+            .default_style_draft
+            .as_mut()
+            .and_then(|draft| draft.return_focus.take());
+        match return_focus {
+            Some(handle) if handle.is_rendered(window) => handle.focus(window, cx),
+            _ => self.focus.focus(window, cx),
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn hint_default_style_ctrl_s(&mut self, cx: &mut Context<Self>) {
+        if let Some(draft) = self.default_style_draft.as_mut() {
+            draft.error = Some(t(L::DS_CTRL_S_HINT).to_owned());
+            cx.notify();
+        }
+    }
+
+    fn set_default_style_error(&mut self, message: String, cx: &mut Context<Self>) {
+        if let Some(draft) = self.default_style_draft.as_mut() {
+            draft.error = Some(message);
+            cx.notify();
+        }
+    }
+
+    /// 「另存为预设并选用」：名称校验 → 克隆预设库追加 → 原子写盘成功后才替换内存库，
+    /// 随后只改设置页当前草稿里的 `default_style_preset`（不提前提交其它设置草稿）。
+    /// 任一步失败都保留弹窗、名称输入、已调样式与背景设置快照。
+    pub(crate) fn confirm_default_style_draft(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use oneasr_core::subtitle::presets::MAX_PRESET_NAME_CHARS;
+        if !self.default_style_modal_open {
+            return false;
+        }
+        let Some(draft) = self.default_style_draft.as_ref() else {
+            return false;
+        };
+        let raw_name = draft
+            .controls
+            .preset_name_input
+            .read(cx)
+            .value()
+            .to_string();
+        let style = draft.style.clone();
+        let lang = self.ui_lang();
+        let clean_name =
+            match validate_default_preset_name(&raw_name, &self.subtitle_style.user_presets) {
+                Ok(name) => name,
+                Err(err) => {
+                    let message = match err {
+                        DefaultPresetNameError::Empty => {
+                            L::SE_PRESET_NAME_EMPTY.get(lang).to_owned()
+                        }
+                        DefaultPresetNameError::Duplicate => {
+                            L::DS_ERROR_NAME_DUPLICATE.get(lang).to_owned()
+                        }
+                        DefaultPresetNameError::TooLong => {
+                            i18n::ds_preset_name_too_long_in(lang, MAX_PRESET_NAME_CHARS)
+                        }
+                    };
+                    self.set_default_style_error(message, cx);
+                    return false;
+                }
+            };
+        let mut next = self.subtitle_style.user_presets.clone();
+        let new_id = match next.add(&clean_name, style) {
+            Ok(preset) => preset.id.clone(),
+            Err(code) => {
+                let label = if code == "empty-name" {
+                    L::SE_PRESET_NAME_EMPTY
+                } else {
+                    L::SE_PRESET_LIMIT
+                };
+                self.set_default_style_error(label.get(lang).to_owned(), cx);
+                return false;
+            }
+        };
+        if let Err(err) = self.persist_user_presets_store(next) {
+            let message = i18n::ds_preset_save_failed_in(lang, &err);
+            self.set_default_style_error(message, cx);
+            return false;
+        }
+        let preset_ref = user_preset_ref(&new_id);
+        self.update_settings(cx, |s| s.default_style_preset = preset_ref);
+        self.notice = Some(Notice::ok(t(L::SE_PRESET_SAVED)));
+        self.close_default_style_modal(window, cx);
+        true
+    }
+
+    fn mutate_default_style(&mut self, edit: impl FnOnce(&mut AssStyle)) -> bool {
+        let Some(draft) = self.default_style_draft.as_mut() else {
+            return false;
+        };
+        let mut next = draft.style.clone();
+        edit(&mut next);
+        let next = next.clamped();
+        if draft.style == next {
+            return false;
+        }
+        draft.style = next;
+        true
+    }
+
+    pub(crate) fn set_default_style_font(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.mutate_default_style(|style| style.font_name = name);
+        if let Some(draft) = self.default_style_draft.as_ref() {
+            Self::write_style_controls_entities(&draft.controls, &draft.style, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_default_style_alignment(
+        &mut self,
+        alignment: AssAlignment,
+        cx: &mut Context<Self>,
+    ) {
+        super::note_activation();
+        if !self.mutate_default_style(|style| style.alignment = alignment) {
+            return;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_default_style_toggle(
+        &mut self,
+        which: StyleToggleKind,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.mutate_default_style(|style| match which {
+            StyleToggleKind::Karaoke => style.karaoke_enabled = on,
+            StyleToggleKind::Background => style.background.enabled = on,
+            StyleToggleKind::Bold => style.bold = on,
+            StyleToggleKind::Italic => style.italic = on,
+            StyleToggleKind::Underline => style.underline = on,
+        }) {
+            return;
+        }
+        cx.notify();
+    }
+
+    fn default_style_slider_changed(
+        &mut self,
+        kind: StyleSliderKind,
+        value: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut synced_bg = None;
+        let changed = self.mutate_default_style(|style| match kind {
+            StyleSliderKind::FontSize => style.font_size = value,
+            StyleSliderKind::OutlineWidth => style.outline_width = value,
+            StyleSliderKind::Shadow => style.shadow = value,
+            StyleSliderKind::MarginH => style.margin_h = value,
+            StyleSliderKind::MarginV => style.margin_v = value,
+            StyleSliderKind::PaddingX => style.background.padding_x = value,
+            StyleSliderKind::PaddingY => style.background.padding_y = value,
+            StyleSliderKind::Radius => style.background.radius = value,
+            StyleSliderKind::Opacity => {
+                style.background.color[3] = alpha_of_pct(value);
+                synced_bg = Some(style.background.color);
+            }
+        });
+        if !changed {
+            return;
+        }
+        if let Some(bg_rgba) = synced_bg
+            && let Some(draft) = self.default_style_draft.as_ref()
+        {
+            draft.controls.background_picker.update(cx, |state, cx| {
+                state.set_value(hsla_of(bg_rgba), window, cx)
+            });
+        }
+        cx.notify();
+    }
+
+    fn default_style_color_picked(
+        &mut self,
+        kind: StyleColorKind,
+        hsla: Hsla,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rgba = rgba_of(hsla);
+        let changed = self.mutate_default_style(|style| match kind {
+            StyleColorKind::Primary => style.primary = rgba,
+            StyleColorKind::Karaoke => style.karaoke_color = rgba,
+            StyleColorKind::Outline => style.outline_color = rgba,
+            StyleColorKind::Shadow => style.shadow_color = rgba,
+            StyleColorKind::Background => style.background.color = rgba,
+        });
+        if !changed {
+            return;
+        }
+        if matches!(kind, StyleColorKind::Background)
+            && let Some(draft) = self.default_style_draft.as_ref()
+        {
+            draft.controls.opacity.update(cx, |state, cx| {
+                state.set_value(opacity_pct(rgba[3]), window, cx)
+            });
+        }
+        cx.notify();
+    }
+
+    fn persist_user_presets_store(&mut self, next: UserStylePresetStore) -> Result<(), String> {
+        next.save()?;
+        self.subtitle_style.user_presets = next;
+        Ok(())
     }
 
     // 只在原子写入成功后替换列表，失败时保留原预设和输入，方便重试。
     fn persist_user_presets(&mut self, next: UserStylePresetStore, cx: &mut Context<Self>) -> bool {
         cx.notify();
-        if let Err(err) = next.save() {
+        if let Err(err) = self.persist_user_presets_store(next) {
             self.notice = Some(Notice::error(t(L::SE_PRESET_SAVE_FAILED)).with_detail(err));
             return false;
         }
-        self.subtitle_style.user_presets = next;
         true
     }
     pub(crate) fn save_current_as_user_preset(
@@ -1624,8 +2050,11 @@ impl OneAsrApp {
     }
 
     pub(crate) fn font_groups_for(&self, needle: &str) -> [FontGroup; 3] {
+        self.font_groups_for_style(needle, &self.subtitle_style.style.font_name)
+    }
+
+    pub(crate) fn font_groups_for_style(&self, needle: &str, current: &str) -> [FontGroup; 3] {
         let state = &self.subtitle_style;
-        let current = &state.style.font_name;
         let mut taken = HashSet::new();
         for font in &state.loaded_fonts {
             taken.insert(font.ass_family.to_ascii_lowercase());
@@ -4027,5 +4456,43 @@ mod tests {
         assert_eq!(font_child_index_for_flat(&groups, 1), Some(3));
         assert_eq!(font_child_index_for_flat(&groups, 2), Some(6));
         assert_eq!(font_child_index_for_flat(&groups, 3), None);
+    }
+
+    #[test]
+    fn default_preset_name_validation_and_suggestion_reject_blank_long_and_duplicate() {
+        use super::{
+            AssStyle, DefaultPresetNameError, UserStylePresetStore, suggest_default_preset_name,
+            validate_default_preset_name,
+        };
+        use oneasr_core::subtitle::presets::MAX_PRESET_NAME_CHARS;
+        let style = AssStyle::default();
+        let mut store = UserStylePresetStore::default();
+        store.add("My Preset", style.clone()).unwrap();
+        store.add("经典副本", style.clone()).unwrap();
+
+        assert_eq!(
+            validate_default_preset_name("   ", &store),
+            Err(DefaultPresetNameError::Empty)
+        );
+        assert_eq!(
+            validate_default_preset_name(&"字".repeat(MAX_PRESET_NAME_CHARS + 1), &store),
+            Err(DefaultPresetNameError::TooLong)
+        );
+        assert_eq!(
+            validate_default_preset_name("  my preset ", &store),
+            Err(DefaultPresetNameError::Duplicate),
+            "首尾空白与大小写差异不得绕过同名校验"
+        );
+        assert_eq!(
+            validate_default_preset_name(" 全新预设 ", &store).unwrap(),
+            "全新预设"
+        );
+
+        let suggested = suggest_default_preset_name("经典", &store, "副本");
+        assert_eq!(suggested, "经典副本 2");
+        let long_source = "一个很长的来源预设名称".repeat(8);
+        let long_name = suggest_default_preset_name(&long_source, &store, " 副本");
+        assert!(long_name.chars().count() <= MAX_PRESET_NAME_CHARS);
+        assert!(validate_default_preset_name(&long_name, &store).is_ok());
     }
 }

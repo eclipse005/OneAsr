@@ -3273,7 +3273,7 @@ fn default_style_preset_syncs_with_settings_and_burn_toggle(cx: &mut TestAppCont
             oneasr_core::subtitle::presets::DEFAULT_STYLE_PRESET_ID
         );
 
-        // 切到设置页：下拉直接可选内置预设与自定义预设，独立控制任务列表压制样式；编辑钮跳转编辑器。
+        // 切到设置页：下拉直接可选内置预设与自定义预设，独立控制任务列表压制样式；编辑钮留在设置页打开专属弹窗。
         app.update(cx, |app, cx| {
             let mut store = app.style_state().user_presets.clone();
             store
@@ -3316,12 +3316,28 @@ fn default_style_preset_syncs_with_settings_and_burn_toggle(cx: &mut TestAppCont
         assert!(app.read(cx).settings_dirty());
         w.click("sw-burn-mp4", cx);
         assert!(app.read(cx).settings().output_burn_mp4);
+        cx.set_reduce_motion(true);
         w.click("settings-edit-style", cx);
-        assert_eq!(app.read(cx).screen, Screen::SubtitleEdit);
-        assert!(app.read(cx).style_state().inspector_open);
+        w.render_frame(cx);
+        assert_eq!(
+            app.read(cx).screen,
+            Screen::Settings,
+            "编辑默认样式不得跳去字幕页"
+        );
+        assert!(app.read(cx).default_style_modal_open());
+        w.find("default-style-modal");
+        w.click("ds-cancel", cx);
+        w.render_frame(cx);
+        assert!(!app.read(cx).default_style_modal_open());
+        assert_eq!(
+            app.read(cx).settings().default_style_preset,
+            "user:user-1",
+            "关闭弹窗不改设置页已选引用"
+        );
 
-        // 编辑器内切到另一个预设不改写设置页选中的值；只有该自定义预设被删除时才回退。
+        // 文档编辑器内切预设不改写设置页选中的值；只有该自定义预设被删除时才回退。
         app.update(cx, |app, cx| {
+            app.go_screen(Screen::SubtitleEdit, w, cx);
             app.apply_style_preset("doc", w, cx);
             assert_eq!(app.settings().default_style_preset, "user:user-1");
             app.apply_user_style_preset("user-1", w, cx);
@@ -3337,4 +3353,697 @@ fn default_style_preset_syncs_with_settings_and_burn_toggle(cx: &mut TestAppCont
         });
     })
     .unwrap();
+}
+
+struct RemoveTempRoot(std::path::PathBuf);
+impl Drop for RemoveTempRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn render_win(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update_window(handle, |_, w, cx| w.render_frame(cx))
+        .unwrap();
+}
+
+fn click_win(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle, id: &'static str) {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update_window(handle, |_, w, cx| w.click(id, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn press_win(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle, key: &str) {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update_window(handle, |_, w, cx| w.press(key, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn set_modal_name(
+    cx: &mut TestAppContext,
+    handle: gpui_kit::AnyWindowHandle,
+    app: &gpui_kit::Entity<crate::app::OneAsrApp>,
+    name: &str,
+) {
+    cx.update_window(handle, |_, w, cx| {
+        let input = app
+            .read(cx)
+            .default_style_draft()
+            .expect("默认样式草稿在场")
+            .controls
+            .preset_name_input()
+            .clone();
+        input.update(cx, |state, cx| state.set_value(name.to_owned(), w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn emit_modal_font_size(
+    cx: &mut TestAppContext,
+    app: &gpui_kit::Entity<crate::app::OneAsrApp>,
+    value: f32,
+) {
+    use gpui_kit::component::slider::{SliderEvent, SliderValue};
+    cx.update(|cx| {
+        let slider = app
+            .read(cx)
+            .default_style_draft()
+            .expect("默认样式草稿在场")
+            .controls
+            .slider(crate::app::subtitle_style::StyleSliderKind::FontSize)
+            .clone();
+        slider.update(cx, |_, cx| {
+            cx.emit(SliderEvent::Change(SliderValue::Single(value)))
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn default_style_modal_without_doc_isolates_settings_draft(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::{StyleToggleKind, preset_name_taken};
+    use gpui_kit::test::TestWindowExt as _;
+
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let _guard = RemoveTempRoot(dir.clone());
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::Settings;
+            app.update_settings(cx, |s| {
+                s.default_style_preset = "builtin:cinema".to_owned();
+                s.sound = false;
+            });
+            app.settings_save(cx);
+            app.update_settings(cx, |s| s.sound = true);
+        });
+    });
+    let settings_file = dir.join("settings.json");
+    let settings_bytes_before = std::fs::read(&settings_file).unwrap();
+    let cinema_style = oneasr_core::subtitle::styled::preset_by_id("cinema").unwrap();
+
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    render_win(cx, handle);
+    click_win(cx, handle, "settings-edit-style");
+    render_win(cx, handle);
+
+    cx.update(|cx| {
+        let a = app.read(cx);
+        assert_eq!(a.screen, Screen::Settings);
+        assert!(a.default_style_modal_open());
+        assert_eq!(a.settings().default_style_preset, "builtin:cinema");
+        let draft = a.default_style_draft().unwrap();
+        assert_eq!(draft.style, cinema_style);
+        let default_name = draft
+            .controls
+            .preset_name_input()
+            .read(cx)
+            .value()
+            .to_string();
+        assert!(!default_name.is_empty());
+        assert!(!preset_name_taken(
+            &a.style_state().user_presets,
+            &default_name
+        ));
+    });
+    cx.update_window(handle, |_, w, _cx| {
+        w.find("default-style-modal");
+        w.find("ds-sample-box");
+    })
+    .unwrap();
+
+    emit_modal_font_size(cx, &app, 48.);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.set_default_style_toggle(StyleToggleKind::Bold, true, cx);
+        });
+    });
+    set_modal_name(cx, handle, &app, "默认压制新预设");
+    render_win(cx, handle);
+    click_win(cx, handle, "ds-confirm");
+    render_win(cx, handle);
+
+    cx.update_window(handle, |_, w, cx| {
+        let a = app.read(cx);
+        assert!(!a.default_style_modal_open());
+        assert!(
+            w.try_find("default-style-modal").is_none(),
+            "确认后弹窗卸载"
+        );
+        assert_eq!(a.screen, Screen::Settings);
+        assert_eq!(a.style_state().user_presets.presets().len(), 1);
+        let saved = &a.style_state().user_presets.presets()[0];
+        assert_eq!(saved.name, "默认压制新预设");
+        assert_eq!(saved.style.font_size, 48.);
+        assert!(saved.style.bold);
+        assert_eq!(
+            a.settings().default_style_preset,
+            format!("user:{}", saved.id)
+        );
+        assert!(a.settings_dirty(), "选用新预设只把设置页草稿标脏");
+        assert_eq!(
+            a.settings_snapshot().default_style_preset,
+            "builtin:cinema",
+            "设置快照不得在弹窗确认时提前提交"
+        );
+        assert!(!a.settings_snapshot().sound, "其它设置草稿未提前提交");
+        assert!(a.settings().sound, "其它已改设置草稿保持未提交状态");
+        assert_eq!(w.find("settings-edit-style").focused(), Some(true));
+    })
+    .unwrap();
+
+    let on_disk = oneasr_core::subtitle::presets::UserStylePresetStore::load_from(
+        &dir.join("subtitle_presets.json"),
+    );
+    assert_eq!(on_disk.0.presets().len(), 1, "预设库原子落盘到临时数据根");
+    assert_eq!(
+        std::fs::read(&settings_file).unwrap(),
+        settings_bytes_before
+    );
+}
+
+#[gpui_kit::test]
+fn default_style_modal_with_dirty_doc_never_touches_doc_or_undo(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let _guard = RemoveTempRoot(dir.clone());
+    let srt = write_srt(
+        &dir,
+        "dirty_doc.srt",
+        "1\n00:00:00,000 --> 00:00:04,000\n原始第一句\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    let (
+        s0_style,
+        before_style,
+        before_cues,
+        before_mirror,
+        inspector_open_before,
+        position_before,
+    ) = cx
+        .update_window(handle, |_, w, cx| {
+            let s0 = app.read(cx).subtitle.as_ref().unwrap().doc.style().clone();
+            app.update(cx, |app, cx| {
+                app.toggle_style_inspector(w, cx);
+                app.apply_style_preset("doc", w, cx);
+                app.go_screen(Screen::Settings, w, cx);
+            });
+            w.render_frame(cx);
+            let a = app.read(cx);
+            let doc = &a.subtitle.as_ref().unwrap().doc;
+            (
+                s0,
+                doc.style().clone(),
+                doc.cues().to_vec(),
+                a.style_state().style.clone(),
+                a.style_state().inspector_open,
+                a.style_state().position_ms,
+            )
+        })
+        .unwrap();
+    assert_ne!(before_style, s0_style, "测试前置：文档样式已被改成另一预设");
+    assert!(
+        cx.update(|cx| app.read(cx).subtitle_dirty()),
+        "文档预先处于脏态"
+    );
+    assert!(cx.update(|cx| { app.read(cx).subtitle.as_ref().unwrap().doc.can_undo() }));
+
+    click_win(cx, handle, "settings-edit-style");
+    render_win(cx, handle);
+    emit_modal_font_size(cx, &app, 77.);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.set_default_style_alignment(
+                oneasr_core::subtitle::styled::AssAlignment::TopCenter,
+                cx,
+            );
+        });
+    });
+    render_win(cx, handle);
+
+    cx.update(|cx| {
+        let a = app.read(cx);
+        assert_eq!(a.screen, Screen::Settings);
+        assert!(a.default_style_modal_open());
+        let doc = &a.subtitle.as_ref().unwrap().doc;
+        assert_eq!(doc.style(), &before_style, "弹窗调样式不得写文档样式");
+        assert_eq!(doc.cues(), before_cues.as_slice(), "弹窗调样式不得改条目");
+        assert_eq!(
+            a.style_state().style,
+            before_mirror,
+            "检查器镜像不被弹窗改动"
+        );
+        assert_eq!(a.style_state().inspector_open, inspector_open_before);
+        assert_eq!(a.style_state().position_ms, position_before);
+        assert!(a.subtitle_dirty());
+    });
+
+    click_win(cx, handle, "ds-cancel");
+    render_win(cx, handle);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.subtitle_undo(cx));
+    });
+    let after_undo = cx.update(|cx| {
+        assert!(!app.read(cx).default_style_modal_open());
+        app.read(cx).subtitle.as_ref().unwrap().doc.style().clone()
+    });
+    assert_eq!(
+        after_undo, s0_style,
+        "只撤一次即回到开弹窗前基线，撤销栈未混入弹窗草稿步骤"
+    );
+}
+
+#[gpui_kit::test]
+fn default_style_modal_cancel_and_escape_restore_focus_without_side_effects(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let _guard = RemoveTempRoot(dir.clone());
+    let srt = write_srt(
+        &dir,
+        "esc_doc.srt",
+        "1\n00:00:00,000 --> 00:00:04,000\n别动我\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            let mut store = app.style_state().user_presets.clone();
+            store
+                .add("既有", oneasr_core::subtitle::styled::AssStyle::default())
+                .unwrap();
+            store.save().unwrap();
+            app.subtitle_style.user_presets = store;
+            app.update_settings(cx, |s| s.sound = !s.sound);
+        });
+    });
+    let preset_file = dir.join("subtitle_presets.json");
+    let preset_bytes_before = std::fs::read(&preset_file).unwrap();
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        app.update(cx, |app, cx| app.go_screen(Screen::Settings, w, cx));
+        w.render_frame(cx);
+    })
+    .unwrap();
+    let settings_before = cx.update(|cx| app.read(cx).settings().clone());
+    let snapshot_before = cx.update(|cx| app.read(cx).settings_snapshot().clone());
+    let store_before = cx.update(|cx| app.read(cx).style_state().user_presets.clone());
+    let doc_style_before =
+        cx.update(|cx| app.read(cx).subtitle.as_ref().unwrap().doc.style().clone());
+    let settings_dirty_before = cx.update(|cx| app.read(cx).settings_dirty());
+
+    click_win(cx, handle, "settings-edit-style");
+    emit_modal_font_size(cx, &app, 91.);
+    set_modal_name(cx, handle, &app, "被取消的名字");
+    render_win(cx, handle);
+    click_win(cx, handle, "ds-cancel");
+    render_win(cx, handle);
+
+    cx.update_window(handle, |_, w, cx| {
+        let a = app.read(cx);
+        assert!(!a.default_style_modal_open());
+        assert!(w.try_find("default-style-modal").is_none());
+        assert_eq!(
+            w.find("settings-edit-style").focused(),
+            Some(true),
+            "取消归还焦点"
+        );
+        assert_eq!(a.style_state().user_presets, store_before);
+        assert_eq!(a.settings(), &settings_before);
+        assert_eq!(a.settings_snapshot(), &snapshot_before);
+        assert_eq!(a.settings_dirty(), settings_dirty_before);
+        assert_eq!(a.subtitle.as_ref().unwrap().doc.style(), &doc_style_before);
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(&preset_file).unwrap(), preset_bytes_before);
+
+    // Esc 取消同样不提交，且下次打开是全新草稿而非取消前的残留值。
+    click_win(cx, handle, "settings-edit-style");
+    render_win(cx, handle);
+    cx.update(|cx| {
+        let a = app.read(cx);
+        let draft = a.default_style_draft().unwrap();
+        assert_ne!(draft.style.font_size, 91.);
+        assert_ne!(
+            draft.controls.preset_name_input().read(cx).value().as_ref(),
+            "被取消的名字"
+        );
+    });
+    emit_modal_font_size(cx, &app, 93.);
+    cx.update_window(handle, |_, w, cx| {
+        use gpui_kit::Focusable as _;
+        let input = app
+            .read(cx)
+            .default_style_draft()
+            .unwrap()
+            .controls
+            .preset_name_input()
+            .clone();
+        input.read(cx).focus_handle(cx).focus(w, cx);
+    })
+    .unwrap();
+    press_win(cx, handle, "escape");
+    render_win(cx, handle);
+
+    cx.update_window(handle, |_, w, cx| {
+        let a = app.read(cx);
+        assert!(!a.default_style_modal_open());
+        assert!(w.try_find("default-style-modal").is_none());
+        assert_eq!(
+            w.find("settings-edit-style").focused(),
+            Some(true),
+            "Esc 归还焦点"
+        );
+        assert_eq!(a.style_state().user_presets, store_before);
+        assert_eq!(a.settings(), &settings_before);
+        assert_eq!(a.settings_snapshot(), &snapshot_before);
+        assert_eq!(a.subtitle.as_ref().unwrap().doc.style(), &doc_style_before);
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(&preset_file).unwrap(), preset_bytes_before);
+}
+
+#[gpui_kit::test]
+fn default_style_modal_validates_names_and_keeps_draft_on_write_failure(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let _guard = RemoveTempRoot(dir.clone());
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            let mut store = app.style_state().user_presets.clone();
+            store
+                .add(
+                    "已有名字",
+                    oneasr_core::subtitle::styled::AssStyle::default(),
+                )
+                .unwrap();
+            store.save().unwrap();
+            app.subtitle_style.user_presets = store;
+            app.screen = Screen::Settings;
+            app.settings_save(cx);
+        });
+    });
+    let store_before = cx.update(|cx| app.read(cx).style_state().user_presets.clone());
+    let preset_path = oneasr_core::paths::subtitle_presets_path();
+    assert_eq!(preset_path, dir.join("subtitle_presets.json"));
+
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    render_win(cx, handle);
+    click_win(cx, handle, "settings-edit-style");
+    let lang = cx.update(|cx| app.read(cx).ui_lang());
+
+    for (input_name, expected) in [
+        (
+            "   ".to_owned(),
+            crate::i18n::L::SE_PRESET_NAME_EMPTY.get(lang).to_owned(),
+        ),
+        (
+            " 已有名字 ".to_owned(),
+            crate::i18n::L::DS_ERROR_NAME_DUPLICATE.get(lang).to_owned(),
+        ),
+        (
+            "字".repeat(41),
+            crate::i18n::ds_preset_name_too_long_in(lang, 40),
+        ),
+    ] {
+        set_modal_name(cx, handle, &app, &input_name);
+        render_win(cx, handle);
+        click_win(cx, handle, "ds-confirm");
+        render_win(cx, handle);
+        cx.update_window(handle, |_, w, cx| {
+            assert!(app.read(cx).default_style_modal_open());
+            assert_eq!(w.find("ds-error").label(), Some(expected.as_str()));
+        })
+        .unwrap();
+        assert_eq!(
+            cx.update(|cx| app.read(cx).style_state().user_presets.clone()),
+            store_before
+        );
+    }
+
+    // 目标路径被同名目录占住 -> write_atomic 原子替换必失败（跨平台稳定复现，不靠 chmod）。
+    set_modal_name(cx, handle, &app, "写入会失败");
+    emit_modal_font_size(cx, &app, 44.);
+    std::fs::remove_file(&preset_path).unwrap();
+    std::fs::create_dir(&preset_path).unwrap();
+    let settings_before = cx.update(|cx| app.read(cx).settings().clone());
+    let snapshot_before = cx.update(|cx| app.read(cx).settings_snapshot().clone());
+    let dirty_before = cx.update(|cx| app.read(cx).settings_dirty());
+    render_win(cx, handle);
+    click_win(cx, handle, "ds-confirm");
+    render_win(cx, handle);
+
+    cx.update_window(handle, |_, w, cx| {
+        let a = app.read(cx);
+        assert!(a.default_style_modal_open(), "写入失败保留弹窗");
+        assert!(w.try_find("default-style-modal").is_some());
+        let draft = a.default_style_draft().unwrap();
+        assert_eq!(
+            draft.controls.preset_name_input().read(cx).value(),
+            "写入会失败"
+        );
+        assert_eq!(draft.style.font_size, 44., "已调样式保留供重试");
+        assert_eq!(a.style_state().user_presets, store_before);
+        assert_eq!(a.settings(), &settings_before);
+        assert_eq!(a.settings_snapshot(), &snapshot_before);
+        assert_eq!(a.settings_dirty(), dirty_before);
+        let err_snap = w.find("ds-error");
+        let label = err_snap.label().unwrap_or("");
+        assert!(
+            label.starts_with(crate::i18n::L::SE_PRESET_SAVE_FAILED.get(lang)),
+            "展示写入失败原因：{label}"
+        );
+    })
+    .unwrap();
+
+    // 冲突解除后直接重试同一草稿成功。
+    std::fs::remove_dir_all(&preset_path).unwrap();
+    click_win(cx, handle, "ds-confirm");
+    render_win(cx, handle);
+    cx.update(|cx| {
+        let a = app.read(cx);
+        assert!(!a.default_style_modal_open());
+        assert_eq!(a.style_state().user_presets.presets().len(), 2);
+        assert!(
+            a.style_state()
+                .user_presets
+                .presets()
+                .iter()
+                .any(|p| p.name == "写入会失败" && p.style.font_size == 44.)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn default_style_modal_pick_discard_and_deleted_preset_fallback(cx: &mut TestAppContext) {
+    use oneasr_core::subtitle::presets::DEFAULT_STYLE_PRESET_ID;
+
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let _guard = RemoveTempRoot(dir.clone());
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::Settings;
+            app.settings_save(cx);
+        });
+    });
+    assert_eq!(
+        cx.update(|cx| app.read(cx).settings().default_style_preset.clone()),
+        DEFAULT_STYLE_PRESET_ID
+    );
+
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    render_win(cx, handle);
+    click_win(cx, handle, "settings-edit-style");
+    set_modal_name(cx, handle, &app, "设置页选用我");
+    render_win(cx, handle);
+    click_win(cx, handle, "ds-confirm");
+    render_win(cx, handle);
+
+    let user_ref = cx.update(|cx| app.read(cx).settings().default_style_preset.clone());
+    assert!(user_ref.starts_with("user:"));
+    assert_eq!(
+        cx.update(|cx| app.read(cx).default_style_preset_resolved().1),
+        "设置页选用我"
+    );
+    assert!(cx.update(|cx| app.read(cx).settings_dirty()));
+
+    click_win(cx, handle, "settings-discard");
+    render_win(cx, handle);
+    assert_eq!(
+        cx.update(|cx| app.read(cx).settings().default_style_preset.clone()),
+        DEFAULT_STYLE_PRESET_ID,
+        "设置页放弃还原 default_style_preset"
+    );
+    assert!(!cx.update(|cx| app.read(cx).settings_dirty()));
+    assert_eq!(
+        cx.update(|cx| app.read(cx).style_state().user_presets.presets().len()),
+        1
+    );
+
+    // 再选该自定义预设并保存为设置基线后，打开弹窗应从其样式复制；删除它回退 classic。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| s.default_style_preset = user_ref.clone());
+            app.settings_save(cx);
+        });
+    });
+    render_win(cx, handle);
+    click_win(cx, handle, "settings-edit-style");
+    render_win(cx, handle);
+    let new_id = user_ref.trim_start_matches("user:").to_owned();
+    cx.update(|cx| {
+        let draft = app.read(cx).default_style_draft().unwrap();
+        assert_eq!(draft.source_name, "设置页选用我");
+        assert_eq!(
+            &draft.style,
+            &app.read(cx)
+                .style_state()
+                .user_presets
+                .get(&new_id)
+                .unwrap()
+                .style
+        );
+    });
+    click_win(cx, handle, "ds-cancel");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.delete_user_style_preset(&new_id, cx));
+        assert_eq!(
+            app.read(cx).settings().default_style_preset,
+            DEFAULT_STYLE_PRESET_ID
+        );
+        assert_eq!(
+            app.read(cx).settings_snapshot().default_style_preset,
+            DEFAULT_STYLE_PRESET_ID
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn default_style_modal_ctrl_s_and_close_guard_do_not_save_background(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let _guard = RemoveTempRoot(dir.clone());
+    let srt = write_srt(
+        &dir,
+        "ctrl_s_doc.srt",
+        "1\n00:00:00,000 --> 00:00:04,000\n别保存我\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt.clone()), cx);
+            app.settings_save(cx);
+            app.screen = Screen::Settings;
+        });
+    });
+
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    render_win(cx, handle);
+    // 前半：背景全干净时，弹窗草稿本身不算后台未保存项，close_guard 仍为 None。
+    click_win(cx, handle, "settings-edit-style");
+    emit_modal_font_size(cx, &app, 66.);
+    set_modal_name(cx, handle, &app, "草稿不触发退出保护");
+    render_win(cx, handle);
+    assert!(cx.update(|cx| app.read(cx).close_guard().is_none()));
+    press_win(cx, handle, "escape");
+    render_win(cx, handle);
+    assert!(!cx.update(|cx| app.read(cx).default_style_modal_open()));
+    assert!(!cx.update(|cx| app.read(cx).settings_dirty()));
+    assert!(!cx.update(|cx| app.read(cx).subtitle_dirty()));
+
+    // 后半：把设置草稿和字幕文档都弄脏，Modal 打开时 Ctrl+S 不准保存任何一边。
+    cx.update_window(handle, |_, w, cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| s.sound = !s.sound);
+            app.apply_style_preset("doc", w, cx);
+        });
+    })
+    .unwrap();
+    render_win(cx, handle);
+    assert!(cx.update(|cx| app.read(cx).settings_dirty() && app.read(cx).subtitle_dirty()));
+    let guard_before = cx.update(|cx| {
+        app.read(cx)
+            .close_guard()
+            .map(|c| (c.title, c.body, c.primary))
+            .expect("有后台脏项时 close_guard 给确认框")
+    });
+    let settings_file = dir.join("settings.json");
+    let settings_bytes_before = std::fs::read(&settings_file).unwrap();
+    let srt_bytes_before = std::fs::read(&srt).unwrap();
+    let snapshot_before = cx.update(|cx| app.read(cx).settings_snapshot().clone());
+    let doc_style_before =
+        cx.update(|cx| app.read(cx).subtitle.as_ref().unwrap().doc.style().clone());
+
+    click_win(cx, handle, "settings-edit-style");
+    emit_modal_font_size(cx, &app, 52.);
+    set_modal_name(cx, handle, &app, "不该保存的名字");
+    render_win(cx, handle);
+
+    let chord = if cfg!(target_os = "macos") {
+        "cmd-s"
+    } else {
+        "ctrl-s"
+    };
+    press_win(cx, handle, chord);
+    cx.update(|cx| app.update(cx, |app, cx| app.save_shortcut(cx)));
+    render_win(cx, handle);
+
+    cx.update_window(handle, |_, w, cx| {
+        let a = app.read(cx);
+        assert!(a.default_style_modal_open(), "Ctrl+S 后弹窗仍在");
+        assert_eq!(
+            w.find("ds-error").label(),
+            Some(crate::i18n::L::DS_CTRL_S_HINT.get(a.ui_lang()))
+        );
+        assert_eq!(
+            a.style_state().user_presets.presets().len(),
+            0,
+            "预设库未写入"
+        );
+        assert!(a.settings_dirty() && a.subtitle_dirty(), "后台脏态未被清掉");
+        assert_eq!(a.settings_snapshot(), &snapshot_before);
+        assert_eq!(a.subtitle.as_ref().unwrap().doc.style(), &doc_style_before);
+        assert_eq!(
+            a.close_guard().map(|c| (c.title, c.body, c.primary)),
+            Some(guard_before),
+            "close_guard 只看后台未保存项，不受弹窗草稿干扰"
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        std::fs::read(&settings_file).unwrap(),
+        settings_bytes_before
+    );
+    assert_eq!(std::fs::read(&srt).unwrap(), srt_bytes_before);
 }

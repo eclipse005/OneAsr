@@ -6,10 +6,10 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, Bu
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, Element, ElementId, GlobalElementId, Hitbox, Hsla,
-    InspectorElementId, InteractiveElement, Interactivity, IntoElement, LayoutId, MouseButton,
-    ParentElement, Pixels, RenderOnce, Rgba, SharedString, StyleRefinement, Styled, Window, px,
-    transparent_black,
+    AnyElement, App, Bounds, ClickEvent, Element, ElementId, FocusHandle, GlobalElementId, Hitbox,
+    Hsla, InspectorElementId, InteractiveElement, Interactivity, IntoElement, LayoutId,
+    MouseButton, ParentElement, Pixels, RenderOnce, Rgba, SharedString, StyleRefinement, Styled,
+    Window, px, transparent_black,
 };
 
 use crate::design::{ink, motion};
@@ -373,6 +373,7 @@ impl OneAsrButton {
     delegate!(rounded(value: impl Into<ButtonRounded>));
     delegate!(aria_expanded(value: bool));
     delegate!(toggled(value: bool));
+    delegate!(track_focus(value: &FocusHandle));
     pub(crate) fn icon(mut self, value: impl Into<Icon>) -> Self {
         self.inner = self.inner.icon(value.into());
         self

@@ -933,8 +933,26 @@ pub mod L {
     pub const S_DEFAULT_STYLE: Str = Str::new("默认字幕样式", "Default subtitle style");
     pub const S_EDIT_STYLE: Str = Str::new("编辑", "Edit");
     pub const S_EDIT_STYLE_TIP: Str = Str::new(
-        "在字幕编辑器中编辑或新建样式",
-        "Edit or create styles in Subtitle Editor",
+        "在弹窗中另存新预设并设为默认字幕样式",
+        "Save a new custom preset as the default subtitle style",
+    );
+    pub const DS_MODAL_TITLE: Str = Str::new("编辑默认字幕样式", "Edit default subtitle style");
+    pub const DS_MODAL_HINT: Str = Str::new(
+        "会另存为新自定义预设，并选为默认压制样式；需在偏好设置点「保存」后生效。不会修改当前打开的字幕。",
+        "Saves as a new custom preset and selects it as the default burn style; click Save in Preferences to apply it. Open subtitles are not changed.",
+    );
+    pub const DS_SOURCE_LABEL: Str = Str::new("来源预设", "Source preset");
+    pub const DS_NEW_NAME_LABEL: Str = Str::new("新预设名称", "New preset name");
+    pub const DS_CONFIRM: Str = Str::new("另存为预设并选用", "Save as preset and use");
+    pub const DS_COPY_SUFFIX: Str = Str::new(" 副本", " Copy");
+    pub const DS_SAMPLE_TEXT: Str = Str::new("样例字幕：清晰可读", "Sample subtitle text");
+    pub const DS_ERROR_NAME_DUPLICATE: Str = Str::new(
+        "已存在同名预设，请换一个名称",
+        "A preset with this name already exists",
+    );
+    pub const DS_CTRL_S_HINT: Str = Str::new(
+        "弹窗打开时 Ctrl+S 不保存后台设置或字幕，请点「另存为预设并选用」。",
+        "Ctrl+S does not save background settings or subtitles while this dialog is open. Use \"Save as preset and use\".",
     );
     pub const S_STYLE_BUILTIN: Str = Str::new("内置样式", "Built-in");
     pub const S_BURN_UNAVAILABLE: Str = Str::new(
@@ -2748,6 +2766,20 @@ pub fn se_burn_code(code: &str) -> &'static str {
         "output-is-source" => t(L::SE_BURN_IS_SOURCE),
         "output-dir-missing" => t(L::SE_BURN_NO_DIR),
         _ => t(L::SE_BURN_FAILED),
+    }
+}
+
+pub fn ds_preset_name_too_long_in(lang: UiLang, max: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("预设名称不能超过 {max} 个字符"),
+        UiLang::En => format!("Preset name must be {max} characters or fewer"),
+    }
+}
+
+pub fn ds_preset_save_failed_in(lang: UiLang, detail: &str) -> String {
+    match lang {
+        UiLang::Zh => format!("{}：{detail}", L::SE_PRESET_SAVE_FAILED.get(lang)),
+        UiLang::En => format!("{}: {detail}", L::SE_PRESET_SAVE_FAILED.get(lang)),
     }
 }
 

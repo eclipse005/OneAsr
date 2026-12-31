@@ -321,11 +321,16 @@ pub(crate) struct OneAsrApp {
     pub(crate) match_scroll: VirtualListScrollHandle,
     pub(crate) subtitle_focus: FocusHandle,
     pub(crate) settings_scroll: ScrollHandle,
+    /// 设置页「默认字幕样式 → 编辑」按钮的焦点句柄：弹窗关闭后归还给它。
+    pub(crate) settings_style_edit_focus: FocusHandle,
     pub(crate) models_scroll: ScrollHandle,
     pub(crate) stats_scroll: ScrollHandle,
     pub(crate) subtitle_scroll: VirtualListScrollHandle,
     pub(crate) subtitle: Option<subtitle_edit::SubtitleDocState>,
     pub(crate) subtitle_style: subtitle_style::SubtitleStyleState,
+    /// 设置页「默认字幕样式」独立编辑弹窗：open 驱动 Presence 开合，draft 在退场期间保留绘制。
+    pub(crate) default_style_modal_open: bool,
+    pub(crate) default_style_draft: Option<subtitle_style::DefaultStyleDraft>,
     pub(crate) subtitle_edit: Option<subtitle_edit::SubtitleEditState>,
     subtitle_edit_subs: Vec<Subscription>,
     /// 活动编辑输入是否偏离条目原文（还没回车也算未保存）；由输入的
@@ -574,11 +579,14 @@ impl OneAsrApp {
             match_scroll: VirtualListScrollHandle::new(),
             subtitle_focus: cx.focus_handle(),
             settings_scroll: ScrollHandle::new(),
+            settings_style_edit_focus: cx.focus_handle(),
             models_scroll: ScrollHandle::new(),
             stats_scroll: ScrollHandle::new(),
             subtitle_scroll: VirtualListScrollHandle::new(),
             subtitle: None,
             subtitle_style,
+            default_style_modal_open: false,
+            default_style_draft: None,
             subtitle_edit: None,
             subtitle_edit_subs: Vec::new(),
             subtitle_edit_dirty: false,
@@ -1447,6 +1455,9 @@ impl OneAsrApp {
     }
 
     pub(crate) fn dismiss_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_default_style_modal(window, cx) {
+            return;
+        }
         self.score_tip_close(cx);
         if self.close_shortcut_sheet(cx) {
             return;
@@ -1684,6 +1695,11 @@ impl OneAsrApp {
     }
 
     fn save_shortcut_inner(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        // 默认样式弹窗在最上层时，Ctrl+S 不提交后台设置草稿或后台脏字幕，也不碰行内未提交编辑。
+        if self.default_style_modal_open {
+            self.hint_default_style_ctrl_s(cx);
+            return;
+        }
         // 同步刷新未回车输入的 dirty 标记（Change 事件正常已维护，
         // 这里兜底任何未发事件的输入变化），再走统一保存。
         self.refresh_subtitle_edit_dirty(cx);

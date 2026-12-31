@@ -13,6 +13,7 @@ use crate::keymap::{self, ShortcutHandler, ShortcutScope};
 
 pub mod btn;
 pub mod chrome;
+pub(crate) mod default_style_modal;
 pub(crate) mod flags;
 pub mod history;
 pub mod hotwords;
@@ -394,26 +395,45 @@ impl Render for OneAsrApp {
                 }
                 this.select_all_rows(cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &crate::StartSelectedRow, _, cx| this.start_selected_row(cx)),
-            )
+            .on_action(cx.listener(|this, _: &crate::StartSelectedRow, _, cx| {
+                if !this.default_style_modal_open() {
+                    this.start_selected_row(cx);
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &crate::DeleteSelectedRow, window, cx| {
-                    if this.screen == Screen::SubtitleEdit
-                        && this.subtitle_text_input_focused(window, cx)
+                    if this.default_style_modal_open()
+                        || (this.screen == Screen::SubtitleEdit
+                            && this.subtitle_text_input_focused(window, cx))
                     {
                         return;
                     }
                     this.delete_selected_row(window, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &crate::AddMedia, _, cx| this.pick_files(cx)))
-            .on_action(cx.listener(|this, _: &crate::StartAllRows, _, cx| this.start_all(cx)))
+            .on_action(cx.listener(|this, _: &crate::AddMedia, _, cx| {
+                if !this.default_style_modal_open() {
+                    this.pick_files(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::StartAllRows, _, cx| {
+                if !this.default_style_modal_open() {
+                    this.start_all(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &crate::SaveDirty, window, cx| {
                 this.save_shortcut_in(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &crate::UndoLast, _, cx| this.undo_last(cx)))
-            .on_action(cx.listener(|this, _: &crate::RedoLast, _, cx| this.redo_last(cx)))
+            .on_action(cx.listener(|this, _: &crate::UndoLast, _, cx| {
+                if !this.default_style_modal_open() {
+                    this.undo_last(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::RedoLast, _, cx| {
+                if !this.default_style_modal_open() {
+                    this.redo_last(cx);
+                }
+            }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 handle_global_key(this, ev, window, cx);
             }))
@@ -499,6 +519,7 @@ impl Render for OneAsrApp {
             })
             .child(fps_overlay(window, cx))
             .child(shortcuts::layer(self, window, cx))
+            .child(default_style_modal::layer(self, window, cx))
             .children(menu::layer(window, cx))
             .into_any_element()
     }
@@ -510,7 +531,7 @@ fn handle_global_key(
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) {
-    if window.has_active_dialog(cx) {
+    if window.has_active_dialog(cx) || this.default_style_modal_open() {
         return;
     }
     let key = &ev.keystroke;

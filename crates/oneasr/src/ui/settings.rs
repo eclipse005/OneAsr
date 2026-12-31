@@ -1194,6 +1194,7 @@ fn default_style_row(app: &OneAsrApp, ink: &Ink, s: &Settings, cx: &mut Context<
                         .child(
                             btn::secondary("settings-edit-style")
                                 .small()
+                                .track_focus(&app.settings_style_edit_focus)
                                 .label(t(L::S_EDIT_STYLE))
                                 .tooltip(t(L::S_EDIT_STYLE_TIP))
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
