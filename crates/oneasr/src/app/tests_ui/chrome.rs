@@ -993,7 +993,10 @@ fn status_bar_shows_queue_summary_on_queue_screen(cx: &mut TestAppContext) {
         });
     });
     assert_eq!(cx.update(|cx| app.read(cx).tasks().len()), 1);
-    let expected = cx.update(|cx| app.read(cx).queue_summary());
+    let expected = cx.update(|cx| {
+        app.read(cx)
+            .queue_summary(crate::app::task::TaskPageKind::Auto)
+    });
     assert!(expected.contains("1") && !expected.is_empty(), "汇总非空");
 
     let handle = open_sized_window(cx, &app, 1200.0, 800.0);
@@ -3081,4 +3084,370 @@ fn ctrl_z_scope_only_undoes_queue_on_queue_and_transcript_but_button_always_work
             );
         });
     }
+}
+
+#[gpui_kit::test]
+fn status_bar_context_summary_scopes_to_page_and_keeps_batch_progress_at_min_window(
+    cx: &mut TestAppContext,
+) {
+    use crate::app::task::{TaskPageKind, TaskStatus};
+    use crate::i18n::{L, history_filter_summary_in};
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::i18n::UiLang;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let mut paths = Vec::new();
+    for name in [
+        "ctx-a0.wav",
+        "ctx-a1.wav",
+        "ctx-a2.wav",
+        "ctx-s0.wav",
+        "ctx-s1.wav",
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, b"stub").unwrap();
+        paths.push(path);
+    }
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.add_paths(paths, cx);
+            app.notice = None;
+            let ids: Vec<String> = app.tasks().iter().map(|t| t.id.clone()).collect();
+            assert_eq!(ids.len(), 5);
+            for (i, id) in ids.iter().enumerate() {
+                let task = app.queue.find_task_mut(id).unwrap();
+                task.page = if i < 3 {
+                    TaskPageKind::Auto
+                } else {
+                    TaskPageKind::Script
+                };
+                task.status = match i {
+                    0 => TaskStatus::Pending,
+                    1 => TaskStatus::Queued,
+                    2 => TaskStatus::Error,
+                    3 => TaskStatus::Pending, // 未挂文稿的 Script 行
+                    _ => TaskStatus::Done,
+                };
+            }
+            app.queue.find_task_mut(&ids[2]).unwrap().error = Some("decode failed".into());
+            app.screen = Screen::Queue;
+            cx.notify();
+        });
+    });
+
+    let lang = cx.update(|cx| app.read(cx).ui_lang());
+    let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+    let status_label = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("status-message")
+                .and_then(|el| el.label().map(str::to_owned))
+        })
+        .expect("render status bar")
+    };
+
+    let expected_auto = cx.update(|cx| app.read(cx).queue_summary(TaskPageKind::Auto));
+    assert_eq!(status_label(cx).as_deref(), Some(expected_auto.as_str()));
+    match lang {
+        UiLang::Zh => {
+            assert!(expected_auto.starts_with("3 个任务"), "{expected_auto}");
+            for part in ["1 待处理", "1 排队中", "1 失败"] {
+                assert!(
+                    expected_auto.contains(part),
+                    "摘要缺 {part}：{expected_auto}"
+                );
+            }
+        }
+        UiLang::En => {
+            assert!(expected_auto.starts_with("3 tasks"), "{expected_auto}");
+            for part in ["1 pending", "1 queued", "1 failed"] {
+                assert!(
+                    expected_auto.contains(part),
+                    "summary missing {part}: {expected_auto}"
+                );
+            }
+        }
+    }
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = Screen::Transcript;
+            cx.notify();
+        });
+    });
+    let expected_script = cx.update(|cx| app.read(cx).queue_summary(TaskPageKind::Script));
+    assert_eq!(status_label(cx).as_deref(), Some(expected_script.as_str()));
+    match lang {
+        UiLang::Zh => assert!(
+            expected_script.starts_with("2 个任务"),
+            "未挂文稿的 Script 行要计入：{expected_script}"
+        ),
+        UiLang::En => assert!(
+            expected_script.starts_with("2 tasks"),
+            "unpaired Script row counts: {expected_script}"
+        ),
+    }
+
+    // 单页为空时显示该页空提示，而不是另一页或全表的汇总。
+    let script_ids: Vec<String> = cx.update(|cx| {
+        app.read(cx)
+            .tasks()
+            .iter()
+            .filter(|t| t.page_kind() == TaskPageKind::Script)
+            .map(|t| t.id.clone())
+            .collect()
+    });
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            for id in &script_ids {
+                app.queue.find_task_mut(id).unwrap().page = TaskPageKind::Auto;
+            }
+            app.screen = Screen::Transcript;
+            cx.notify();
+        });
+    });
+    assert_eq!(status_label(cx).as_deref(), Some(L::MATCH_EMPTY.get(lang)));
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            for id in &script_ids {
+                app.queue.find_task_mut(id).unwrap().page = TaskPageKind::Script;
+            }
+            cx.notify();
+        });
+    });
+
+    // 历史页底栏显示过滤后历史计数（此处历史为空 => 0 条），不是队列汇总。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.screen = Screen::History;
+            app.ensure_history_search(window, cx);
+            app.notice = None;
+            cx.notify();
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(
+        status_label(cx).as_deref(),
+        Some(history_filter_summary_in(lang, 0, 0).as_str())
+    );
+
+    // 其他页面不摆无关队列摘要。
+    for screen in [
+        Screen::Hotwords,
+        Screen::Stats,
+        Screen::Models,
+        Screen::Settings,
+    ] {
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.screen = screen;
+                app.notice = None;
+                cx.notify();
+            });
+        });
+        assert!(
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("status-message").is_none()
+            })
+            .unwrap(),
+            "{screen:?} 不应显示队列待处理摘要"
+        );
+    }
+
+    // 最小窗口 880px：长一点的队列汇总 + 排队/失败明细也不能挤掉左侧引擎入口。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = Screen::Queue;
+            cx.notify();
+        });
+    });
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(880.0), gpui_kit::px(560.0)),
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let chip = window.find("engine-chip-asr").bounds();
+        let summary = window.find("status-message").bounds();
+        assert!(
+            f32::from(chip.size.width) > 40.0,
+            "引擎芯片不能被压没：{chip:?}"
+        );
+        assert!(
+            f32::from(chip.origin.x) + f32::from(chip.size.width)
+                <= f32::from(summary.origin.x) + 1.0,
+            "引擎芯片与右侧摘要重叠：chip={chip:?} summary={summary:?}"
+        );
+    })
+    .unwrap();
+
+    // 非任务页在任务运行中仍保留全局批次进度条与阶段提示。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = Screen::Hotwords;
+            let id = app
+                .tasks()
+                .iter()
+                .find(|t| t.page_kind() == TaskPageKind::Auto)
+                .unwrap()
+                .id
+                .clone();
+            app.queue.find_task_mut(&id).unwrap().status = TaskStatus::Processing;
+            app.runner.set_test_progress(&id, Some(0.5));
+            app.notice = None;
+            cx.notify();
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("status-run").is_some(),
+            "其他页运行中也必须保留批次进度"
+        );
+        assert!(
+            window.try_find("status-run-progress").is_some(),
+            "进度条必须保留"
+        );
+        let run = window.find("status-run");
+        assert!(run.label().is_some_and(|s| !s.is_empty()));
+        let chip = window.find("engine-chip-asr").bounds();
+        let rb = run.bounds();
+        assert!(
+            f32::from(rb.origin.x) + f32::from(rb.size.width) <= 880.5,
+            "运行进度不能溢出 880px 窗口：{rb:?}"
+        );
+        assert!(
+            f32::from(rb.origin.x) >= f32::from(chip.origin.x) + f32::from(chip.size.width) - 1.0,
+            "运行进度不能压住引擎入口：chip={chip:?} run={rb:?}"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_edit_dirty_only_here_shows_status_without_go_button(cx: &mut TestAppContext) {
+    use crate::app::subtitle_edit::SubtitleOpenRequest;
+    use crate::i18n::se_dirty_status_in;
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::i18n::UiLang;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = dir.join("sample.srt");
+    std::fs::write(
+        &srt,
+        "1\n00:00:00,000 --> 00:00:01,000\n第一句\n\n2\n00:00:01,000 --> 00:00:02,000\n第二句\n",
+    )
+    .unwrap();
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.load_subtitle(SubtitleOpenRequest::External(srt.clone()), cx);
+            app.subtitle
+                .as_mut()
+                .unwrap()
+                .doc
+                .set_texts(&[(0, "改过的字幕".to_owned())]);
+            app.screen = Screen::SubtitleEdit;
+            app.notice = None;
+            cx.notify();
+        });
+    });
+
+    let title = cx.update(|cx| app.read(cx).subtitle_state().unwrap().title.clone());
+    assert!(cx.update(|cx| app.read(cx).only_current_subtitle_dirty()));
+
+    // 不在字幕页时底栏给出统一状态句，中英文都不带「的字幕」粘连。
+    let hint = cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.screen = Screen::Queue;
+            (
+                app.dirty_hint_text(UiLang::Zh),
+                app.dirty_hint_text(UiLang::En),
+            )
+        })
+    });
+    assert_eq!(
+        hint.0.as_deref(),
+        Some(format!("字幕：{title} 未保存").as_str())
+    );
+    assert_eq!(
+        hint.1.as_deref(),
+        Some(format!("Subtitle: {title} unsaved").as_str())
+    );
+    assert!(!hint.0.as_deref().unwrap().contains("的字幕"));
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = Screen::SubtitleEdit;
+            app.notice = None;
+            cx.notify();
+        });
+    });
+    let lang = cx.update(|cx| app.read(cx).ui_lang());
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("status-unsaved").is_some(),
+            "字幕页应保留未保存状态提示"
+        );
+        assert!(
+            window.try_find("status-unsaved-go").is_none(),
+            "已在当前字幕页且只有当前字幕脏时不能再摆原地打转的「去处理」"
+        );
+        let label = window.find("status-unsaved").label().map(str::to_owned);
+        assert_eq!(
+            label.as_deref(),
+            Some(se_dirty_status_in(lang, &title).as_str())
+        );
+        assert_eq!(
+            label.as_deref(),
+            window.find("status-unsaved").label(),
+            "可达名称与提示一致"
+        );
+    })
+    .unwrap();
+
+    // 若同时还有别处未保存（如设置），点击可跳到别处，按钮仍保留。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.settings.mutate(|s| s.sound = !s.sound);
+            app.notice = None;
+            cx.notify();
+        });
+    });
+    assert!(!cx.update(|cx| app.read(cx).only_current_subtitle_dirty()));
+    let confirm_body = cx.update(|cx| app.read(cx).close_guard().unwrap().body.clone());
+    assert!(
+        confirm_body.contains(&title),
+        "关闭确认要列出脏字幕对象：{confirm_body}"
+    );
+    assert!(
+        !confirm_body.contains("的字幕"),
+        "关闭确认对象名不能出现「的字幕」：{confirm_body}"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("status-unsaved-go").is_some(),
+            "另有未保存目标时去处理能跳走"
+        );
+    })
+    .unwrap();
 }

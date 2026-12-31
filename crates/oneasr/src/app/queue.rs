@@ -15,7 +15,35 @@ use crate::app::task::{Task, TaskPageKind, TaskStatus, accept_input_path};
 use crate::app::{Notice, NoticeKind, OneAsrApp};
 use crate::i18n::L;
 use crate::ui::Screen;
+use oneasr_core::i18n::UiLang;
 use oneasr_core::task::QueuePageKind;
+
+/// 单页任务汇总计数：五种状态全部独立计数，保证各分项之和恒等于 total。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PageTaskSummary {
+    pub(crate) total: usize,
+    pub(crate) pending: usize,
+    pub(crate) queued: usize,
+    pub(crate) running: usize,
+    pub(crate) done: usize,
+    pub(crate) error: usize,
+}
+
+/// 按页过滤的纯汇总：只统计 `task.page_kind() == page` 的任务（含文稿页未挂文稿的行）。
+pub(crate) fn summarize_page_tasks(tasks: &[Task], page: TaskPageKind) -> PageTaskSummary {
+    let mut summary = PageTaskSummary::default();
+    for task in tasks.iter().filter(|t| t.page_kind() == page) {
+        summary.total += 1;
+        match task.status {
+            TaskStatus::Pending => summary.pending += 1,
+            TaskStatus::Queued => summary.queued += 1,
+            TaskStatus::Processing => summary.running += 1,
+            TaskStatus::Done => summary.done += 1,
+            TaskStatus::Error => summary.error += 1,
+        }
+    }
+    summary
+}
 
 pub(crate) const UNDO_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 pub(crate) const CLEAR_CONFIRM_WINDOW: std::time::Duration = std::time::Duration::from_secs(4);
@@ -1618,26 +1646,16 @@ impl QueueState {
         Some(view_ix)
     }
 
-    pub(crate) fn summary(&self) -> String {
-        if self.tasks.is_empty() {
-            return crate::i18n::t(L::QUEUE_EMPTY).into();
+    pub(crate) fn summary(&self, page: TaskPageKind, lang: UiLang) -> String {
+        let summary = summarize_page_tasks(&self.tasks, page);
+        if summary.total == 0 {
+            return match page {
+                TaskPageKind::Auto if self.tasks.is_empty() => L::QUEUE_EMPTY.get(lang).to_owned(),
+                TaskPageKind::Auto => L::QUEUE_EMPTY_AUTO_ONLY.get(lang).to_owned(),
+                TaskPageKind::Script => L::MATCH_EMPTY.get(lang).to_owned(),
+            };
         }
-        let pending = self
-            .tasks
-            .iter()
-            .filter(|t| t.status == TaskStatus::Pending)
-            .count();
-        let running = self
-            .tasks
-            .iter()
-            .filter(|t| t.status == TaskStatus::Processing)
-            .count();
-        let done = self
-            .tasks
-            .iter()
-            .filter(|t| t.status == TaskStatus::Done)
-            .count();
-        crate::i18n::queue_summary(self.tasks.len(), pending, running, done)
+        crate::i18n::queue_summary_in(lang, &summary)
     }
 
     pub(crate) fn set_language(
@@ -2245,8 +2263,8 @@ impl OneAsrApp {
         self.remove_task(&id, cx);
     }
 
-    pub fn queue_summary(&self) -> String {
-        self.queue.summary()
+    pub fn queue_summary(&self, page: TaskPageKind) -> String {
+        self.queue.summary(page, self.ui_lang())
     }
 
     pub(crate) fn set_language(&mut self, id: &str, lang: &str, cx: &mut Context<Self>) {
@@ -2307,6 +2325,145 @@ impl OneAsrApp {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn page_summary_filters_by_page_and_counts_queued_and_error() {
+        let mut a_pending = task("a-pending.wav");
+        a_pending.page = TaskPageKind::Auto;
+        a_pending.status = TaskStatus::Pending;
+        let mut a_queued = task("a-queued.wav");
+        a_queued.page = TaskPageKind::Auto;
+        a_queued.status = TaskStatus::Queued;
+        let mut a_error = task("a-error.wav");
+        a_error.page = TaskPageKind::Auto;
+        a_error.status = TaskStatus::Error;
+
+        let mut s_attached = task("s-attached.wav");
+        s_attached.page = TaskPageKind::Script;
+        s_attached.status = TaskStatus::Done;
+        // 文稿页未挂文稿的行也算文稿页任务，必须计入 Script 汇总。
+        let mut s_unpaired = task("s-unpaired.wav");
+        s_unpaired.page = TaskPageKind::Script;
+        s_unpaired.status = TaskStatus::Pending;
+
+        let queue = QueueState {
+            tasks: vec![
+                a_pending.clone(),
+                a_queued.clone(),
+                a_error.clone(),
+                s_attached,
+                s_unpaired,
+            ],
+            ..Default::default()
+        };
+        let auto = super::summarize_page_tasks(&queue.tasks, TaskPageKind::Auto);
+        assert_eq!(auto.total, 3, "Auto 页只能算 Auto 3，不能混入 Script 2");
+        assert_eq!(auto.pending, 1);
+        assert_eq!(auto.queued, 1, "Queued 必须单独计入明细");
+        assert_eq!(auto.error, 1, "Error 必须单独计入明细");
+        assert_eq!(auto.done, 0);
+        assert_eq!(auto.running, 0);
+
+        let script = super::summarize_page_tasks(&queue.tasks, TaskPageKind::Script);
+        assert_eq!(script.total, 2, "Script 汇总要包含未挂文稿行");
+        assert_eq!(script.pending, 1);
+        assert_eq!(script.done, 1);
+        assert_eq!(
+            script.queued + script.running + script.error + script.pending + script.done,
+            2
+        );
+
+        let zh_auto = queue.summary(TaskPageKind::Auto, UiLang::Zh);
+        assert!(zh_auto.starts_with("3 个任务"), "中文 Auto 摘要：{zh_auto}");
+        for part in ["1 待处理", "1 排队中", "1 失败"] {
+            assert!(zh_auto.contains(part), "Auto 摘要缺 {part}：{zh_auto}");
+        }
+        assert!(
+            !zh_auto.contains("完成"),
+            "Auto 页没有 Done，不能出现完成计数：{zh_auto}"
+        );
+        assert_eq!(
+            queue.summary(TaskPageKind::Auto, UiLang::En),
+            "3 tasks · 1 pending · 1 queued · 1 failed",
+        );
+        assert_eq!(
+            queue.summary(TaskPageKind::Script, UiLang::Zh),
+            "2 个任务 · 1 待处理 · 1 完成",
+        );
+        assert_eq!(
+            queue.summary(TaskPageKind::Script, UiLang::En),
+            "2 tasks · 1 pending · 1 done",
+        );
+
+        // 五种状态齐全时各分项之和与数字总和一致。
+        let mut a_running = task("a-running.wav");
+        a_running.page = TaskPageKind::Auto;
+        a_running.status = TaskStatus::Processing;
+        let mut a_done = task("a-done.wav");
+        a_done.page = TaskPageKind::Auto;
+        a_done.status = TaskStatus::Done;
+        let full = QueueState {
+            tasks: vec![
+                a_pending.clone(),
+                a_queued.clone(),
+                a_error.clone(),
+                a_running,
+                a_done,
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            full.summary(TaskPageKind::Auto, UiLang::Zh),
+            "5 个任务 · 1 待处理 · 1 排队中 · 1 进行中 · 1 完成 · 1 失败"
+        );
+        assert_eq!(
+            full.summary(TaskPageKind::Auto, UiLang::En),
+            "5 tasks · 1 pending · 1 queued · 1 running · 1 done · 1 failed"
+        );
+    }
+
+    #[test]
+    fn page_summary_empty_page_shows_page_empty_label_not_global_summary() {
+        let mut a1 = task("a1.wav");
+        a1.page = TaskPageKind::Auto;
+        a1.status = TaskStatus::Done;
+        let mut s1 = task("s1.wav");
+        s1.page = TaskPageKind::Script;
+        s1.status = TaskStatus::Done;
+
+        let only_auto = QueueState {
+            tasks: vec![a1.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            only_auto.summary(TaskPageKind::Script, UiLang::Zh),
+            "还没有配对任务"
+        );
+        assert_eq!(
+            only_auto.summary(TaskPageKind::Script, UiLang::En),
+            "No matched tasks yet"
+        );
+
+        let only_script = QueueState {
+            tasks: vec![s1],
+            ..Default::default()
+        };
+        assert_eq!(
+            only_script.summary(TaskPageKind::Auto, UiLang::Zh),
+            "没有自动转写任务"
+        );
+        assert_eq!(
+            only_script.summary(TaskPageKind::Auto, UiLang::En),
+            "No auto-transcribe tasks"
+        );
+
+        let empty = QueueState::default();
+        assert_eq!(empty.summary(TaskPageKind::Auto, UiLang::Zh), "还没有任务");
+        assert_eq!(
+            empty.summary(TaskPageKind::Script, UiLang::En),
+            "No matched tasks yet"
+        );
+    }
     use super::{
         QueueState, UNDO_WINDOW, UndoKind, assign_queue_positions, clear_needs_confirm,
         expand_dropped_dirs, jumps_to_queue, next_selection, script_target,
@@ -2316,6 +2473,7 @@ mod tests {
     use crate::app::effects::AppCommand;
     use crate::app::task::{Task, TaskModels, TaskPageKind, TaskStatus};
     use crate::ui::Screen;
+    use oneasr_core::i18n::UiLang;
     use oneasr_core::{HotwordGroup, HotwordStore, ModelId, settings::Settings};
     use std::path::PathBuf;
     use std::time::{Duration, Instant};

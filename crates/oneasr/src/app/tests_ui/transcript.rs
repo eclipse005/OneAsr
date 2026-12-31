@@ -2279,3 +2279,123 @@ fn transcript_context_meta_stays_clear_of_document_actions_at_1080(cx: &mut Test
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn done_transcript_row_shares_rematch_semantics_and_retry_resume_labels(cx: &mut TestAppContext) {
+    use crate::app::task::TaskStatus;
+    use crate::i18n::L;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let (app, handle, id) = fixture(cx, "rematch-done", "第一行原稿", "zh", 1360.0, 760.0);
+    let lang = cx.update(|cx| app.read(cx).ui_lang());
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.queue.find_task_mut(&id).unwrap().status = TaskStatus::Done;
+            cx.notify();
+        });
+    });
+    let button_label = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find(format!("match-run-{id}"))
+                .label()
+                .map(str::to_owned)
+        })
+        .unwrap()
+    };
+
+    assert_eq!(
+        button_label(cx).as_deref(),
+        Some(L::MATCH_REMATCH.get(lang))
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.right_click(format!("match-row-{id}"), cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label(L::MATCH_REMATCH.get(lang))
+                .is_some(),
+            "文稿页右键菜单要与行内按钮共用「重新匹配」"
+        );
+        window.within("popup-menu").press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let task = app.queue.find_task_mut(&id).unwrap();
+            task.status = TaskStatus::Error;
+            task.error = Some("align failed".into());
+            task.interrupted = false;
+            cx.notify();
+        });
+    });
+    assert_eq!(
+        button_label(cx).as_deref(),
+        Some(L::QUEUE_ERROR_RETRY.get(lang))
+    );
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.queue.find_task_mut(&id).unwrap().interrupted = true;
+            cx.notify();
+        });
+    });
+    assert_eq!(
+        button_label(cx).as_deref(),
+        Some(L::TASK_CONTINUE.get(lang))
+    );
+}
+
+#[gpui_kit::test]
+fn transcript_selection_slot_exposes_one_accessible_checkbox(cx: &mut TestAppContext) {
+    use crate::i18n::L;
+    use gpui_kit::{Role, test::TestWindowExt as _};
+
+    let (_app, handle, id) = fixture(cx, "x05-match", "第一行原稿", "zh", 1360.0, 760.0);
+    gpui_kit::VisualTestContext::from_window(handle, cx).simulate_accessibility_activation();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let slot = window.find(format!("match-check-{id}"));
+        assert_eq!(slot.role(), Some(Role::CheckBox));
+        assert_eq!(
+            slot.label(),
+            Some(L::QUEUE_TOGGLE_SELECT.get(oneasr_core::i18n::ui_lang()))
+        );
+        assert_eq!(window.find(format!("match-checkbox-{id}")).role(), None);
+        let b = slot.bounds();
+        assert_eq!(f32::from(b.size.width), 36.0);
+        assert_eq!(f32::from(b.size.height), 36.0);
+
+        let tree: serde_json::Value =
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        let check_nodes: Vec<&serde_json::Value> = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|n| n["aria"]["role"] == "CheckBox")
+            .collect();
+        let for_row: Vec<_> = check_nodes
+            .iter()
+            .filter(|n| n["element_id"].as_str().is_some_and(|s| s.contains(&id)))
+            .collect();
+        assert_eq!(
+            for_row.len(),
+            1,
+            "文稿行只能有一个可达 CheckBox：{for_row:?}"
+        );
+        assert!(check_nodes.iter().all(|n| {
+            n["element_id"]
+                .as_str()
+                .is_none_or(|s| !s.contains("match-checkbox-"))
+        }));
+    })
+    .unwrap();
+}

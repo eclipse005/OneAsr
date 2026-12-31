@@ -996,7 +996,6 @@ fn row_menu_carries_retry_copy_error_and_the_output_folder(cx: &mut TestAppConte
             window.click(format!("more-{id}"), cx);
         })
         .expect("open the more menu");
-        cx.run_until_parked();
     };
 
     open_menu(cx);
@@ -1432,7 +1431,6 @@ fn row_progress_tracks_theme_transition(cx: &mut TestAppContext) {
     cx.update(|cx| app.update(cx, |app, _| app.runner.set_test_progress("row", Some(1.0))));
     let sample = |cx: &mut TestAppContext| {
         handle.update(cx, |_, window, _| window.refresh()).unwrap();
-        cx.run_until_parked();
         handle.update(cx, |row, _, _| row.1.unwrap()).unwrap()
     };
     assert_eq!(sample(cx), 0.0);
@@ -1884,4 +1882,352 @@ fn queue_batch_bar_fits_at_minimum_window_width(cx: &mut TestAppContext) {
         }
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn done_row_button_detail_and_menu_share_retranscribe_semantics(cx: &mut TestAppContext) {
+    use crate::app::task::{TaskPageKind, TaskStatus};
+    use crate::i18n::L;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let mut paths = Vec::new();
+    for name in ["done-a.wav", "done-b.wav", "done-c.wav"] {
+        let path = dir.join(name);
+        std::fs::write(&path, b"stub").unwrap();
+        paths.push(path);
+    }
+    clear_rows(cx, &app);
+    let ids: Vec<String> = cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.add_paths(paths, cx);
+            app.notice = None;
+            app.tasks().iter().map(|t| t.id.clone()).collect()
+        })
+    });
+    assert_eq!(ids.len(), 3);
+    let lang = cx.update(|cx| app.read(cx).ui_lang());
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = crate::ui::Screen::Queue;
+            app.select(&ids[0], cx);
+            app.queue.find_task_mut(&ids[0]).unwrap().status = TaskStatus::Done;
+            let err = app.queue.find_task_mut(&ids[1]).unwrap();
+            err.status = TaskStatus::Error;
+            err.error = Some("decode failed".into());
+            let interrupted = app.queue.find_task_mut(&ids[2]).unwrap();
+            interrupted.status = TaskStatus::Pending;
+            interrupted.interrupted = true;
+            cx.notify();
+        });
+    });
+
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+    let label_of = |cx: &mut TestAppContext, id: String| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.find(id).label().map(str::to_owned)
+        })
+        .unwrap()
+    };
+
+    let expected_done = L::TASK_RETRANSCRIBE.get(lang);
+    assert_eq!(
+        label_of(cx, format!("run-row-{}", ids[0])).as_deref(),
+        Some(expected_done)
+    );
+    assert_eq!(
+        label_of(cx, format!("run-detail-{}", ids[0])).as_deref(),
+        Some(expected_done)
+    );
+
+    // 右键菜单与行内按钮共用文案。
+    cx.update_window(handle, |_, window, cx| {
+        window.right_click(format!("row-{}", ids[0]), cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label(expected_done)
+                .is_some(),
+            "右键菜单也要有重新转写项"
+        );
+        window.within("popup-menu").press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // 错误重试与中断续跑保留各自文案。
+    assert_eq!(
+        label_of(cx, format!("run-row-{}", ids[1])).as_deref(),
+        Some(L::QUEUE_ERROR_RETRY.get(lang))
+    );
+    assert_eq!(
+        label_of(cx, format!("run-row-{}", ids[2])).as_deref(),
+        Some(L::TASK_CONTINUE.get(lang))
+    );
+    // 确认 Done 任务仍是 Auto 页，不受其他页影响。
+    assert_eq!(
+        cx.update(|cx| app.read(cx).tasks()[0].page_kind()),
+        TaskPageKind::Auto
+    );
+}
+
+#[gpui_kit::test]
+fn queue_detail_without_selection_shows_running_progress_without_stealing_selection(
+    cx: &mut TestAppContext,
+) {
+    use crate::app::task::{TaskPageKind, TaskStatus};
+    use crate::i18n::L;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media_a = dir.join("x04-running-a.wav");
+    let media_b = dir.join("x04-running-b.wav");
+    std::fs::write(&media_a, b"stub").unwrap();
+    std::fs::write(&media_b, b"stub").unwrap();
+
+    let (id0, _id1) = cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.add_paths(vec![media_a.clone(), media_b.clone()], cx);
+            app.notice = None;
+            app.clear_selection(cx);
+            let a = app.tasks()[0].id.clone();
+            let b = app.tasks()[1].id.clone();
+            let task = app.queue.find_task_mut(&a).unwrap();
+            task.status = TaskStatus::Processing;
+            task.output_file = Some(dir.join("prev-output.srt"));
+            app.runner.set_test_progress(&a, Some(0.5));
+            app.screen = crate::ui::Screen::Queue;
+            cx.notify();
+            (a, b)
+        })
+    });
+
+    let lang = cx.update(|cx| app.read(cx).ui_lang());
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("queue-detail-running").is_some(),
+            "无选中且有运行任务时详情栏要展示只读进度"
+        );
+        assert!(
+            window
+                .try_find(format!("queue-detail-progress-{id0}"))
+                .is_some(),
+            "只读进度条要挂载"
+        );
+        let stage = window
+            .find("queue-detail-stage-label")
+            .label()
+            .map(str::to_owned);
+        assert!(
+            stage.is_some_and(|s| !s.is_empty()),
+            "只读进度要显示阶段文案"
+        );
+        let output = window
+            .find("queue-detail-output-file")
+            .label()
+            .map(str::to_owned)
+            .unwrap_or_default();
+        assert!(
+            output.contains(L::QUEUE_PREVIOUS_OUTPUT.get(lang))
+                && output.contains("prev-output.srt"),
+            "重跑时旧输出要标为上次输出：{output}"
+        );
+        assert!(
+            window.try_find(format!("run-detail-{id0}")).is_none(),
+            "只读进度详情不放启动/重跑按钮"
+        );
+        assert!(
+            window.try_find(format!("stop-detail-{id0}")).is_none(),
+            "只读进度详情不放停止按钮"
+        );
+    })
+    .unwrap();
+    assert!(
+        cx.update(|cx| app.read(cx).selected_id().is_none()),
+        "展示运行进度绝不能偷偷选中该行"
+    );
+    assert_eq!(
+        cx.update(|cx| app.read(cx).selected_count_for(TaskPageKind::Auto)),
+        0
+    );
+
+    // 用户随后主动选中该行：恢复普通详情；任务完成后旧输出不再标「上次输出」。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.select(&id0, cx);
+            cx.notify();
+        });
+    });
+    let during_rerun = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find("queue-detail-output-file")
+                .label()
+                .map(str::to_owned)
+                .unwrap_or_default()
+        })
+        .unwrap();
+    assert!(
+        during_rerun.contains(L::QUEUE_PREVIOUS_OUTPUT.get(lang)),
+        "选中态重跑中同样标上次输出：{during_rerun}"
+    );
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.queue.find_task_mut(&id0).unwrap().status = TaskStatus::Done;
+            cx.notify();
+        });
+    });
+    let after_done = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find("queue-detail-output-file")
+                .label()
+                .map(str::to_owned)
+                .unwrap_or_default()
+        })
+        .unwrap();
+    assert!(
+        after_done.contains(L::QUEUE_OUTPUT_FILE.get(lang)),
+        "完成态恢复普通输出文件标签：{after_done}"
+    );
+    assert!(!after_done.contains(L::QUEUE_PREVIOUS_OUTPUT.get(lang)));
+}
+
+#[gpui_kit::test]
+fn selection_slot_exposes_single_checkbox_in_accessibility_tree(cx: &mut TestAppContext) {
+    use crate::app::task::TaskPageKind;
+    use crate::i18n::L;
+    use gpui_kit::{Role, test::TestWindowExt as _};
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let mut paths = Vec::new();
+    for name in ["x05-q0.wav", "x05-q1.wav"] {
+        let path = dir.join(name);
+        std::fs::write(&path, b"stub").unwrap();
+        paths.push(path);
+    }
+    clear_rows(cx, &app);
+    let ids: Vec<String> = cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.add_paths(paths, cx);
+            app.notice = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.tasks().iter().map(|t| t.id.clone()).collect()
+        })
+    });
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+    gpui_kit::VisualTestContext::from_window(handle, cx).simulate_accessibility_activation();
+    cx.run_until_parked();
+
+    let check_a11y = |cx: &mut TestAppContext, expect_multi: bool| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes: Vec<&serde_json::Value> =
+                tree["nodes"].as_object().unwrap().values().collect();
+            for id in &ids {
+                let slot = window.find(format!("queue-check-{id}"));
+                assert_eq!(
+                    slot.role(),
+                    Some(Role::CheckBox),
+                    "外层选择槽应是唯一可达 CheckBox"
+                );
+                assert_eq!(
+                    slot.label(),
+                    Some(L::QUEUE_TOGGLE_SELECT.get(oneasr_core::i18n::ui_lang()))
+                );
+                let inner = window.find(format!("queue-checkbox-{id}"));
+                assert_eq!(
+                    inner.role(),
+                    None,
+                    "内部视觉 Checkbox 不能再暴露 CheckBox 角色"
+                );
+
+                let cb_nodes: Vec<&&serde_json::Value> = nodes
+                    .iter()
+                    .filter(|n| n["aria"]["role"] == "CheckBox")
+                    .filter(|n| {
+                        n["element_id"]
+                            .as_str()
+                            .is_some_and(|s| s.contains(id.as_str()) && s.contains("check"))
+                    })
+                    .collect();
+                assert_eq!(
+                    cb_nodes.len(),
+                    1,
+                    "每行在无障碍树中必须恰好有一个选择 CheckBox：{cb_nodes:?}"
+                );
+                let el = cb_nodes[0]["element_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                assert!(
+                    el.contains(&format!("queue-check-{id}")) && !el.contains("queue-checkbox-"),
+                    "{el}"
+                );
+
+                let b = slot.bounds();
+                assert_eq!(f32::from(b.size.width), 40.0, "选择槽宽度不能因多选态改变");
+                assert_eq!(f32::from(b.size.height), 40.0, "选择槽高度不能因多选态改变");
+            }
+            let all_inner: Vec<_> = nodes
+                .iter()
+                .filter(|n| n["aria"]["role"] == "CheckBox")
+                .filter(|n| {
+                    n["element_id"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("queue-checkbox-"))
+                })
+                .collect();
+            assert!(
+                all_inner.is_empty(),
+                "隐藏/内部 checkbox 不应出现在无障碍树：{all_inner:?}"
+            );
+            if expect_multi {
+                assert_eq!(
+                    window.find(format!("queue-check-{}", ids[0])).checked(),
+                    Some(true)
+                );
+            } else {
+                assert_eq!(
+                    window.find(format!("queue-check-{}", ids[0])).checked(),
+                    Some(false)
+                );
+            }
+        })
+        .expect("check selection a11y");
+    };
+
+    check_a11y(cx, false);
+
+    // 进入多选（hover 常驻可见框）：仍然只有一个可达 CheckBox，尺寸不变。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.toggle_select_row(TaskPageKind::Auto, &ids[0], cx);
+            app.toggle_select_row(TaskPageKind::Auto, &ids[1], cx);
+            cx.notify();
+        });
+    });
+    assert_eq!(
+        cx.update(|cx| app.read(cx).selected_count_for(TaskPageKind::Auto)),
+        2
+    );
+    check_a11y(cx, true);
 }

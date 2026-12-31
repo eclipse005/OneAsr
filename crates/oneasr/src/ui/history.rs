@@ -29,8 +29,7 @@ pub(crate) fn render_view(
     let ink = ink(cx);
     let state = view.state();
     let entries = state.filtered();
-    let visible_count = entries.len();
-    let selected = state.selected_entries().len();
+    let (visible_count, selected) = state.visible_and_selected_counts();
 
     let search = view.search_input().map(|input_state| {
         let focused = input_state.read(cx).focus_handle(cx).is_focused(window);

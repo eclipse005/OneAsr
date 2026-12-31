@@ -171,6 +171,11 @@ impl HistoryState {
         }
     }
 
+    /// 历史页工具条与底栏共用的（可见条数, 勾选条数）。
+    pub(crate) fn visible_and_selected_counts(&self) -> (usize, usize) {
+        (self.filtered().len(), self.selected_entries().len())
+    }
+
     pub(crate) fn selected_entries(&self) -> Vec<&HistoryEntry> {
         self.entries
             .iter()

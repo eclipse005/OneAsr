@@ -871,8 +871,16 @@ fn match_row<'a>(
         IconName::AudioLines
     };
 
-    // 执行 / 停止：与队列行同一套语义（排队中或运行中点按即停止）。
+    // 执行 / 停止：与队列行同一套语义（排队中或运行中点按即停止）；
+    // 非运行态的文案与图标与右键菜单共用 start_verb（完成态为「重新匹配」+ RotateCw）。
+    let start_verb = crate::ui::queue::start_verb(task, TaskPageKind::Script, app.ui_lang());
+    let start_block_reason = match_blocker_memo(app, task, blocker_memo);
     let run_id = id.clone();
+    let menu_run_id = id.clone();
+    let menu_start: ActionHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.start_task(&menu_run_id, cx);
+    }));
+    let show_menu_start = !row_locked && task.status != TaskStatus::Queued;
     let run_button: AnyElement =
         if matches!(task.status, TaskStatus::Processing | TaskStatus::Queued) {
             let label = t(L::TASK_STOP_ALIGN);
@@ -890,11 +898,10 @@ fn match_row<'a>(
             }))
             .into_any_element()
         } else {
-            let blocked = match_blocker_memo(app, task, blocker_memo);
-            let verb = t(L::TASK_START_ALIGN);
+            let verb = start_verb.label;
             let mut button = btn::icon(
                 ElementId::Name(format!("match-run-{run_id}").into()),
-                IconName::Play,
+                start_verb.icon,
                 verb,
             )
             .small()
@@ -904,7 +911,7 @@ fn match_row<'a>(
                 cx.stop_propagation();
                 this.start_task(&run_id, cx);
             }));
-            button = match &blocked {
+            button = match &start_block_reason {
                 Some(reason) => button
                     .disabled(true)
                     .tooltip(i18n::short_reason_in(app.ui_lang(), reason)),
@@ -1077,7 +1084,13 @@ fn match_row<'a>(
             div()
                 .id(ElementId::Name(format!("match-check-{id}").into()))
                 .test_support()
+                .role(Role::CheckBox)
                 .aria_label(t(L::QUEUE_TOGGLE_SELECT))
+                .aria_toggled(if selected {
+                    accesskit::Toggled::True
+                } else {
+                    accesskit::Toggled::False
+                })
                 .relative()
                 .w(px(36.0))
                 .h(px(36.0))
@@ -1140,8 +1153,11 @@ fn match_row<'a>(
                             d.group_hover(row_group.clone(), |s| s.opacity(1.0))
                         })
                         .child(
+                            // 外层选择槽独占可达选择入口；内部复选框仅作视觉呈现。
                             Checkbox::new(ElementId::Name(format!("match-checkbox-{id}").into()))
-                                .checked(selected),
+                                .checked(selected)
+                                .role(Option::<Role>::None)
+                                .tab_stop(false),
                         ),
                 )
         })
@@ -1231,6 +1247,16 @@ fn match_row<'a>(
             let remove_script = remove_script.clone();
             let open_folder = open_folder.clone();
             let remove_task = remove_task.clone();
+            let mut menu = menu;
+            if show_menu_start {
+                let handler = menu_start.clone();
+                menu = menu.item(
+                    OneAsrMenuItem::new(start_verb.label)
+                        .icon(start_verb.icon)
+                        .disabled(start_block_reason.is_some())
+                        .on_click(move |e, w, cx| (*handler)(e, w, cx)),
+                );
+            }
             let mut menu = menu
                 .item(
                     OneAsrMenuItem::new(label)

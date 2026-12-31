@@ -1,4 +1,5 @@
 mod chrome;
+mod history;
 mod hotwords;
 mod misc;
 mod models;

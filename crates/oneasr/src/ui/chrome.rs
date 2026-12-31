@@ -31,6 +31,7 @@ fn screen_icon(screen: Screen) -> IconName {
         Screen::Settings => IconName::Settings,
     }
 }
+use crate::app::task::TaskPageKind;
 use crate::app::{Notice, NoticeAction, NoticeKind, OneAsrApp, UndoKind};
 use crate::ui::Screen;
 
@@ -831,21 +832,41 @@ pub fn status_bar(window: &mut Window, app: &OneAsrApp, cx: &mut Context<OneAsrA
         sample.progress
     };
 
+    // 底栏摘要只讲当前页上下文：队列页算自动页、文稿页算文稿页、历史页算过滤后历史；
+    // 其他页不摆无关的任务待处理数（全局批次进度条与阶段提示在上方照常挂载）。
     let text = match &shown {
         Some(message) => message.text.clone(),
-        None if app.tasks().is_empty() => String::new(),
-        None => app.queue_summary(),
+        None => match app.screen {
+            Screen::Queue => app.queue_summary(TaskPageKind::Auto),
+            Screen::Transcript => app.queue_summary(TaskPageKind::Script),
+            Screen::History => {
+                let (visible, selected) = app
+                    .history_view()
+                    .read(cx)
+                    .state()
+                    .visible_and_selected_counts();
+                crate::i18n::history_filter_summary_in(lang, visible, selected)
+            }
+            _ => String::new(),
+        },
     };
 
     // 未保存提示：被未保存挡住的那条通知自己就长成这颗胶囊，此时不再另摆一条。
     let unsaved_slot: Option<AnyElement> = dirty
         .filter(|_| !shown.as_ref().is_some_and(|m| m.go_unsaved))
-        .map(|hint| unsaved_pill(hint, lang, &ink, false, cx));
+        .map(|hint| unsaved_pill(hint, lang, &ink, false, true, cx));
 
     let message_slot: AnyElement = match &shown {
         Some(message) => {
             let row = if message.go_unsaved {
-                div().child(unsaved_pill(message.text.clone(), lang, &ink, exiting, cx))
+                div().child(unsaved_pill(
+                    message.text.clone(),
+                    lang,
+                    &ink,
+                    exiting,
+                    true,
+                    cx,
+                ))
             } else {
                 status_message_row(message, exiting, lang, &ink, cx)
             };
@@ -858,7 +879,7 @@ pub fn status_bar(window: &mut Window, app: &OneAsrApp, cx: &mut Context<OneAsrA
                 .opacity(opacity)
                 .into_any_element()
         }
-        None => div()
+        None if !text.is_empty() => div()
             .id("status-message")
             .test_support()
             .min_w_0()
@@ -876,6 +897,7 @@ pub fn status_bar(window: &mut Window, app: &OneAsrApp, cx: &mut Context<OneAsrA
                     .child(text.clone()),
             )
             .into_any_element(),
+        None => div().into_any_element(),
     };
 
     // 只有未保存提示、没有别的消息时，右侧就放那颗胶囊，别再挤一句队列汇总。
@@ -1015,6 +1037,7 @@ fn subtitle_status_bar(
             .into_any_element()
     });
     let dirty = app.subtitle_dirty();
+    let dirty_only_here = app.only_current_subtitle_dirty();
     let right = div()
         .id("status-right")
         .test_support()
@@ -1025,10 +1048,11 @@ fn subtitle_status_bar(
         .min_w_0()
         .when(dirty, |row| {
             row.child(unsaved_pill(
-                t(L::TR_UNSAVED).to_owned(),
+                crate::i18n::se_dirty_status_in(lang, &state.title),
                 lang,
                 &ink,
                 false,
+                !dirty_only_here,
                 cx,
             ))
         })
@@ -1047,6 +1071,7 @@ fn unsaved_pill(
     lang: oneasr_core::i18n::UiLang,
     ink: &Ink,
     exiting: bool,
+    show_action: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let label = L::DIRTY_GO_SAVE.get(lang);
@@ -1061,7 +1086,11 @@ fn unsaved_pill(
         .pl(px(space::S2))
         .rounded(px(radius::PILL))
         .bg(ink.warn_soft)
-        .aria_label(format!("{hint} · {label}"))
+        .aria_label(if show_action && !exiting {
+            format!("{hint} · {label}")
+        } else {
+            hint.clone()
+        })
         .child(
             Icon::new(IconName::TriangleAlert)
                 .xsmall()
@@ -1077,7 +1106,7 @@ fn unsaved_pill(
                 .text_color(ink.warn)
                 .child(hint),
         )
-        .when(!exiting, |el| {
+        .when(show_action && !exiting, |el| {
             el.child(
                 btn::ghost("status-unsaved-go")
                     .xsmall()

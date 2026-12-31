@@ -20,6 +20,7 @@ use crate::design::{Ink, ink, motion};
 use crate::i18n::{self, L, t};
 use crate::ui::MenuHandler;
 use crate::ui::btn;
+use oneasr_core::i18n::UiLang;
 
 const STATUS_COL: f32 = 140.0;
 const STATUS_COL_COMPACT: f32 = 104.0;
@@ -542,6 +543,12 @@ fn detail_body(
             .into_any_element();
     }
     let Some(task) = app.selected_task() else {
+        // 未选中行但队列里有任务在跑：右栏临时展示只读进度，不动用户选中状态。
+        if let Some(running) = running_detail_task(app) {
+            return panel
+                .child(running_detail_body(app, running, content, ink, window, cx))
+                .into_any_element();
+        }
         return panel
             .child(empty_detail_body(app, content, ink))
             .into_any_element();
@@ -669,7 +676,14 @@ fn detail_body(
     content = content.child(crate::ui::kv_text(t(L::QUEUE_OUTPUT), formats, ink));
 
     if let Some(file) = output_file {
-        content = content.child(crate::ui::kv_text(t(L::QUEUE_OUTPUT_FILE), file, ink));
+        let label = output_file_label(task.status, lang);
+        content = content.child(
+            div()
+                .id("queue-detail-output-file")
+                .test_support()
+                .aria_label(format!("{label} · {file}"))
+                .child(crate::ui::kv_text(label, file, ink)),
+        );
     }
 
     if total_ms > 0 {
@@ -697,52 +711,8 @@ fn detail_body(
     }
 
     if task.status == TaskStatus::Processing {
-        let label = app
-            .progress()
-            .unwrap_or_else(|| t(L::TASK_RUNNING).to_owned());
-        let fraction = app.progress_fraction();
-        let progress_label = label.clone();
-        content = content.child(crate::ui::kv_section(
-            t(L::QUEUE_PROGRESS),
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(space::S2))
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.fg)
-                        .child(progress_label),
-                )
-                .children(app.remaining_estimate().map(|remaining| {
-                    let text = crate::i18n::remaining(remaining);
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(fs::META))
-                        .text_color(ink.muted)
-                        .font_features(crate::design::tabular())
-                        .child(crate::ui::motion::rolling::rolling_digits(
-                            "queue-detail-remaining",
-                            &text,
-                            window,
-                            cx,
-                        ))
-                })),
-            ink,
-        ));
-        let mut bar = Progress::new(format!("queue-detail-progress-{}", task.id))
-            .w_full()
-            .accessibility_label(label);
-        bar = match fraction {
-            Some(value) => bar.value(crate::design::motion::fraction_percent(value)),
-            None => bar.loading(true),
-        };
-        content = content.child(bar);
+        let (kv, bar) = progress_kv_and_bar(app, task, ink, window, cx);
+        content = content.child(kv).child(bar);
     }
 
     let content = content.child(
@@ -812,6 +782,142 @@ fn detail_hotwords(
     .dropdown_menu(move |menu, _, _| hotword_menu_items(&hotwords, menu))
 }
 
+/// 重跑/排队期间旧产物还在磁盘上，但属于上一次结果：详情栏明确标「上次输出」。
+pub(crate) fn output_file_label(status: TaskStatus, lang: UiLang) -> &'static str {
+    if matches!(status, TaskStatus::Processing | TaskStatus::Queued) {
+        L::QUEUE_PREVIOUS_OUTPUT.get(lang)
+    } else {
+        L::QUEUE_OUTPUT_FILE.get(lang)
+    }
+}
+
+/// 当前正在跑的任务（优先自动转写页）：供无选中时的只读进度详情使用。
+fn running_detail_task(app: &OneAsrApp) -> Option<&Task> {
+    app.tasks()
+        .iter()
+        .find(|t| t.page_kind() == TaskPageKind::Auto && t.status == TaskStatus::Processing)
+        .or_else(|| {
+            app.tasks()
+                .iter()
+                .find(|t| t.status == TaskStatus::Processing)
+        })
+}
+
+/// 阶段文案 + ETA 与进度条：选中详情与无选中只读进度共用同一构建。
+fn progress_kv_and_bar(
+    app: &OneAsrApp,
+    task: &Task,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> (Div, Progress) {
+    let label = app
+        .progress()
+        .unwrap_or_else(|| t(L::TASK_RUNNING).to_owned());
+    let fraction = app.progress_fraction();
+    let progress_label = label.clone();
+    let kv = crate::ui::kv_section(
+        t(L::QUEUE_PROGRESS),
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(space::S2))
+            .child(
+                div()
+                    .id("queue-detail-stage-label")
+                    .test_support()
+                    .aria_label(progress_label.clone())
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(fs::BODY))
+                    .text_color(ink.fg)
+                    .child(progress_label),
+            )
+            .children(app.remaining_estimate().map(|remaining| {
+                let text = crate::i18n::remaining(remaining);
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(fs::META))
+                    .text_color(ink.muted)
+                    .font_features(crate::design::tabular())
+                    .child(crate::ui::motion::rolling::rolling_digits(
+                        "queue-detail-remaining",
+                        &text,
+                        window,
+                        cx,
+                    ))
+            })),
+        ink,
+    );
+    let mut bar = Progress::new(format!("queue-detail-progress-{}", task.id))
+        .w_full()
+        .accessibility_label(label);
+    bar = match fraction {
+        Some(value) => bar.value(crate::design::motion::fraction_percent(value)),
+        None => bar.loading(true),
+    };
+    (kv, bar)
+}
+
+fn running_detail_body(
+    app: &OneAsrApp,
+    task: &Task,
+    content: Div,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let status = status_text(task, app);
+    let mut content = content
+        .id("queue-detail-running")
+        .test_support()
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .text_size(px(fs::CARD_TITLE))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(ink.fg)
+                        .child(t(L::QUEUE_DETAIL_TITLE)),
+                )
+                .child(status_tag(task, &status, cx)),
+        )
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(500.0))
+                .text_color(ink.fg)
+                .child(task.name.clone()),
+        );
+
+    let (kv, bar) = progress_kv_and_bar(app, task, ink, window, cx);
+    content = content.child(kv).child(bar);
+
+    if let Some(file) = task
+        .output_file
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+    {
+        let label = output_file_label(task.status, app.ui_lang());
+        content = content.child(
+            div()
+                .id("queue-detail-output-file")
+                .test_support()
+                .aria_label(format!("{label} · {file}"))
+                .child(crate::ui::kv_text(label, file, ink)),
+        );
+    }
+    content.into_any_element()
+}
+
 fn empty_detail_body(
     app: &OneAsrApp,
     panel: impl ParentElement + IntoElement,
@@ -848,7 +954,7 @@ fn empty_detail_body(
         .child(crate::ui::kv_text(t(L::QUEUE_OUTPUT), formats, ink))
         .child(crate::ui::kv_text(
             t(L::QUEUE_BATCH_SUMMARY),
-            app.queue_summary(),
+            app.queue_summary(TaskPageKind::Auto),
             ink,
         ))
         .into_any_element()
@@ -1340,15 +1446,44 @@ fn failure_message(task: &Task) -> Option<&str> {
         .flatten()
 }
 
-fn start_verb(task: &Task) -> &'static str {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StartVerb {
+    pub(crate) label: &'static str,
+    pub(crate) icon: IconName,
+}
+
+/// 单条任务的启动/重跑描述：按钮图标、tooltip、可达名称与右键菜单共用这一份。
+/// 完成态按页区分「重新转写」与「重新匹配」并用 RotateCw；错误重试与中断续跑保留各自语义。
+pub(crate) fn start_verb(task: &Task, page: TaskPageKind, lang: UiLang) -> StartVerb {
     if task.interrupted {
-        t(L::TASK_CONTINUE)
+        StartVerb {
+            label: L::TASK_CONTINUE.get(lang),
+            icon: IconName::Play,
+        }
     } else if failure_message(task).is_some() {
-        t(L::QUEUE_ERROR_RETRY)
-    } else if task.transcript.is_some() {
-        t(L::TASK_START_ALIGN)
+        StartVerb {
+            label: L::QUEUE_ERROR_RETRY.get(lang),
+            icon: IconName::Play,
+        }
+    } else if task.status == TaskStatus::Done {
+        StartVerb {
+            label: if page == TaskPageKind::Script {
+                L::MATCH_REMATCH.get(lang)
+            } else {
+                L::TASK_RETRANSCRIBE.get(lang)
+            },
+            icon: IconName::RotateCw,
+        }
+    } else if task.transcript.is_some() || page == TaskPageKind::Script {
+        StartVerb {
+            label: L::TASK_START_ALIGN.get(lang),
+            icon: IconName::Play,
+        }
     } else {
-        t(L::TASK_START)
+        StartVerb {
+            label: L::TASK_START.get(lang),
+            icon: IconName::Play,
+        }
     }
 }
 
@@ -1395,6 +1530,7 @@ fn start_block_memo<'a>(
 #[derive(Clone)]
 struct StartAction {
     verb: &'static str,
+    icon: IconName,
     blocked: bool,
     why: String,
 }
@@ -1406,12 +1542,13 @@ impl StartAction {
     }
 
     fn resolve_memo<'a>(app: &OneAsrApp, task: &'a Task, memo: &mut BlockerMemo<'a>) -> Self {
-        let verb = start_verb(task);
+        let spec = start_verb(task, TaskPageKind::Auto, app.ui_lang());
         let blocked = start_block_memo(app, task, memo);
         Self {
             blocked: blocked.is_some(),
-            why: blocked.unwrap_or_else(|| verb.to_owned()),
-            verb,
+            why: blocked.unwrap_or_else(|| spec.label.to_owned()),
+            verb: spec.label,
+            icon: spec.icon,
         }
     }
 }
@@ -1469,7 +1606,7 @@ fn error_detail(
                 .child(
                     btn::ghost(ElementId::Name(format!("err-retry-{}", task.id).into()))
                         .small()
-                        .icon(IconName::Play)
+                        .icon(start.icon)
                         .label(start.verb)
                         .accessibility_label(start.verb)
                         .disabled(start.blocked)
@@ -1644,7 +1781,13 @@ fn row(
             div()
                 .id(ElementId::Name(format!("queue-check-{}", task.id).into()))
                 .test_support()
+                .role(Role::CheckBox)
                 .aria_label(t(L::QUEUE_TOGGLE_SELECT))
+                .aria_toggled(if selected {
+                    accesskit::Toggled::True
+                } else {
+                    accesskit::Toggled::False
+                })
                 .relative()
                 .w(px(40.0))
                 .h(px(40.0))
@@ -1714,10 +1857,14 @@ fn row(
                             d.group_hover(row_group.clone(), |s| s.opacity(1.0))
                         })
                         .child(
+                            // 外层选择槽是唯一可达选择入口；内部复选框只负责悬停/多选视觉，
+                            // 不再以 CheckBox 角色或 Tab 停靠点暴露（尺寸、内边距、边框均不变）。
                             Checkbox::new(ElementId::Name(
                                 format!("queue-checkbox-{}", task.id).into(),
                             ))
-                            .checked(selected),
+                            .checked(selected)
+                            .role(Option::<Role>::None)
+                            .tab_stop(false),
                         ),
                 )
         })
@@ -2095,7 +2242,7 @@ fn run_button(
         }
         _ => btn::icon(
             ElementId::Name(format!("run-{place_key}-{}", task.id).into()),
-            IconName::Play,
+            start.icon,
             start.verb,
         )
         .small()
@@ -2428,6 +2575,7 @@ struct RowMenuSpec {
 
 struct RowMenuItem {
     label: String,
+    icon: IconName,
     disabled: bool,
     handler: MenuHandler,
 }
@@ -2449,6 +2597,7 @@ fn row_menu_spec(
 
     let start_item = (!locked && task.status != TaskStatus::Queued).then(|| RowMenuItem {
         label: start.verb.to_owned(),
+        icon: start.icon,
         disabled: start.blocked,
         handler: Rc::new(cx.listener({
             let id = task.id.clone();
@@ -2472,6 +2621,7 @@ fn row_menu_spec(
 
     let copy_error = failure_message(task).map(|message| RowMenuItem {
         label: t(L::COPY_ERROR).to_owned(),
+        icon: IconName::Clipboard,
         disabled: false,
         handler: Rc::new(cx.listener({
             let message = message.to_owned();
@@ -2482,6 +2632,7 @@ fn row_menu_spec(
     let remove_id = task.id.clone();
     let remove = RowMenuItem {
         label: t(L::TASK_REMOVE).to_owned(),
+        icon: IconName::Trash,
         disabled: locked,
         handler: Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.remove_task(&remove_id, cx);
@@ -2494,6 +2645,7 @@ fn row_menu_spec(
         .is_unavailable()
         .then(|| RowMenuItem {
             label: t(L::SOURCE_RECHECK).to_owned(),
+            icon: IconName::RefreshCw,
             disabled: false,
             handler: Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.recheck_source(&recheck_id, cx);
@@ -2589,7 +2741,7 @@ fn row_menu_items(
         let handler = start.handler.clone();
         menu = menu.item(
             OneAsrMenuItem::new(start.label.clone())
-                .icon(IconName::Play)
+                .icon(start.icon)
                 .disabled(start.disabled)
                 .on_click(move |e, w, cx| (*handler)(e, w, cx)),
         );
@@ -2823,6 +2975,93 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn done_uses_rerun_icon_and_label_while_retry_and_resume_keep_theirs() {
+        use super::start_verb;
+        use crate::app::task::{Task, TaskPageKind, TaskStatus};
+        use gpui_kit::assets::IconName;
+        use oneasr_core::i18n::UiLang;
+        use std::path::PathBuf;
+
+        let mut task = Task::from_path(PathBuf::from("clip.wav"), "zh");
+        task.status = TaskStatus::Done;
+
+        let zh_auto = start_verb(&task, TaskPageKind::Auto, UiLang::Zh);
+        assert_eq!(zh_auto.icon, IconName::RotateCw);
+        assert_eq!(zh_auto.label, "重新转写");
+        assert_eq!(
+            start_verb(&task, TaskPageKind::Auto, UiLang::En),
+            super::StartVerb {
+                label: "Retranscribe",
+                icon: IconName::RotateCw
+            },
+        );
+        assert_eq!(
+            start_verb(&task, TaskPageKind::Script, UiLang::Zh),
+            super::StartVerb {
+                label: "重新匹配",
+                icon: IconName::RotateCw
+            },
+        );
+        assert_eq!(
+            start_verb(&task, TaskPageKind::Script, UiLang::En),
+            super::StartVerb {
+                label: "Rematch",
+                icon: IconName::RotateCw
+            },
+        );
+
+        // 错误重试与中断续跑保留各自语义（即使中断也挂在 Error 或 Pending 上）。
+        task.status = TaskStatus::Error;
+        task.error = Some("boom".into());
+        assert_eq!(
+            start_verb(&task, TaskPageKind::Auto, UiLang::Zh),
+            super::StartVerb {
+                label: "重试",
+                icon: IconName::Play
+            },
+        );
+        assert_eq!(
+            start_verb(&task, TaskPageKind::Auto, UiLang::En).label,
+            "Retry",
+        );
+        task.interrupted = true;
+        assert_eq!(
+            start_verb(&task, TaskPageKind::Script, UiLang::Zh),
+            super::StartVerb {
+                label: "继续",
+                icon: IconName::Play
+            },
+        );
+        assert_eq!(
+            start_verb(&task, TaskPageKind::Auto, UiLang::En).label,
+            "Resume",
+        );
+    }
+
+    #[test]
+    fn output_file_label_marks_previous_output_only_while_rerunning() {
+        use super::output_file_label;
+        use crate::app::task::TaskStatus;
+        use crate::i18n::L;
+        use oneasr_core::i18n::UiLang;
+
+        for status in [TaskStatus::Processing, TaskStatus::Queued] {
+            assert_eq!(output_file_label(status, UiLang::Zh), "上次输出");
+            assert_eq!(output_file_label(status, UiLang::En), "Previous output");
+        }
+        for status in [TaskStatus::Done, TaskStatus::Pending, TaskStatus::Error] {
+            assert_eq!(
+                output_file_label(status, UiLang::Zh),
+                L::QUEUE_OUTPUT_FILE.get(UiLang::Zh)
+            );
+            assert_eq!(
+                output_file_label(status, UiLang::En),
+                L::QUEUE_OUTPUT_FILE.get(UiLang::En)
+            );
+        }
+    }
 
     use super::{QueuePrimary, queue_primary, row_highlight, timing_for_row};
     use crate::app::task::TaskStatus;

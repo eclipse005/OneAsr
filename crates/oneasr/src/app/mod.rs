@@ -36,7 +36,7 @@ pub(crate) use download::{DownloadState, settings_want_timed_output};
 use effects::{AppCommand, AppEffects};
 pub(crate) use history::{HistoryEvent, HistoryView};
 pub(crate) use hotwords::{HotwordState, hotword_group_is_default};
-pub(crate) use queue::{BATCH_BAR_CLEARANCE, QueueState, UndoKind, UndoState};
+pub(crate) use queue::{BATCH_BAR_CLEARANCE, PageTaskSummary, QueueState, UndoKind, UndoState};
 pub(crate) use runner::RunnerState;
 use score_tip::ScoreTipState;
 pub use settings::DirTarget;
@@ -1497,23 +1497,31 @@ impl OneAsrApp {
         }
     }
 
-    fn unsaved_parts(&self) -> Vec<String> {
+    fn unsaved_parts(&self, lang: oneasr_core::i18n::UiLang) -> Vec<String> {
         let mut parts = Vec::new();
         if self.settings.is_dirty() {
-            parts.push(crate::i18n::t(L::NAV_SETTINGS).to_owned());
+            parts.push(L::NAV_SETTINGS.get(lang).to_owned());
         }
         if self.hotwords.is_dirty() {
-            parts.push(crate::i18n::t(L::NAV_HOTWORDS).to_owned());
+            parts.push(L::NAV_HOTWORDS.get(lang).to_owned());
         }
         for name in self.queue.dirty_script_names() {
-            parts.push(crate::i18n::dirty_script_of(&name));
+            parts.push(crate::i18n::dirty_script_object_in(lang, &name));
         }
         if self.subtitle_dirty()
             && let Some(state) = self.subtitle.as_ref()
         {
-            parts.push(crate::i18n::se_dirty_of(&state.title));
+            parts.push(crate::i18n::se_dirty_object_in(lang, &state.title));
         }
         parts
+    }
+
+    /// 只有当前字幕文档脏（设置/热词/文稿都没脏）：此时底栏「去处理」无处可去。
+    pub(crate) fn only_current_subtitle_dirty(&self) -> bool {
+        self.subtitle_dirty()
+            && !self.settings.is_dirty()
+            && !self.hotwords.is_dirty()
+            && !self.queue.has_dirty_script()
     }
 
     pub(crate) fn has_unsaved(&self) -> bool {
@@ -1524,7 +1532,7 @@ impl OneAsrApp {
     }
 
     pub(crate) fn dirty_hint_text(&self, lang: oneasr_core::i18n::UiLang) -> Option<String> {
-        let parts = self.unsaved_parts();
+        let parts = self.unsaved_parts(lang);
         if parts.is_empty() {
             return None;
         }
@@ -1554,12 +1562,12 @@ impl OneAsrApp {
         if self.subtitle_dirty()
             && let Some(state) = self.subtitle.as_ref()
         {
-            return Some(crate::i18n::se_dirty_of(&state.title));
+            return Some(crate::i18n::se_dirty_status_in(lang, &state.title));
         }
         self.queue
             .dirty_script_names()
             .first()
-            .map(|name| crate::i18n::dirty_script_in(lang, name))
+            .map(|name| crate::i18n::dirty_script_status_in(lang, name))
     }
 
     pub(crate) fn ui_lang(&self) -> oneasr_core::i18n::UiLang {
@@ -1693,7 +1701,8 @@ impl OneAsrApp {
     }
 
     pub(crate) fn close_guard(&self) -> Option<Confirm> {
-        let parts = self.unsaved_parts();
+        let lang = self.ui_lang();
+        let parts = self.unsaved_parts(lang);
         let running = self.runner.in_flight()
             || self.queue.has_running_or_queued()
             || self.subtitle_style.burn.is_some();
@@ -1702,14 +1711,14 @@ impl OneAsrApp {
         }
         let unsaved = !parts.is_empty();
         let title = if unsaved {
-            crate::i18n::t(L::QUIT_UNSAVED_TITLE)
+            L::QUIT_UNSAVED_TITLE.get(lang)
         } else {
-            crate::i18n::t(L::QUIT_RUNNING_TITLE)
+            L::QUIT_RUNNING_TITLE.get(lang)
         };
         Some(Confirm {
             kind: ConfirmKind::Quit { running },
             title: title.to_owned(),
-            body: crate::i18n::quit_body(&parts, running),
+            body: crate::i18n::quit_body_in(lang, &parts, running),
             primary: if unsaved {
                 crate::i18n::t(L::QUIT_SAVE_EXIT).to_owned()
             } else {

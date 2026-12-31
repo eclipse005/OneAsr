@@ -145,6 +145,7 @@ pub mod L {
     pub const QUEUE_TIME: Str = Str::new("用时", "Time taken");
     pub const QUEUE_HOTWORDS: Str = Str::new("热词组", "Hotword group");
     pub const QUEUE_OUTPUT_FILE: Str = Str::new("输出文件", "Output file");
+    pub const QUEUE_PREVIOUS_OUTPUT: Str = Str::new("上次输出", "Previous output");
     pub const QUEUE_OUTPUT: Str = Str::new("输出", "Output");
     pub const TASK_PENDING: Str = Str::new("待处理", "Pending");
     pub const TASK_QUEUED: Str = Str::new("排队中", "Queued");
@@ -162,6 +163,7 @@ pub mod L {
 
     pub const TASK_STOPPING: Str = Str::new("停止中", "Stopping");
     pub const TASK_START: Str = Str::new("开始转写", "Start");
+    pub const TASK_RETRANSCRIBE: Str = Str::new("重新转写", "Retranscribe");
     pub const TASK_STOP: Str = Str::new("停止转写", "Stop");
     pub const TASK_OPEN_DIR: Str = Str::new("打开所在文件夹", "Show in folder");
     pub const TASK_REMOVE: Str = Str::new("删除", "Remove");
@@ -1223,8 +1225,6 @@ pub mod L {
 
     pub const DIRTY_SETTINGS: Str = Str::new("设置有未保存的改动", "Settings have unsaved changes");
     pub const DIRTY_HOTWORDS: Str = Str::new("热词有未保存的改动", "Hotwords have unsaved changes");
-    pub const DIRTY_SCRIPT: Str = Str::new("文稿有未保存的改动", "Script has unsaved changes");
-    pub const DIRTY_SCRIPT_OF: Str = Str::new("的文稿", "'s script");
     pub const DIRTY_GO_SAVE: Str = Str::new("去处理", "Review");
     pub const SAVE_SHORTCUT: Str = Str::new("保存（{mod}S）", "Save ({mod}S)");
     pub const SAVED_ALL: Str = Str::new("已保存", "Saved");
@@ -1261,6 +1261,7 @@ pub mod L {
     pub const SPLIT_NO_CHANGE: Str =
         Str::new("已是当前断句，无需调整", "Already segmented cleanly");
     pub const TASK_START_ALIGN: Str = Str::new("开始时间轴", "Start aligning");
+    pub const MATCH_REMATCH: Str = Str::new("重新匹配", "Rematch");
     pub const TASK_STOP_ALIGN: Str = Str::new("停止时间轴", "Stop aligning");
 
     pub const MODEL_TYPE_ASR: Str = Str::new("语音识别", "Speech recognition");
@@ -1713,16 +1714,27 @@ pub fn history_day_label(day: &str) -> String {
 }
 
 pub fn history_day_count(count: usize) -> String {
-    match ui_lang() {
+    history_day_count_in(ui_lang(), count)
+}
+
+pub fn history_day_count_in(lang: UiLang, count: usize) -> String {
+    match lang {
         UiLang::Zh => format!("{count} 条"),
         UiLang::En => format!("{count} items"),
     }
 }
 
-pub fn dirty_script_of(name: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{name}{}", t(L::DIRTY_SCRIPT_OF)),
-        UiLang::En => format!("script of {name}"),
+pub fn dirty_script_object_in(lang: UiLang, name: &str) -> String {
+    match lang {
+        UiLang::Zh => format!("{name}（文稿）"),
+        UiLang::En => format!("{name} (script)"),
+    }
+}
+
+pub fn dirty_script_status_in(lang: UiLang, name: &str) -> String {
+    match lang {
+        UiLang::Zh => format!("文稿：{name} 未保存"),
+        UiLang::En => format!("Script: {name} unsaved"),
     }
 }
 
@@ -1731,12 +1743,6 @@ pub fn dirty_settings_in(lang: UiLang) -> String {
 }
 pub fn dirty_hotwords_in(lang: UiLang) -> String {
     L::DIRTY_HOTWORDS.get(lang).to_owned()
-}
-pub fn dirty_script_in(lang: UiLang, name: &str) -> String {
-    match lang {
-        UiLang::Zh => format!("{name} {}", L::DIRTY_SCRIPT.get(UiLang::Zh)),
-        UiLang::En => format!("{name}: {}", L::DIRTY_SCRIPT.get(UiLang::En)),
-    }
 }
 
 pub fn dirty_count_in(lang: UiLang, n: usize) -> String {
@@ -1747,18 +1753,18 @@ pub fn dirty_count_in(lang: UiLang, n: usize) -> String {
     }
 }
 
-pub fn quit_body(parts: &[String], running: bool) -> String {
+pub fn quit_body_in(lang: UiLang, parts: &[String], running: bool) -> String {
     let mut out = String::new();
     if !parts.is_empty() {
-        out.push_str(t(L::QUIT_UNSAVED_BODY));
-        out.push_str(&parts.join(match ui_lang() {
+        out.push_str(L::QUIT_UNSAVED_BODY.get(lang));
+        out.push_str(&parts.join(match lang {
             UiLang::Zh => "、",
             UiLang::En => ", ",
         }));
         out.push('\n');
     }
     if running {
-        out.push_str(t(L::QUIT_RUNNING_BODY));
+        out.push_str(L::QUIT_RUNNING_BODY.get(lang));
     }
     out
 }
@@ -2153,10 +2159,24 @@ pub fn history_selection_title(lang: UiLang, n: usize) -> String {
 }
 
 pub fn history_selected(n: usize) -> String {
-    match ui_lang() {
+    history_selected_in(ui_lang(), n)
+}
+
+pub fn history_selected_in(lang: UiLang, n: usize) -> String {
+    match lang {
         UiLang::Zh => format!("已选 {n} 条"),
         UiLang::En => format!("{n} selected"),
     }
+}
+
+/// 历史页底栏/工具条共用的过滤结果计数：可见条数在前，有勾选时附选中数。
+pub fn history_filter_summary_in(lang: UiLang, visible: usize, selected: usize) -> String {
+    let mut summary = history_day_count_in(lang, visible);
+    if selected > 0 {
+        summary.push_str(" · ");
+        summary.push_str(&history_selected_in(lang, selected));
+    }
+    summary
 }
 
 pub fn history_exported(written: usize, skipped: usize) -> String {
@@ -2248,18 +2268,32 @@ pub fn queue_position(position: usize, total: usize) -> String {
     }
 }
 
-pub fn queue_summary(total: usize, pending: usize, running: usize, done: usize) -> String {
-    let parts: Vec<String> = match ui_lang() {
+pub fn queue_summary_in(lang: UiLang, summary: &crate::app::PageTaskSummary) -> String {
+    let crate::app::PageTaskSummary {
+        total,
+        pending,
+        queued,
+        running,
+        done,
+        error,
+    } = *summary;
+    let parts: Vec<String> = match lang {
         UiLang::Zh => {
             let mut v = vec![format!("{total} 个任务")];
             if pending > 0 {
                 v.push(format!("{pending} 待处理"));
+            }
+            if queued > 0 {
+                v.push(format!("{queued} 排队中"));
             }
             if running > 0 {
                 v.push(format!("{running} 进行中"));
             }
             if done > 0 {
                 v.push(format!("{done} 完成"));
+            }
+            if error > 0 {
+                v.push(format!("{error} 失败"));
             }
             v
         }
@@ -2272,11 +2306,17 @@ pub fn queue_summary(total: usize, pending: usize, running: usize, done: usize) 
             if pending > 0 {
                 v.push(format!("{pending} pending"));
             }
+            if queued > 0 {
+                v.push(format!("{queued} queued"));
+            }
             if running > 0 {
                 v.push(format!("{running} running"));
             }
             if done > 0 {
                 v.push(format!("{done} done"));
+            }
+            if error > 0 {
+                v.push(format!("{error} failed"));
             }
             v
         }
@@ -2641,10 +2681,17 @@ pub fn se_local_cues(n: usize, lang: UiLang) -> String {
     }
 }
 
-pub fn se_dirty_of(name: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{name}的字幕"),
-        UiLang::En => format!("subtitles for {name}"),
+pub fn se_dirty_object_in(lang: UiLang, name: &str) -> String {
+    match lang {
+        UiLang::Zh => format!("{name}（字幕）"),
+        UiLang::En => format!("{name} (subtitle)"),
+    }
+}
+
+pub fn se_dirty_status_in(lang: UiLang, name: &str) -> String {
+    match lang {
+        UiLang::Zh => format!("字幕：{name} 未保存"),
+        UiLang::En => format!("Subtitle: {name} unsaved"),
     }
 }
 
@@ -2953,6 +3000,92 @@ pub fn elapsed(label: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn unsaved_labels_separate_dialog_objects_from_standalone_status_sentences() {
+        assert_eq!(
+            dirty_script_object_in(UiLang::Zh, "sample.srt"),
+            "sample.srt（文稿）"
+        );
+        assert_eq!(
+            dirty_script_object_in(UiLang::En, "sample.srt"),
+            "sample.srt (script)"
+        );
+        assert_eq!(
+            se_dirty_object_in(UiLang::Zh, "sample.srt"),
+            "sample.srt（字幕）"
+        );
+        assert_eq!(
+            se_dirty_object_in(UiLang::En, "sample.srt"),
+            "sample.srt (subtitle)"
+        );
+
+        assert_eq!(
+            dirty_script_status_in(UiLang::Zh, "sample.srt"),
+            "文稿：sample.srt 未保存"
+        );
+        assert_eq!(
+            dirty_script_status_in(UiLang::En, "sample.srt"),
+            "Script: sample.srt unsaved"
+        );
+        assert_eq!(
+            se_dirty_status_in(UiLang::Zh, "sample.srt"),
+            "字幕：sample.srt 未保存"
+        );
+        assert_eq!(
+            se_dirty_status_in(UiLang::En, "sample.srt"),
+            "Subtitle: sample.srt unsaved"
+        );
+
+        for text in [
+            dirty_script_object_in(UiLang::Zh, "sample.srt"),
+            se_dirty_object_in(UiLang::Zh, "sample.srt"),
+            dirty_script_status_in(UiLang::Zh, "sample.srt"),
+            se_dirty_status_in(UiLang::Zh, "sample.srt"),
+            dirty_script_object_in(UiLang::En, "sample.srt"),
+            se_dirty_object_in(UiLang::En, "sample.srt"),
+        ] {
+            assert!(!text.contains("的字幕"), "不能出现「的字幕」粘连：{text}");
+            assert!(!text.contains("的文稿"), "不能出现「的文稿」粘连：{text}");
+        }
+
+        let parts_zh = vec![
+            L::NAV_SETTINGS.get(UiLang::Zh).to_owned(),
+            se_dirty_object_in(UiLang::Zh, "sample.srt"),
+        ];
+        let body_zh = quit_body_in(UiLang::Zh, &parts_zh, false);
+        assert!(
+            body_zh.contains("未保存：设置、sample.srt（字幕）"),
+            "关闭确认正文：{body_zh}"
+        );
+        assert!(
+            !body_zh.contains("的字幕"),
+            "关闭确认不能出现「的字幕」：{body_zh}"
+        );
+        let body_en = quit_body_in(
+            UiLang::En,
+            &[
+                L::NAV_SETTINGS.get(UiLang::En).to_owned(),
+                se_dirty_object_in(UiLang::En, "sample.srt"),
+            ],
+            false,
+        );
+        assert_eq!(body_en, "Unsaved: Settings, sample.srt (subtitle)\n");
+    }
+
+    #[test]
+    fn history_filter_summary_formats_visible_and_selected_in_explicit_language() {
+        assert_eq!(
+            history_filter_summary_in(UiLang::Zh, 3, 2),
+            "3 条 · 已选 2 条"
+        );
+        assert_eq!(
+            history_filter_summary_in(UiLang::En, 3, 2),
+            "3 items · 2 selected"
+        );
+        assert_eq!(history_filter_summary_in(UiLang::Zh, 0, 0), "0 条");
+        assert_eq!(history_filter_summary_in(UiLang::En, 3, 0), "3 items");
+    }
     use super::*;
     use oneasr_core::ModelId;
     use oneasr_core::update::UpdateError;
