@@ -818,11 +818,17 @@ impl QueueState {
             let interrupted_row = record.restored().interrupted;
             let path = PathBuf::from(&record.path);
             let mut task = Task::from_path(path.clone(), record.language.clone());
+            // from_path 已探测：文件在（含 0 字节）用实际大小；缺失/不可访问回填记录大小。
+            if task.source_availability.is_unavailable() {
+                task.size_bytes = record.size_bytes;
+            }
             task.id = record.id;
             crate::app::task::bump_task_id_counter(&task.id);
             task.hotword_group = record.hotword_group;
             if let Some(secs) = record.duration_secs {
                 task.duration = crate::app::task::DurationState::Known(secs);
+            } else if task.source_availability.is_unavailable() {
+                task.duration = crate::app::task::DurationState::Unknown;
             } else {
                 probe_commands.push(AppCommand::ProbeDuration {
                     id: task.id.clone(),
@@ -2083,6 +2089,27 @@ impl OneAsrApp {
         self.queue.match_selected_task()
     }
 
+    /// 显式「重新检查」源文件：更新缓存的可用性/大小；文件已恢复且时长未知时补探测时长。
+    pub(crate) fn recheck_source(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut probe = None;
+        let Some(task) = self.queue.find_task_mut(id) else {
+            return;
+        };
+        if task.refresh_source_availability() == crate::app::task::SourceAvailability::Available
+            && matches!(task.duration, crate::app::task::DurationState::Unknown)
+        {
+            probe = Some(task.path.clone());
+        }
+        let mut fx = AppEffects::notify().with_save_queue();
+        if let Some(path) = probe {
+            fx = fx.with_command(AppCommand::ProbeDuration {
+                id: id.to_owned(),
+                path,
+            });
+        }
+        self.apply_effects(fx, cx);
+    }
+
     pub(crate) fn open_task_folder(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         self.apply_effects(
             AppEffects::command(AppCommand::RevealPath(path.to_path_buf())),
@@ -2297,6 +2324,181 @@ mod tests {
         let mut task = Task::from_path(PathBuf::from(name), "zh");
         task.id = name.to_owned();
         task
+    }
+
+    fn queue_record_for(
+        id: &str,
+        path: &std::path::Path,
+        size_bytes: u64,
+        duration_secs: Option<f64>,
+    ) -> oneasr_core::task::QueueRecord {
+        oneasr_core::task::QueueRecord {
+            page_kind: None,
+            id: id.to_owned(),
+            path: path.display().to_string(),
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            size_bytes,
+            duration_secs,
+            language: "zh".into(),
+            hotword_group: None,
+            transcript: None,
+            output_file: None,
+            status: "pending".into(),
+            queue_seq: None,
+            asr_model: None,
+            aligner_model: None,
+            native_timestamps: None,
+        }
+    }
+
+    #[test]
+    fn restore_preserves_missing_source_metadata_and_uses_actual_size_for_existing() {
+        use crate::app::task::{DurationState, TaskTestDir};
+        let dir = TaskTestDir::new();
+        let existing = dir.0.join("existing.wav");
+        std::fs::write(&existing, b"0123456789").unwrap();
+        let empty = dir.0.join("empty.wav");
+        std::fs::write(&empty, b"").unwrap();
+        let missing = dir.0.join("missing.wav");
+        let missing_no_dur = dir.0.join("missing-no-dur.wav");
+
+        let records = vec![
+            queue_record_for("r-existing", &existing, 999, Some(42.0)),
+            queue_record_for("r-empty", &empty, 999, None),
+            queue_record_for("r-missing", &missing, 4096, Some(87.0)),
+            queue_record_for("r-missing-nodur", &missing_no_dur, 2048, None),
+        ];
+        oneasr_core::task::save_index(&dir.0, &records);
+
+        let mut queue = QueueState::default();
+        let settings = Settings::default();
+        let fx = oneasr_core::paths::run_with_scoped_data_root(Some(dir.0.clone()), || {
+            queue.restore(&settings)
+        });
+
+        let ok_row = queue.find_task("r-existing").unwrap();
+        assert_eq!(
+            ok_row.size_bytes, 10,
+            "存在文件以实际大小为准，不用索引里的旧值"
+        );
+        assert_eq!(ok_row.duration_seconds(), Some(42.0));
+
+        let empty_row = queue.find_task("r-empty").unwrap();
+        assert_eq!(empty_row.size_bytes, 0, "合法 0 字节文件大小是 0");
+
+        let gone = queue.find_task("r-missing").unwrap();
+        assert_eq!(gone.size_bytes, 4096, "缺失源文件必须保留索引里记录的大小");
+        assert_eq!(
+            gone.duration_seconds(),
+            Some(87.0),
+            "缺失源文件保留记录时长"
+        );
+        assert_eq!(gone.duration, DurationState::Known(87.0));
+
+        let gone_no_dur = queue.find_task("r-missing-nodur").unwrap();
+        assert_eq!(gone_no_dur.size_bytes, 2048);
+        assert!(
+            fx.commands.iter().all(|cmd| !matches!(
+                cmd,
+                AppCommand::ProbeDuration { id, .. } if id == "r-missing-nodur" || id == "r-missing"
+            )),
+            "缺失源文件不能派发时长探测命令"
+        );
+    }
+
+    #[test]
+    fn save_ready_scripts_respects_readonly_no_path_and_srt_mismatch_boundaries() {
+        use crate::app::task::{StagedTranscript, TaskTestDir};
+        let dir = TaskTestDir::new();
+
+        let txt_path = dir.0.join("plain.txt");
+        std::fs::write(&txt_path, "hello").unwrap();
+        let t = oneasr_core::transcript::read_transcript(&txt_path).unwrap();
+        let mut plain = task("a.wav");
+        plain.id = "a".into();
+        plain.transcript = Some(StagedTranscript::from_core_with_language(
+            &t,
+            Some(txt_path.clone()),
+            "zh",
+        ));
+        plain.script_mut().unwrap().set_text("changed hello".into());
+
+        let vtt_path = dir.0.join("sub.vtt");
+        std::fs::write(&vtt_path, "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nhi\n").unwrap();
+        let v = oneasr_core::transcript::read_transcript(&vtt_path).unwrap();
+        let mut vtt = task("b.wav");
+        vtt.id = "b".into();
+        vtt.transcript = Some(StagedTranscript::from_core_with_language(
+            &v,
+            Some(vtt_path.clone()),
+            "zh",
+        ));
+        vtt.script_mut().unwrap().set_text("changed vtt".into());
+
+        let srt_path = dir.0.join("sub.srt");
+        let srt_orig = "1\r\n00:00:00,000 --> 00:00:01,000\r\nhello\r\n";
+        std::fs::write(&srt_path, srt_orig).unwrap();
+        let s = oneasr_core::transcript::read_transcript(&srt_path).unwrap();
+        let mut srt = task("c.wav");
+        srt.id = "c".into();
+        srt.transcript = Some(StagedTranscript::from_core_with_language(
+            &s,
+            Some(srt_path.clone()),
+            "zh",
+        ));
+        srt.script_mut()
+            .unwrap()
+            .set_text("line one\nline two".into());
+
+        let mut no_path = task("d.wav");
+        no_path.id = "d".into();
+        let mut staged_no_path = StagedTranscript::from_core_with_language(&t, None, "zh");
+        staged_no_path.set_text("in memory only".into());
+        no_path.transcript = Some(staged_no_path);
+
+        let mut queue = QueueState {
+            tasks: vec![plain, vtt, srt, no_path],
+            ..Default::default()
+        };
+        let ids = vec![
+            "a".to_owned(),
+            "b".to_owned(),
+            "c".to_owned(),
+            "d".to_owned(),
+        ];
+        let saved = queue
+            .save_ready_scripts(&ids)
+            .expect("ready save skips non-writable rows");
+        assert_eq!(saved, 1, "只有可回写、非脏以外的普通 txt 被写回");
+        assert_eq!(std::fs::read_to_string(&txt_path).unwrap(), "changed hello");
+        assert_eq!(
+            std::fs::read_to_string(&vtt_path).unwrap(),
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nhi\n"
+        );
+        assert_eq!(std::fs::read_to_string(&srt_path).unwrap(), srt_orig);
+        assert!(
+            queue.find_task("c").unwrap().script().unwrap().dirty(),
+            "SRT 行数不匹配保留内存脏改动"
+        );
+        assert!(queue.find_task("d").unwrap().script().unwrap().dirty());
+
+        let fx_manual = queue.save_transcript("d");
+        assert!(fx_manual.notice.is_some(), "无源路径文稿手动保存如实报错");
+
+        // SRT 行数改回一致后可安全回写，且保留原时间码。
+        queue
+            .find_task_mut("c")
+            .unwrap()
+            .script_mut()
+            .unwrap()
+            .set_text("hello fixed".into());
+        assert_eq!(queue.save_ready_scripts(&["c".into()]).unwrap(), 1);
+        let after_srt = std::fs::read_to_string(&srt_path).unwrap();
+        assert!(
+            after_srt.contains("00:00:00,000 --> 00:00:01,000"),
+            "{after_srt}"
+        );
+        assert!(after_srt.contains("hello fixed"), "{after_srt}");
     }
 
     #[test]

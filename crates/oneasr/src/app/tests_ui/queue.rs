@@ -158,6 +158,165 @@ fn external_drag_overlay_mounts_only_while_dragging_then_exits(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn missing_source_row_shows_label_recheck_and_isolated_start_gate(cx: &mut TestAppContext) {
+    use crate::app::task::{SourceAvailability, TaskTestDir};
+    use crate::i18n::L;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let dir = TaskTestDir::new();
+    let app = fresh_app(cx);
+    clear_rows(cx, &app);
+    let asr = oneasr_core::ModelId::Qwen3Asr06B;
+    let align = {
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                app.update_settings(cx, |s| {
+                    s.language = "zh".into();
+                    s.select_asr_model(asr);
+                    s.output_srt = true;
+                    s.set_model_dir(
+                        asr,
+                        oneasr_core::model::testing::install_catalog_dir(asr, &dir.0),
+                    );
+                    let align = s.timeline_aligner();
+                    s.set_model_dir(
+                        align,
+                        oneasr_core::model::testing::install_catalog_dir(align, &dir.0),
+                    );
+                });
+                let s = app.settings().clone();
+                s.timeline_aligner()
+            })
+        })
+    };
+    let _ = align;
+
+    let good_path = dir.0.join("ui-good.wav");
+    let bad_path = dir.0.join("ui-bad.wav");
+    std::fs::write(&good_path, b"12345").unwrap();
+    std::fs::write(&bad_path, b"abcdefgh").unwrap();
+    let (good_id, bad_id) = cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.add_paths(vec![good_path.clone(), bad_path.clone()], cx);
+            let ids: Vec<String> = app.tasks().iter().map(|t| t.id.clone()).collect();
+            for t in app.queue.tasks.iter_mut() {
+                t.language = "zh".into();
+            }
+            (ids[0].clone(), ids[1].clone())
+        })
+    });
+
+    std::fs::remove_file(&bad_path).unwrap();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.recheck_source(&bad_id, cx);
+            app.select(&bad_id, cx);
+        });
+    });
+    assert_eq!(
+        cx.update(|cx| app
+            .read(cx)
+            .queue
+            .find_task(&bad_id)
+            .unwrap()
+            .source_availability),
+        SourceAvailability::Missing
+    );
+
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+    let (facts_label, bad_run_disabled, good_run_disabled, recheck_present) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let facts = window
+                .find("queue-detail-facts")
+                .label()
+                .map(str::to_owned)
+                .unwrap_or_default();
+            (
+                facts,
+                window.find(format!("run-row-{bad_id}")).disabled(),
+                window.find(format!("run-row-{good_id}")).disabled(),
+                window
+                    .try_find(format!("source-recheck-detail-{bad_id}"))
+                    .is_some()
+                    && window
+                        .try_find(format!("source-recheck-row-{bad_id}"))
+                        .is_some(),
+            )
+        })
+        .expect("render missing source detail");
+    let lang = cx.update(|cx| app.read(cx).ui_lang());
+    assert!(
+        facts_label.contains(L::SOURCE_MISSING.get(lang)),
+        "详情元信息优先显示源文件缺失：{facts_label}"
+    );
+    assert!(
+        !facts_label.starts_with("0 B"),
+        "不能显示误导性 0 B：{facts_label}"
+    );
+    assert_eq!(bad_run_disabled, Some(true), "缺失源文件的行启动钮应禁用");
+    assert_ne!(
+        good_run_disabled,
+        Some(true),
+        "同语言行不能被缺失行污染禁用"
+    );
+    assert!(recheck_present, "缺失行要有行上与详情 Recheck 入口");
+
+    // 文件已在磁盘重新出现，但不点 Recheck 时 render 不访问文件系统，缓存态不变。
+    std::fs::write(&bad_path, b"123456").unwrap();
+    let still_missing = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find(format!("source-recheck-row-{bad_id}"))
+                .is_some()
+        })
+        .expect("render before recheck");
+    assert!(still_missing, "render 本身不探测磁盘，状态靠缓存");
+    assert_eq!(
+        cx.update(|cx| app
+            .read(cx)
+            .queue
+            .find_task(&bad_id)
+            .unwrap()
+            .source_availability),
+        SourceAvailability::Missing
+    );
+
+    // 点击「重新检查」自愈：可用性、大小、Recheck 隐藏与启动门禁一起恢复。
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("source-recheck-detail-{bad_id}"), cx);
+        window.render_frame(cx);
+    })
+    .expect("click recheck button");
+    let row_state = cx.update(|cx| {
+        let t = app.read(cx).queue.find_task(&bad_id).unwrap();
+        (t.source_availability, t.size_bytes)
+    });
+    assert_eq!(row_state, (SourceAvailability::Available, 6));
+    cx.update_window(handle, |_, window, _cx| {
+        assert!(
+            window
+                .try_find(format!("source-recheck-detail-{bad_id}"))
+                .is_none()
+        );
+        assert!(
+            window
+                .try_find(format!("source-recheck-row-{bad_id}"))
+                .is_none()
+        );
+        assert_ne!(
+            window.find(format!("run-row-{bad_id}")).disabled(),
+            Some(true),
+            "Recheck 自愈后启动钮恢复可用"
+        );
+    })
+    .expect("verify healed row buttons");
+}
+
+#[gpui_kit::test]
 fn queue_rows_can_be_removed_and_undone(cx: &mut TestAppContext) {
     let app = fresh_app(cx);
     let dir = pin_data_root();

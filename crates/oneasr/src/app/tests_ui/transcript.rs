@@ -4,6 +4,177 @@ use gpui_kit::TestAppContext;
 use super::shared::*;
 
 #[gpui_kit::test]
+fn match_row_missing_source_blocks_without_polluting_peer_and_recheck_heals(
+    cx: &mut TestAppContext,
+) {
+    use crate::app::task::{SourceAvailability, TaskTestDir};
+    use gpui_kit::test::TestWindowExt as _;
+
+    let dir = TaskTestDir::new();
+    let app = fresh_app(cx);
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| {
+                s.output_srt = true;
+                s.language = "zh".into();
+                let ctc = oneasr_core::ModelId::OmniAsrCtc300M;
+                s.set_model_dir(
+                    ctc,
+                    oneasr_core::model::testing::install_catalog_dir(ctc, &dir.0),
+                );
+            });
+        });
+    });
+    let good_id = paired_task_id(
+        cx,
+        &app,
+        &dir.0,
+        "m-good.wav",
+        "m-good.txt",
+        "hello good",
+        "zh",
+    );
+    let bad_id = paired_task_id(
+        cx,
+        &app,
+        &dir.0,
+        "m-bad.wav",
+        "m-bad.txt",
+        "hello bad",
+        "zh",
+    );
+    let bad_media = dir.0.join("m-bad.wav");
+    std::fs::remove_file(&bad_media).unwrap();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = crate::ui::Screen::Transcript;
+            app.recheck_source(&bad_id, cx);
+            app.select_match(&good_id, cx);
+        });
+    });
+
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    let (good_dis, bad_dis, good_recheck, bad_recheck) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window.find(format!("match-run-{good_id}")).disabled(),
+                window.find(format!("match-run-{bad_id}")).disabled(),
+                window
+                    .try_find(format!("source-recheck-match-{good_id}"))
+                    .is_some(),
+                window
+                    .try_find(format!("source-recheck-match-{bad_id}"))
+                    .is_some(),
+            )
+        })
+        .expect("render transcript rows");
+    assert_ne!(good_dis, Some(true), "同语言可用行不能被缺失行污染");
+    assert_eq!(bad_dis, Some(true), "缺失源文件的匹配行启动钮应禁用");
+    assert!(!good_recheck, "可用行不显示 Recheck");
+    assert!(bad_recheck, "缺失行显示 Recheck");
+
+    std::fs::write(&bad_media, b"media back").unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("source-recheck-match-{bad_id}"), cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(format!("source-recheck-match-{bad_id}"))
+                .is_none()
+        );
+        assert_ne!(
+            window.find(format!("match-run-{bad_id}")).disabled(),
+            Some(true)
+        );
+    })
+    .expect("recheck heals transcript row");
+    assert_eq!(
+        cx.update(|cx| app
+            .read(cx)
+            .queue
+            .find_task(&bad_id)
+            .unwrap()
+            .source_availability),
+        SourceAvailability::Available
+    );
+}
+
+#[gpui_kit::test]
+fn app_start_entries_sync_editor_then_block_missing_without_writing_script(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let (app, handle, id) = fixture(cx, "start-block", "原稿", "zh", 1360.0, 760.0);
+    let media = pin_data_root().join("start-block.wav");
+    std::fs::remove_file(&media).unwrap();
+    let script_path = pin_data_root().join("start-block.txt");
+    let mtime = {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&script_path)
+            .unwrap();
+        f.set_times(std::fs::FileTimes::new().set_modified(t))
+            .unwrap();
+        t
+    };
+
+    for (round, mode) in ["single", "selected", "all"].into_iter().enumerate() {
+        let fresh_edit = format!("编辑器未同步的新正文-{round}");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let state = app
+                .read(cx)
+                .transcript_editor
+                .as_ref()
+                .expect("editor mounted")
+                .state
+                .clone();
+            state.update(cx, |s, cx| s.set_value(&fresh_edit, window, cx));
+            app.update(cx, |app, cx| {
+                app.notice = None;
+                match mode {
+                    "single" => app.start_task(&id, cx),
+                    "selected" => {
+                        app.start_selected_on_page(crate::app::task::TaskPageKind::Script, cx)
+                    }
+                    _ => app.start_all(cx),
+                }
+            });
+            window.render_frame(cx);
+        })
+        .expect("trigger app start entry");
+
+        cx.update(|cx| {
+            let a = app.read(cx);
+            let task = a.queue.find_task(&id).unwrap();
+            assert_eq!(
+                task.script().unwrap().text(),
+                fresh_edit,
+                "{mode} 第一步必须把编辑器未保存改动同步进内存态"
+            );
+            assert_eq!(task.status, crate::app::task::TaskStatus::Pending);
+            assert!(task.source_availability.is_unavailable());
+            assert!(a.running_task_id().is_none(), "{mode} 被拦不能启动 worker");
+            assert!(a.notice.is_some(), "{mode} 被拦必须有提示");
+        });
+        assert_eq!(
+            std::fs::read_to_string(&script_path).unwrap(),
+            "原稿",
+            "{mode} 门禁拦截时源文稿内容不变"
+        );
+        assert_eq!(
+            std::fs::metadata(&script_path).unwrap().modified().unwrap(),
+            mtime,
+            "{mode} 门禁拦截时源文稿 mtime 不变"
+        );
+    }
+}
+
+#[gpui_kit::test]
 fn the_side_by_side_ruler_stays_next_to_its_own_label(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
 

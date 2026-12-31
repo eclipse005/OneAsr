@@ -572,7 +572,7 @@ fn detail_body(
     let formats = crate::ui::enabled_formats_label(settings);
     let facts = format!(
         "{} · {} · {}",
-        task.size_label(),
+        task.meta_size_label(lang),
         task.duration.label(),
         i18n::source_language_label(&task.language, lang),
     );
@@ -641,6 +641,9 @@ fn detail_body(
         )
         .child(
             div()
+                .id("queue-detail-facts")
+                .test_support()
+                .aria_label(facts.clone())
                 .text_size(px(fs::META))
                 .text_color(ink.muted)
                 .child(facts),
@@ -753,7 +756,24 @@ fn detail_body(
                     .as_ref()
                     .map(|hotwords| detail_hotwords(app, task, hotwords, ink)),
             )
-            .child(row_actions(task, cx)),
+            .child(row_actions(task, cx))
+            .when(task.source_availability.is_unavailable(), |d| {
+                let recheck_id = task.id.clone();
+                d.child(
+                    btn::ghost(ElementId::Name(
+                        format!("source-recheck-detail-{}", task.id).into(),
+                    ))
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .label(t(L::SOURCE_RECHECK))
+                    .tooltip(t(L::SOURCE_RECHECK))
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.recheck_source(&recheck_id, cx);
+                        },
+                    )),
+                )
+            }),
     );
     panel.child(content).into_any_element()
 }
@@ -1342,6 +1362,11 @@ fn blocker_for_memo<'a>(
     if task.needs_script() {
         return Some(t(L::WHY_NO_SCRIPT).to_owned());
     }
+    // 源文件可用性必须按行判断、在共享 memo 之外：同语言同热词组的两行
+    // 不能互相污染（一行存在、一行缺失时缓存不能混用）。
+    if let Some(reason) = task.source_blocker_in(app.ui_lang()) {
+        return Some(reason);
+    }
     let key = (
         task.language.as_str(),
         task.hotword_group.as_deref(),
@@ -1741,6 +1766,27 @@ fn row(
                         .gap(px(space::S2))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(language_chip(app, task, compact, window, cx))
+                        .when(task.source_availability.is_unavailable(), |d| {
+                            let recheck_id = task.id.clone();
+                            d.child(
+                                btn::icon(
+                                    ElementId::Name(
+                                        format!("source-recheck-row-{}", task.id).into(),
+                                    ),
+                                    IconName::RefreshCw,
+                                    t(L::SOURCE_RECHECK),
+                                )
+                                .small()
+                                .h(px(32.0))
+                                .w(px(32.0))
+                                .tooltip(t(L::SOURCE_RECHECK))
+                                .on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| {
+                                        this.recheck_source(&recheck_id, cx);
+                                    },
+                                )),
+                            )
+                        })
                         .child(run_button(task, &start, StartButtonPlace::Row, cx))
                         .child(more_menu(task, &menu)),
                 ),
@@ -1769,7 +1815,11 @@ fn row_highlight(
 }
 
 fn row_facts(app: &OneAsrApp, task: &Task, ink: &Ink) -> AnyElement {
-    let facts = format!("{} · {}", task.size_label(), task.duration.label());
+    let facts = format!(
+        "{} · {}",
+        task.meta_size_label(app.ui_lang()),
+        task.duration.label()
+    );
     let (stages, total_ms) = timing_for_row(task.status, task.timing.as_ref());
     let timing = crate::ui::timing::facts_with_timing(
         ink,
@@ -2370,6 +2420,7 @@ struct RowMenuSpec {
     start: Option<RowMenuItem>,
     hotwords: Option<Rc<RowHotwords>>,
     copy_error: Option<RowMenuItem>,
+    recheck: Option<RowMenuItem>,
     open: MenuHandler,
     open_output: Option<MenuHandler>,
     remove: RowMenuItem,
@@ -2437,10 +2488,23 @@ fn row_menu_spec(
         })),
     };
 
+    let recheck_id = task.id.clone();
+    let recheck = task
+        .source_availability
+        .is_unavailable()
+        .then(|| RowMenuItem {
+            label: t(L::SOURCE_RECHECK).to_owned(),
+            disabled: false,
+            handler: Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.recheck_source(&recheck_id, cx);
+            })) as MenuHandler,
+        });
+
     Rc::new(RowMenuSpec {
         start: start_item,
         hotwords: row_hotwords(app, task, locked, cx),
         copy_error,
+        recheck,
         open,
         open_output,
         remove,
@@ -2547,6 +2611,16 @@ fn row_menu_items(
             OneAsrMenuItem::new(copy_error.label.clone())
                 .icon(IconName::Clipboard)
                 .disabled(copy_error.disabled)
+                .on_click(move |e, w, cx| (*handler)(e, w, cx)),
+        );
+    }
+
+    if let Some(recheck) = &spec.recheck {
+        let handler = recheck.handler.clone();
+        menu = menu.item(
+            OneAsrMenuItem::new(recheck.label.clone())
+                .icon(IconName::RefreshCw)
+                .disabled(recheck.disabled)
                 .on_click(move |e, w, cx| (*handler)(e, w, cx)),
         );
     }
@@ -2810,6 +2884,69 @@ mod tests {
         let menu = crate::ui::menu::OneAsrMenu::default().item(remove_item);
         let entries = menu.item_label_and_shortcut();
         assert_eq!(entries[0].1, Some(chord_hint("delete")));
+    }
+
+    #[gpui_kit::test]
+    fn source_blocker_is_outside_shared_memo_cache(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        use oneasr_core::ModelId;
+
+        let dir = crate::app::task::TaskTestDir::new();
+        crate::app::pin_test_data_root();
+        cx.update(gpui_kit::init);
+        let app = cx.update(|cx| cx.new(|cx| crate::app::OneAsrApp::new(cx, Vec::new())));
+        let asr = ModelId::Qwen3Asr06B;
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| {
+                    s.select_asr_model(asr);
+                    let aligner = s.timeline_aligner();
+                    s.set_model_dir(
+                        asr,
+                        oneasr_core::model::testing::install_catalog_dir(asr, &dir.0),
+                    );
+                    s.set_model_dir(
+                        aligner,
+                        oneasr_core::model::testing::install_catalog_dir(aligner, &dir.0),
+                    );
+                });
+            });
+        });
+
+        let good_path = dir.0.join("same-lang-good.wav");
+        std::fs::write(&good_path, b"media").unwrap();
+        let mut good = crate::app::task::Task::from_path(good_path, "zh");
+        good.hotword_group = Some("group".into());
+        let bad_path = dir.0.join("same-lang-missing.wav");
+        let mut bad = crate::app::task::Task::from_path(bad_path, "zh");
+        bad.hotword_group = Some("group".into());
+
+        for missing_first in [false, true] {
+            let mut memo = super::BlockerMemo::new();
+            let (good_res, bad_res) = cx.update(|cx| {
+                let a = app.read(cx);
+                if missing_first {
+                    let b = super::blocker_for_memo(a, &bad, &mut memo);
+                    let g = super::blocker_for_memo(a, &good, &mut memo);
+                    (g, b)
+                } else {
+                    let g = super::blocker_for_memo(a, &good, &mut memo);
+                    let b = super::blocker_for_memo(a, &bad, &mut memo);
+                    (g, b)
+                }
+            });
+            assert!(
+                good_res.is_none(),
+                "可用源文件不能被同语言缺失行连坐：{good_res:?}"
+            );
+            assert!(bad_res.is_some(), "缺失源文件必须被行级门禁拦下");
+            assert!(
+                bad_res
+                    .as_deref()
+                    .is_some_and(|m| m.contains("same-lang-missing.wav")),
+                "拦截提示要点名缺失文件：{bad_res:?}"
+            );
+        }
     }
 
     #[test]

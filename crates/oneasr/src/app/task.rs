@@ -55,6 +55,41 @@ impl DurationState {
     }
 }
 
+/// 源文件可用性的运行时缓存态：不落盘、不参与任务 ID / 工作目录指纹，
+/// 只在 from_path / restore / 显式重新检查 / 启动前复查时探测文件系统。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceAvailability {
+    Available,
+    Missing,
+    Inaccessible,
+}
+
+impl SourceAvailability {
+    pub fn is_missing(self) -> bool {
+        matches!(self, Self::Missing)
+    }
+
+    pub fn is_unavailable(self) -> bool {
+        self.is_missing() || matches!(self, Self::Inaccessible)
+    }
+
+    pub(crate) fn from_metadata_error(kind: std::io::ErrorKind) -> Self {
+        if kind == std::io::ErrorKind::NotFound {
+            Self::Missing
+        } else {
+            Self::Inaccessible
+        }
+    }
+
+    pub(crate) fn label(self, lang: UiLang) -> Option<&'static str> {
+        match self {
+            Self::Available => None,
+            Self::Missing => Some(crate::i18n::L::SOURCE_MISSING.get(lang)),
+            Self::Inaccessible => Some(crate::i18n::L::SOURCE_INACCESSIBLE.get(lang)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskModels {
     pub asr: oneasr_core::ModelId,
@@ -78,6 +113,7 @@ pub struct Task {
     pub path: PathBuf,
     pub name: String,
     pub size_bytes: u64,
+    pub source_availability: SourceAvailability,
     pub duration: DurationState,
 
     pub format: String,
@@ -449,16 +485,16 @@ impl Task {
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
-        let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let format = path
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_else(|| "—".into());
-        Self {
+        let mut task = Self {
             id: new_id(),
             path,
             name,
-            size_bytes,
+            size_bytes: 0,
+            source_availability: SourceAvailability::Available,
             duration: DurationState::Probing,
             format,
             language: normalize_source_language(&language.into()),
@@ -475,11 +511,47 @@ impl Task {
             models: None,
             page: TaskPageKind::Auto,
             transcript: None,
+        };
+        task.refresh_source_availability();
+        task
+    }
+
+    /// 重新探测源文件元数据并更新缓存的 `source_availability`（渲染层不调它）。
+    /// Available 以实际大小为准（含合法 0 字节）；Missing / Inaccessible 保留
+    /// 原 `size_bytes`，不把不可用误写成 0 B。
+    pub fn refresh_source_availability(&mut self) -> SourceAvailability {
+        match std::fs::metadata(&self.path) {
+            Ok(meta) if meta.is_file() => {
+                self.size_bytes = meta.len();
+                self.source_availability = SourceAvailability::Available;
+            }
+            Ok(_) => {
+                self.source_availability = SourceAvailability::Inaccessible;
+            }
+            Err(err) => {
+                self.source_availability = SourceAvailability::from_metadata_error(err.kind());
+            }
         }
+        self.source_availability
     }
 
     pub fn size_label(&self) -> String {
         format_bytes(self.size_bytes)
+    }
+
+    /// 行元信息里的尺寸位：源文件不可用时优先明确显示原因，而非 `0 B`。
+    pub fn meta_size_label(&self, lang: UiLang) -> String {
+        match self.source_availability.label(lang) {
+            Some(label) => label.to_owned(),
+            None => self.size_label(),
+        }
+    }
+
+    /// 源文件门禁原因（缓存态，不访问磁盘）；可用时返回 `None`。
+    pub fn source_blocker_in(&self, lang: UiLang) -> Option<String> {
+        self.source_availability
+            .label(lang)
+            .map(|label| crate::i18n::source_unavailable_in(lang, label, &self.name))
     }
 
     pub fn set_status(&mut self, status: TaskStatus) {
@@ -488,6 +560,86 @@ impl Task {
         }
         self.status = status;
         self.status_changed_at = Some(Instant::now());
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::{SourceAvailability, Task, TaskTestDir};
+    use oneasr_core::i18n::UiLang;
+
+    #[test]
+    fn metadata_error_kind_maps_to_missing_or_inaccessible() {
+        use std::io::ErrorKind;
+        assert_eq!(
+            SourceAvailability::from_metadata_error(ErrorKind::NotFound),
+            SourceAvailability::Missing
+        );
+        assert_eq!(
+            SourceAvailability::from_metadata_error(ErrorKind::PermissionDenied),
+            SourceAvailability::Inaccessible,
+            "权限错误必须标 Inaccessible，不能误报文件已删除"
+        );
+        assert_eq!(
+            SourceAvailability::from_metadata_error(ErrorKind::Other),
+            SourceAvailability::Inaccessible
+        );
+        assert!(SourceAvailability::Missing.is_missing());
+        assert!(SourceAvailability::Missing.is_unavailable());
+        assert!(SourceAvailability::Inaccessible.is_unavailable());
+        assert!(!SourceAvailability::Available.is_missing());
+        assert!(!SourceAvailability::Available.is_unavailable());
+    }
+
+    #[test]
+    fn from_path_distinguishes_zero_byte_file_from_missing_and_refreshes_self_heal() {
+        let dir = TaskTestDir::new();
+        let zero = dir.0.join("zero.wav");
+        std::fs::write(&zero, b"").unwrap();
+        let task_zero = Task::from_path(&zero, "zh");
+        assert_eq!(task_zero.source_availability, SourceAvailability::Available);
+        assert_eq!(task_zero.size_bytes, 0);
+        assert_eq!(task_zero.meta_size_label(UiLang::En), "0 B");
+
+        let file = dir.0.join("heal.wav");
+        std::fs::write(&file, b"12345").unwrap();
+        let mut task = Task::from_path(&file, "zh");
+        assert_eq!(task.source_availability, SourceAvailability::Available);
+        assert_eq!(task.size_bytes, 5);
+
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            task.refresh_source_availability(),
+            SourceAvailability::Missing,
+            "删除后复查应立即标 Missing，不用等重启"
+        );
+        assert_eq!(task.size_bytes, 5, "Missing 时保留原大小");
+        assert_eq!(
+            task.meta_size_label(UiLang::Zh),
+            crate::i18n::L::SOURCE_MISSING.get(UiLang::Zh)
+        );
+        assert_eq!(
+            task.meta_size_label(UiLang::En),
+            "Source file missing",
+            "缺失行元信息优先显示缺失文案而非 0 B"
+        );
+
+        std::fs::write(&file, b"123456789").unwrap();
+        assert_eq!(
+            task.refresh_source_availability(),
+            SourceAvailability::Available,
+            "文件重新出现后复查自愈"
+        );
+        assert_eq!(task.size_bytes, 9, "自愈后大小更新为最新实际大小");
+        assert_eq!(task.meta_size_label(UiLang::En), task.size_label());
+
+        task.source_availability = SourceAvailability::Inaccessible;
+        assert_eq!(
+            task.meta_size_label(UiLang::Zh),
+            "无法访问源文件",
+            "不可访问与已删除文案分开，不误报文件被删"
+        );
+        assert_eq!(task.meta_size_label(UiLang::En), "Source file inaccessible");
     }
 }
 

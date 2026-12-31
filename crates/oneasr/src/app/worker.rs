@@ -549,6 +549,19 @@ impl WorkerHandle {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn spawn_test_executor<E, F>(
+        tx: Sender<Msg>,
+        idle: Duration,
+        make: F,
+    ) -> std::io::Result<Self>
+    where
+        E: JobExecutor + 'static,
+        F: FnOnce() -> E + Send + 'static,
+    {
+        Self::spawn_with(tx, idle, make)
+    }
+
     pub fn run(&self, job: JobSpec) {
         if let Some(tx) = &self.cmd_tx {
             let _ = tx.send(WorkerCmd::Run(Box::new(job)));

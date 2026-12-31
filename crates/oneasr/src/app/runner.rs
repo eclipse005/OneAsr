@@ -267,6 +267,38 @@ fn batch_saved_sec(media_sec: f64, process_sec: f64) -> f64 {
     (media_sec - process_sec).max(0.0)
 }
 
+fn batch_summary_notice(batch: BatchState, batch_warning: Option<String>) -> Option<Notice> {
+    if batch.ok + batch.err == 1 && batch.warned > 0 {
+        return None;
+    }
+    let saved = batch_saved_sec(batch.media_sec, batch.process_sec);
+    let summary = crate::i18n::batch_summary(
+        &crate::i18n::duration_s(saved.round() as u64),
+        batch.ok + batch.err,
+        batch.ok,
+        batch.err,
+    );
+    let mut notice = if batch.err > 0 || batch.warned > 0 {
+        Notice::warn(summary)
+    } else {
+        Notice::ok(summary)
+    };
+    if batch.warned > 0
+        && let Some(detail) = batch_warning
+    {
+        notice = notice.with_detail(detail);
+    }
+    Some(notice)
+}
+
+fn refresh_candidate_sources(queue: &mut QueueState, ids: &[String]) {
+    for id in ids {
+        if let Some(t) = queue.find_task_mut(id) {
+            t.refresh_source_availability();
+        }
+    }
+}
+
 pub(super) fn settings_for_row(
     settings: &Settings,
     hotwords: &HotwordStore,
@@ -491,6 +523,9 @@ impl RunnerState {
         if task.needs_script() {
             return Some(crate::i18n::t(L::WHY_NO_SCRIPT).to_owned());
         }
+        if let Some(reason) = task.source_blocker_in(oneasr_core::i18n::ui_lang()) {
+            return Some(reason);
+        }
         let row = settings_for_row(settings, hotwords, task, oneasr_core::i18n::ui_lang());
         if task.has_script() {
             row.can_start_transcript().err()
@@ -530,37 +565,29 @@ impl RunnerState {
             }
             return AppEffects::notice(Notice::info(crate::i18n::t(L::NO_PENDING)));
         }
-        // 每一行都要过自己的门禁：自动页也一样，不能只看全局设置而漏掉
-        // 某一行不支持的语言或空热词组。
+        // 收集完候选后先逐行复查磁盘上的源文件可用性（文件重新出现可自愈），
+        // 再过模型/文稿门禁；全部通过前绝不调用 save_ready_scripts 写回源文稿。
+        let candidate_ids: Vec<String> = candidates.iter().map(|t| t.id.clone()).collect();
+        refresh_candidate_sources(queue, &candidate_ids);
+        let candidates: Vec<Task> = candidate_ids
+            .iter()
+            .filter_map(|id| queue.find_task(id).cloned())
+            .collect();
         for task in &candidates {
             if let Some(reason) = Self::start_blocker_for(settings, hotwords, task) {
                 return AppEffects::notice(blocked_notice(reason));
             }
         }
-        // 文稿页全部开始与单行开始同一口径：先把可回写的脏文稿保存好，
-        // 只读格式或 SRT 拆行不匹配留在内存里交给 worker。
-        if page == Some(TaskPageKind::Script) {
-            let ids: Vec<String> = candidates.iter().map(|t| t.id.clone()).collect();
-            if let Err(err) = queue.save_ready_scripts(&ids) {
-                return AppEffects::notice(Notice::error(crate::i18n::script_save_blocked(&err)));
-            }
+        // 只读格式、无源路径或 SRT 拆行不匹配的文稿由 save_ready_scripts 自己跳过。
+        if let Err(err) = queue.save_ready_scripts(&candidate_ids) {
+            return AppEffects::notice(Notice::error(crate::i18n::script_save_blocked(&err)));
         }
 
         self.batch.get_or_insert(BatchState::default());
         match page {
             None => queue.assign_positions(true),
-            Some(want) => {
-                let pending_ids: Vec<String> = queue
-                    .tasks()
-                    .iter()
-                    .filter(|t| {
-                        t.status == TaskStatus::Pending
-                            && !t.needs_script()
-                            && t.page_kind() == want
-                    })
-                    .map(|t| t.id.clone())
-                    .collect();
-                for id in &pending_ids {
+            Some(_) => {
+                for id in &candidate_ids {
                     queue.enqueue(id);
                 }
             }
@@ -590,13 +617,19 @@ impl RunnerState {
         {
             return AppEffects::default();
         }
-        // 只保存可回写的文稿；VTT/ASS 与 SRT 拆行不匹配只把内存正文交给
-        // worker，保留脏标记和源文件时间戳。
-        if let Err(err) = queue.save_ready_scripts(std::slice::from_ref(&row.id)) {
-            return AppEffects::notice(Notice::error(crate::i18n::script_save_blocked(&err)));
+        // 先复查源文件与模型/文稿门禁，通过后才写回文稿：被拦截时源文稿内容
+        // 与 mtime 都不动。VTT/ASS 与 SRT 拆行不匹配仍只把内存正文交给 worker。
+        if let Some(t) = queue.find_task_mut(id) {
+            t.refresh_source_availability();
         }
+        let Some(row) = queue.find_task(id).cloned() else {
+            return AppEffects::default();
+        };
         if let Some(reason) = Self::start_blocker_for(settings, hotwords, &row) {
             return AppEffects::notice(blocked_notice(reason));
+        }
+        if let Err(err) = queue.save_ready_scripts(std::slice::from_ref(&row.id)) {
+            return AppEffects::notice(Notice::error(crate::i18n::script_save_blocked(&err)));
         }
 
         self.batch.get_or_insert(BatchState::default());
@@ -636,6 +669,12 @@ impl RunnerState {
             }
             return AppEffects::notice(Notice::info(crate::i18n::t(L::NO_PENDING)));
         }
+        let candidate_ids: Vec<String> = eligible.iter().map(|row| row.id.clone()).collect();
+        refresh_candidate_sources(queue, &candidate_ids);
+        let eligible: Vec<Task> = candidate_ids
+            .iter()
+            .filter_map(|id| queue.find_task(id).cloned())
+            .collect();
         for row in &eligible {
             if let Some(reason) = Self::start_blocker_for(settings, hotwords, row) {
                 return AppEffects::notice(blocked_notice(reason));
@@ -666,6 +705,57 @@ impl RunnerState {
         hotwords: &HotwordStore,
         tx: &Sender<Msg>,
     ) -> AppEffects {
+        // 出队执行前逐行复查（源文件 + 既有模型/文稿门禁）：排队期间源文件消失
+        // 的行干净标 Error 并移出排队，继续找下一条可运行的排队任务。
+        let mut target = id.to_owned();
+        let mut skipped: Vec<String> = Vec::new();
+        loop {
+            let failure = queue.find_task_mut(&target).and_then(|t| {
+                t.refresh_source_availability();
+                Self::start_blocker_for(settings, hotwords, t)
+            });
+            let Some(reason) = failure else {
+                break;
+            };
+            let can_fail = queue
+                .find_task(&target)
+                .is_some_and(|t| matches!(t.status, TaskStatus::Pending | TaskStatus::Queued))
+                && self.running_id.as_deref() != Some(target.as_str());
+            if !can_fail {
+                break;
+            }
+            if let Some(t) = queue.find_task_mut(&target) {
+                t.set_status(TaskStatus::Error);
+                t.queue_seq = None;
+                t.error = Some(reason.clone());
+            }
+            if let Some(batch) = self.batch.as_mut() {
+                batch.err += 1;
+            }
+            skipped.push(reason.clone());
+            match queue.next_queued_id() {
+                Some(next_id) => target = next_id,
+                None => {
+                    // 队列已无可运行行：不 spawn worker、不留 Queued/Processing，
+                    // 通知绝不能退成绿色 Ok（InvFailureNeverShowsGreenOk）。
+                    self.running_id = None;
+                    self.progress = None;
+                    self.fraction = None;
+                    self.plan.clear();
+                    let summary = self.batch.take().filter(|b| b.ok > 0).and_then(|b| {
+                        let mut n = batch_summary_notice(b, self.last_batch_warning.take())?;
+                        if n.detail.is_none() {
+                            n = n.with_detail(skipped[0].clone());
+                        }
+                        Some(n)
+                    });
+                    self.last_batch_warning = None;
+                    return AppEffects::notice(summary.unwrap_or_else(|| Notice::error(reason)))
+                        .with_save_queue();
+                }
+            }
+        }
+        let id = target.as_str();
         let Some(task) = queue.find_task(id).cloned() else {
             return AppEffects::default();
         };
@@ -717,7 +807,11 @@ impl RunnerState {
             t.timing = None;
             t.queue_seq = None;
         }
-        AppEffects::notify().with_save_queue()
+        let mut fx = AppEffects::notify().with_save_queue();
+        if let Some(first_reason) = skipped.into_iter().next() {
+            fx.notice = Some(Notice::error(first_reason));
+        }
+        fx
     }
 
     fn release_after_task(&mut self, settings: &Settings) {
@@ -1073,29 +1167,8 @@ impl RunnerState {
         } else if let Some(batch) = self.batch.take()
             && batch.ok > 0
         {
-            let batch_warning = self.last_batch_warning.take();
-            if batch.ok + batch.err == 1 && batch.warned > 0 {
-                // 单任务带告警收尾时保留具体告警原文，不被“1 成功 / 0 失败”覆盖。
-            } else {
-                let saved = batch_saved_sec(batch.media_sec, batch.process_sec);
-                let summary = crate::i18n::batch_summary(
-                    &crate::i18n::duration_s(saved.round() as u64),
-                    batch.ok + batch.err,
-                    batch.ok,
-                    batch.err,
-                );
-                let mut notice = if batch.err > 0 || batch.warned > 0 {
-                    Notice::warn(summary)
-                } else {
-                    Notice::ok(summary)
-                };
-                if batch.warned > 0
-                    && let Some(detail) = batch_warning
-                {
-                    notice = notice.with_detail(detail);
-                }
-                effects.notice = Some(notice);
-            }
+            // 单任务带告警收尾时 helper 返回 None，保留具体告警原文，不被汇总覆盖。
+            effects.notice = batch_summary_notice(batch, self.last_batch_warning.take());
         } else {
             self.last_batch_warning = None;
         }
@@ -1208,9 +1281,7 @@ impl OneAsrApp {
     }
 
     pub(crate) fn start_selected_on_page(&mut self, page: TaskPageKind, cx: &mut Context<Self>) {
-        if page == TaskPageKind::Script {
-            self.sync_from_transcript_editor(cx);
-        }
+        self.sync_from_transcript_editor(cx);
         let ids = self.queue.selected_ids(page);
         let effects = self.runner.start_tasks(
             &mut self.queue,
@@ -1317,7 +1388,11 @@ mod tests {
         assert_eq!(notice.text, why);
         let path = dir.0.join("ready.txt");
         std::fs::write(&path, "ready").unwrap();
-        queue.tasks.push(task("ready.wav"));
+        let ready_media = dir.0.join("ready.wav");
+        std::fs::write(&ready_media, b"media").unwrap();
+        let mut ready_row = task("ready.wav");
+        ready_row.path = ready_media;
+        queue.tasks.push(ready_row);
         queue.attach_transcript("ready.wav", path);
         runner.start_all_for(&mut queue, &settings, &store, &tx, Some(Script));
         assert_eq!(queue.tasks[0].status, TaskStatus::Pending);
@@ -1334,7 +1409,11 @@ mod tests {
         let original = "1\r\n00:00:00,000 --> 00:00:01,000\r\none two\r\n\r\n";
         std::fs::write(&path, original).unwrap();
         let mut queue = QueueState::default();
-        queue.tasks.push(task("clip.wav"));
+        let clip_media = dir.0.join("clip.wav");
+        std::fs::write(&clip_media, b"media").unwrap();
+        let mut clip_row = task("clip.wav");
+        clip_row.path = clip_media;
+        queue.tasks.push(clip_row);
         queue.attach_transcript("clip.wav", path.clone());
         let staged = queue.tasks[0].script_mut().unwrap();
         assert!(!staged.is_srt_line_count_mismatch());
@@ -2265,10 +2344,18 @@ mod tests {
     fn start_tasks_and_stop_tasks_act_only_on_selected_rows() {
         let mut runner = RunnerState::default();
         let mut queue = QueueState::default();
-        let mut a = task("a.wav");
-        let b = task("b.wav");
-        let c = task("c.wav");
-        let d = task("d.wav");
+        let dir_files = crate::app::task::TaskTestDir::new();
+        let with_media = |name: &str| {
+            let p = dir_files.0.join(name);
+            std::fs::write(&p, b"media").unwrap();
+            let mut row = task(name);
+            row.path = p;
+            row
+        };
+        let mut a = with_media("a.wav");
+        let b = with_media("b.wav");
+        let c = with_media("c.wav");
+        let d = with_media("d.wav");
         a.status = TaskStatus::Processing;
         queue.tasks = vec![a, b, c, d];
         let _ = runner.session.try_start("a.wav");
@@ -2324,6 +2411,7 @@ mod tests {
         std::fs::write(&script_path, original).unwrap();
         let mut row = task(name);
         row.path = media;
+        row.refresh_source_availability();
         row.page = crate::app::task::TaskPageKind::Script;
         let parsed = oneasr_core::transcript::read_transcript(&script_path).unwrap();
         let mut staged = crate::app::task::StagedTranscript::from_core_with_language(
@@ -2334,6 +2422,498 @@ mod tests {
         staged.set_text("edited".into());
         row.transcript = Some(staged);
         (row, script_path)
+    }
+
+    fn pin_script_mtime(path: &std::path::Path) -> std::time::SystemTime {
+        let t = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_times(std::fs::FileTimes::new().set_modified(t))
+            .unwrap();
+        t
+    }
+
+    fn assert_script_untouched(
+        queue: &QueueState,
+        script_path: &std::path::Path,
+        original: &str,
+        mtime: std::time::SystemTime,
+        row_id: &str,
+    ) {
+        assert_eq!(
+            std::fs::read_to_string(script_path).unwrap(),
+            original,
+            "门禁拦截时绝不能改写源文稿内容"
+        );
+        assert_eq!(
+            std::fs::metadata(script_path).unwrap().modified().unwrap(),
+            mtime,
+            "门禁拦截时源文稿 mtime 不能变"
+        );
+        let row = queue.find_task(row_id).unwrap();
+        assert_eq!(row.status, TaskStatus::Pending, "被拦任务不能排入队列");
+        assert!(row.script().unwrap().dirty(), "未写回的脏文稿保留脏标记");
+    }
+
+    #[test]
+    fn single_start_blocks_missing_source_and_model_gate_before_writing_script() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let settings = alignment_settings(&dir.0);
+        let store = HotwordStore::default();
+        let (tx, _rx) = std::sync::mpsc::channel();
+
+        // 1. 源文件在加入后被删除（缓存态还是 Available 也不能漏检）。
+        let (row, script_path) = script_task(&dir.0, "gone.wav", "gone.txt", "original gone");
+        std::fs::remove_file(&row.path).unwrap();
+        let mtime = pin_script_mtime(&script_path);
+        let mut queue = QueueState::default();
+        queue.tasks = vec![row];
+        let mut runner = RunnerState::default();
+        runner.running_id = Some("active".into());
+        let fx = runner.start_task(&mut queue, "gone.wav", &settings, &store, &tx);
+        assert!(fx.notice.is_some(), "缺失源文件必须给拦截提示");
+        assert_script_untouched(&queue, &script_path, "original gone", mtime, "gone.wav");
+
+        // 2. 源文件存在但模型未就绪：同样一个字节都不能提前写回。
+        let (row2, script2_path) =
+            script_task(&dir.0, "nomodel.wav", "nomodel.txt", "original model");
+        let mtime2 = pin_script_mtime(&script2_path);
+        let mut bare_settings = Settings {
+            output_srt: true,
+            ..Settings::default()
+        };
+        bare_settings.set_model_dir(
+            oneasr_core::ModelId::OmniAsrCtc300M,
+            dir.0.join("definitely-missing-ctc-dir"),
+        );
+        let blocker = RunnerState::start_blocker_for(&bare_settings, &store, &row2);
+        assert!(
+            blocker.is_some(),
+            "前提：bare_settings 确实会被模型门禁拦下，实际：{blocker:?}"
+        );
+        let mut queue2 = QueueState::default();
+        queue2.tasks = vec![row2];
+        let fx2 = runner.start_task(&mut queue2, "nomodel.wav", &bare_settings, &store, &tx);
+        assert!(fx2.notice.is_some());
+        assert_script_untouched(
+            &queue2,
+            &script2_path,
+            "original model",
+            mtime2,
+            "nomodel.wav",
+        );
+    }
+
+    #[test]
+    fn batch_and_all_start_block_partial_missing_without_writing_any_script() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let settings = alignment_settings(&dir.0);
+        let store = HotwordStore::default();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut runner = RunnerState::default();
+        runner.running_id = Some("active".into());
+
+        for mode in ["selected", "all"] {
+            let (mut a, path_a) = script_task(&dir.0, "keep-a.wav", "keep-a.txt", "alpha original");
+            let (mut b, path_b) = script_task(&dir.0, "gone-b.wav", "gone-b.txt", "beta original");
+            a.hotword_group = Some("shared".into());
+            b.hotword_group = Some("shared".into());
+            a.language = "zh".into();
+            b.language = "zh".into();
+            std::fs::remove_file(&b.path).unwrap();
+            let mtime_a = pin_script_mtime(&path_a);
+            let mtime_b = pin_script_mtime(&path_b);
+            let mut queue = QueueState::default();
+            queue.tasks = vec![a, b];
+
+            let fx = if mode == "selected" {
+                runner.start_tasks(
+                    &mut queue,
+                    &["keep-a.wav".into(), "gone-b.wav".into()],
+                    &settings,
+                    &store,
+                    &tx,
+                )
+            } else {
+                runner.start_all_for(
+                    &mut queue,
+                    &settings,
+                    &store,
+                    &tx,
+                    Some(crate::app::task::TaskPageKind::Script),
+                )
+            };
+            let notice = fx
+                .notice
+                .unwrap_or_else(|| panic!("{mode} 遇到缺失源文件必须拦截"));
+            let msg = notice.message(oneasr_core::i18n::UiLang::En);
+            let msg_zh = notice.message(oneasr_core::i18n::UiLang::Zh);
+            assert!(
+                msg.contains("gone-b") || msg_zh.contains("gone-b"),
+                "{mode} 批量拦截提示必须点名缺失文件：{msg} / {msg_zh}"
+            );
+            assert_script_untouched(&queue, &path_a, "alpha original", mtime_a, "keep-a.wav");
+            assert_script_untouched(&queue, &path_b, "beta original", mtime_b, "gone-b.wav");
+        }
+    }
+
+    struct RecordingExecutor {
+        seen_tx: std::sync::mpsc::Sender<(u64, PathBuf)>,
+    }
+
+    impl crate::app::worker::JobExecutor for RecordingExecutor {
+        fn run_job(
+            &mut self,
+            job: crate::app::worker::JobSpec,
+            _emit: &mut (dyn FnMut(RunEvent) + Send),
+        ) {
+            let input = match &job.kind {
+                crate::app::worker::JobKind::Transcribe { input } => input.clone(),
+                crate::app::worker::JobKind::Align { audio, .. } => audio.clone(),
+            };
+            let _ = self.seen_tx.send((job.job_id, input));
+            // 不发自发终止事件：保持任务处于 Processing，直到测试手动投递 Done/Failed。
+        }
+
+        fn release(&mut self) {}
+        fn sync_settings(&mut self, _settings: &Settings) {}
+        fn is_resident(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn queued_source_vanishes_at_dequeue_fails_cleanly_and_continues() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let mut settings = qwen_settings();
+        settings.output_srt = true;
+        let asr_id = oneasr_core::ModelId::Qwen3Asr06B;
+        let align_id = settings.timeline_aligner();
+        settings.set_model_dir(
+            asr_id,
+            oneasr_core::model::testing::install_catalog_dir(asr_id, &dir.0),
+        );
+        settings.set_model_dir(
+            align_id,
+            oneasr_core::model::testing::install_catalog_dir(align_id, &dir.0),
+        );
+        let store = HotwordStore::default();
+
+        // 1. 前一条失败、队列里只剩已消失的排队行：干净失败收尾，绝不出绿色 Ok，也不 spawn worker。
+        let mut runner = RunnerState::default();
+        let mut queue = QueueState::default();
+        let make_row = |name: &str| {
+            let p = dir.0.join(name);
+            std::fs::write(&p, b"media").unwrap();
+            let mut r = Task::from_path(p, "zh");
+            r.language = "zh".into();
+            r
+        };
+        let prev = make_row("prev.wav");
+        let prev_id = prev.id.clone();
+        let mut q1 = make_row("vanish-1.wav");
+        q1.status = TaskStatus::Queued;
+        q1.queue_seq = Some(1);
+        let q1_id = q1.id.clone();
+        let mut q2 = make_row("vanish-2.wav");
+        q2.status = TaskStatus::Queued;
+        q2.queue_seq = Some(2);
+        let q2_id = q2.id.clone();
+        let mut prev = prev;
+        prev.status = TaskStatus::Processing;
+        queue.tasks = vec![prev, q1, q2];
+
+        let started = runner.session.try_start(&prev_id).expect("start prev");
+        runner.running_id = Some(prev_id.clone());
+        runner.batch = Some(super::BatchState::default());
+
+        // 排队之后才把源文件删掉（缓存态仍是 Available）。
+        std::fs::remove_file(&queue.find_task(&q1_id).unwrap().path).unwrap();
+        std::fs::remove_file(&queue.find_task(&q2_id).unwrap().path).unwrap();
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (_c, fx) = runner.on_worker_msg(
+            crate::app::worker::WorkerMsg::Job {
+                job_id: started.job_id,
+                event: RunEvent::Failed {
+                    message: "prev decode boom".into(),
+                    cancelled: false,
+                },
+            },
+            &mut queue,
+            &settings,
+            &store,
+            &tx,
+        );
+        assert!(runner.worker.is_none(), "出队门禁拦截时绝不能拉起 worker");
+        assert_eq!(
+            fx.notice.as_ref().map(|n| n.kind),
+            Some(NoticeKind::Error),
+            "整批失败收尾绝不能退成绿色 Ok"
+        );
+        for id in [&prev_id, &q1_id, &q2_id] {
+            let t = queue.find_task(id).unwrap();
+            assert_eq!(t.status, TaskStatus::Error, "{id} 应干净失败收尾");
+            assert!(t.queue_seq.is_none());
+        }
+        for id in [&q1_id, &q2_id] {
+            let t = queue.find_task(id).unwrap();
+            assert_eq!(
+                t.source_availability,
+                crate::app::task::SourceAvailability::Missing
+            );
+            assert!(
+                t.error.as_deref().is_some_and(|e| e.contains("vanish")),
+                "行错误要点名缺失源文件：{:?}",
+                t.error
+            );
+        }
+        assert!(runner.session.is_idle());
+        assert!(!runner.in_flight());
+        assert!(!queue.has_running_or_queued(), "无残留 Queued/Processing");
+
+        // 2. 排队的 q1 源文件消失、q2 仍在：q1 标 Error 并由 fake executor 继续跑 q2。
+        let mut runner = RunnerState::default();
+        let mut queue = QueueState::default();
+        let mut running = make_row("running.wav");
+        running.status = TaskStatus::Processing;
+        let running_id = running.id.clone();
+        let mut vanish = make_row("vanish-head.wav");
+        vanish.status = TaskStatus::Queued;
+        vanish.queue_seq = Some(1);
+        let vanish_id = vanish.id.clone();
+        let mut next_ok = make_row("next-ok.wav");
+        next_ok.status = TaskStatus::Queued;
+        next_ok.queue_seq = Some(2);
+        let next_ok_id = next_ok.id.clone();
+        let next_ok_path = next_ok.path.clone();
+        queue.tasks = vec![running, vanish, next_ok];
+
+        std::fs::remove_file(&queue.find_task(&vanish_id).unwrap().path).unwrap();
+
+        let (job_tx, job_rx) = std::sync::mpsc::channel();
+        runner.worker = Some(
+            crate::app::worker::WorkerHandle::spawn_test_executor(
+                tx.clone(),
+                Duration::from_secs(60),
+                move || RecordingExecutor { seen_tx: job_tx },
+            )
+            .expect("spawn fake worker"),
+        );
+        let started = runner
+            .session
+            .try_start(&running_id)
+            .expect("start running");
+        runner.running_id = Some(running_id.clone());
+        runner.batch = Some(super::BatchState::default());
+
+        let (_c, fx) = runner.on_worker_msg(
+            crate::app::worker::WorkerMsg::Job {
+                job_id: started.job_id,
+                event: RunEvent::Done {
+                    output: None,
+                    timeline: None,
+                },
+            },
+            &mut queue,
+            &settings,
+            &store,
+            &tx,
+        );
+        assert!(fx.save_queue, "出队失败与继续调度必须落盘 index");
+
+        let (_dispatched_job, dispatched_path) = job_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("下一条可用排队任务必须真正被派发给 worker");
+        assert_eq!(
+            dispatched_path, next_ok_path,
+            "跳过失联行后派发的必须是下一行"
+        );
+        assert_eq!(
+            queue.find_task(&vanish_id).map(|t| t.status),
+            Some(TaskStatus::Error)
+        );
+        assert_eq!(
+            queue.find_task(&next_ok_id).map(|t| t.status),
+            Some(TaskStatus::Processing)
+        );
+        assert_eq!(runner.running_id.as_deref(), Some(next_ok_id.as_str()));
+        assert_eq!(
+            runner.session.active_task_id(),
+            Some(next_ok_id.as_str()),
+            "session 与 Processing 行一致（InvNoZombieProcessing）"
+        );
+        let processing_count = queue
+            .tasks()
+            .iter()
+            .filter(|t| t.status == TaskStatus::Processing)
+            .count();
+        assert_eq!(processing_count, 1);
+
+        // 3. 前一条已完成（batch.ok == 1），唯一排队行在出队前消失：
+        // 整批收尾绝不能退回绿色 Ok（InvFailureNeverShowsGreenOk），且要计入失败并带原因。
+        let mut runner = RunnerState::default();
+        let mut queue = QueueState::default();
+        let mut done_prev = make_row("done-prev.wav");
+        done_prev.status = TaskStatus::Processing;
+        let done_prev_id = done_prev.id.clone();
+        let mut vanish_last = make_row("vanish-last.wav");
+        vanish_last.status = TaskStatus::Queued;
+        vanish_last.queue_seq = Some(1);
+        let vanish_last_id = vanish_last.id.clone();
+        queue.tasks = vec![done_prev, vanish_last];
+        std::fs::remove_file(&queue.find_task(&vanish_last_id).unwrap().path).unwrap();
+
+        let started = runner
+            .session
+            .try_start(&done_prev_id)
+            .expect("start done-prev");
+        runner.running_id = Some(done_prev_id.clone());
+        runner.batch = Some(super::BatchState::default());
+
+        let (_c, fx) = runner.on_worker_msg(
+            crate::app::worker::WorkerMsg::Job {
+                job_id: started.job_id,
+                event: RunEvent::Done {
+                    output: None,
+                    timeline: None,
+                },
+            },
+            &mut queue,
+            &settings,
+            &store,
+            &tx,
+        );
+        let notice = fx.notice.expect("整批收尾必须给出通知");
+        assert_eq!(
+            notice.kind,
+            NoticeKind::Warn,
+            "前成功 + 后出队失败必须降级为 Warn，绝不能是绿色 Ok：{notice:?}"
+        );
+        assert!(
+            notice
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("vanish-last.wav")),
+            "汇总通知详情必须带上失联文件名：{:?}",
+            notice.detail
+        );
+        let summary_zh = notice.message(oneasr_core::i18n::UiLang::Zh);
+        assert!(
+            summary_zh.contains("1") && (summary_zh.contains("失败") || summary_zh.contains("2")),
+            "汇总通知必须计入出队失败数：{summary_zh}"
+        );
+        assert_eq!(
+            queue.find_task(&vanish_last_id).map(|t| t.status),
+            Some(TaskStatus::Error)
+        );
+        assert!(runner.session.is_idle());
+        assert!(!queue.has_running_or_queued());
+    }
+
+    #[test]
+    fn start_rechecks_disk_and_self_heals_reappeared_source() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let settings = alignment_settings(&dir.0);
+        let store = HotwordStore::default();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let media = dir.0.join("heal-media.wav");
+        // 先建后删，让任务在 Missing 缓存态下创建（或直接缓存 Missing）。
+        std::fs::write(&media, b"123").unwrap();
+        let (mut row, script_path) =
+            script_task(&dir.0, "heal-media.wav", "heal-script.txt", "orig");
+        std::fs::remove_file(&media).unwrap();
+        row.refresh_source_availability();
+        assert_eq!(
+            row.source_availability,
+            crate::app::task::SourceAvailability::Missing
+        );
+
+        let mut queue = QueueState::default();
+        queue.tasks = vec![row];
+        let mut runner = RunnerState::default();
+        runner.running_id = Some("other-running".into());
+
+        // 文件还没回来时，脚本编辑器里的新改动不能被写回，但 start_task 复查后缓存仍是 Missing。
+        let fx_missing = runner.start_task(&mut queue, "heal-media.wav", &settings, &store, &tx);
+        assert!(fx_missing.notice.is_some());
+        assert_eq!(std::fs::read_to_string(&script_path).unwrap(), "orig");
+
+        // 文件重新出现：用户直接点启动（不点重新检查）也应复查自愈并启动/入队、写回就绪脏文稿。
+        std::fs::write(&media, b"123456").unwrap();
+        let fx = runner.start_task(&mut queue, "heal-media.wav", &settings, &store, &tx);
+        assert!(
+            fx.notice.is_none(),
+            "文件恢复后启动门禁应放行：{:?}",
+            fx.notice
+        );
+        let row = queue.find_task("heal-media.wav").unwrap();
+        assert_eq!(row.status, TaskStatus::Queued);
+        assert_eq!(
+            row.source_availability,
+            crate::app::task::SourceAvailability::Available
+        );
+        assert_eq!(row.size_bytes, 6);
+        assert_eq!(std::fs::read_to_string(&script_path).unwrap(), "edited");
+        assert!(!row.script().unwrap().dirty());
+    }
+
+    #[test]
+    fn auto_page_all_start_saves_ready_script_only_after_precheck() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let settings = qwen_settings();
+        let store = HotwordStore::default();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut settings = settings;
+        settings.output_srt = true;
+        let asr_id = oneasr_core::ModelId::Qwen3Asr06B;
+        let align_id = settings.timeline_aligner();
+        settings.set_model_dir(
+            asr_id,
+            oneasr_core::model::testing::install_catalog_dir(asr_id, &dir.0),
+        );
+        settings.set_model_dir(
+            align_id,
+            oneasr_core::model::testing::install_catalog_dir(align_id, &dir.0),
+        );
+
+        let (mut auto_row, script_path) = script_task(&dir.0, "auto.wav", "auto.txt", "auto orig");
+        auto_row.page = crate::app::task::TaskPageKind::Auto;
+        let mut queue = QueueState::default();
+        queue.tasks = vec![auto_row];
+        let mut runner = RunnerState::default();
+        runner.running_id = Some("other-running".into());
+
+        // Auto 行挂的脏文稿：源文件缺失时全部开始同样不写回。
+        std::fs::remove_file(&queue.find_task("auto.wav").unwrap().path).unwrap();
+        let fx_block = runner.start_all_for(
+            &mut queue,
+            &settings,
+            &store,
+            &tx,
+            Some(crate::app::task::TaskPageKind::Auto),
+        );
+        assert!(fx_block.notice.is_some());
+        assert_eq!(std::fs::read_to_string(&script_path).unwrap(), "auto orig");
+        assert_eq!(
+            queue.find_task("auto.wav").unwrap().status,
+            TaskStatus::Pending
+        );
+
+        // 源文件恢复后，Auto 全部开始与单行/多选一致：先保存可回写脏文稿再排队。
+        std::fs::write(dir.0.join("auto.wav"), b"media restored").unwrap();
+        let fx_ok = runner.start_all_for(
+            &mut queue,
+            &settings,
+            &store,
+            &tx,
+            Some(crate::app::task::TaskPageKind::Auto),
+        );
+        assert!(fx_ok.notice.is_none());
+        assert_eq!(
+            queue.find_task("auto.wav").unwrap().status,
+            TaskStatus::Queued
+        );
+        assert_eq!(std::fs::read_to_string(&script_path).unwrap(), "edited");
     }
 
     #[test]
@@ -2399,9 +2979,15 @@ mod tests {
             align_id,
             oneasr_core::model::testing::install_catalog_dir(align_id, &dir2.0),
         );
+        let good_media = dir2.0.join("good.wav");
+        let bad_media = dir2.0.join("bad.wav");
+        std::fs::write(&good_media, b"media").unwrap();
+        std::fs::write(&bad_media, b"media").unwrap();
         let mut good = task("good.wav");
+        good.path = good_media;
         good.language = "zh".into();
         let mut bad = task("bad.wav");
+        bad.path = bad_media;
         bad.language = "uk".into();
         let mut queue = QueueState::default();
         queue.tasks = vec![good, bad];
@@ -2467,7 +3053,10 @@ mod tests {
         assert_eq!(first.script().unwrap().text(), "edited");
         let blocked_dir = dir.0.join("target-is-a-directory.txt");
         std::fs::create_dir_all(&blocked_dir).unwrap();
+        let second_media = dir.0.join("second.wav");
+        std::fs::write(&second_media, b"media").unwrap();
         let mut second = task("second.wav");
+        second.path = second_media;
         second.page = crate::app::task::TaskPageKind::Script;
         let parsed = oneasr_core::transcript::read_transcript(&first_path).unwrap();
         let mut second_staged = crate::app::task::StagedTranscript::from_core_with_language(

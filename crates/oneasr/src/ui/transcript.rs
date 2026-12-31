@@ -688,6 +688,10 @@ fn match_blocker_memo<'a>(
     if task.needs_script() {
         return Some(t(L::WHY_NO_SCRIPT).to_owned());
     }
+    // 与队列页同一口径：源文件可用性在共享 memo 之外按行单独判断。
+    if let Some(reason) = task.source_blocker_in(app.ui_lang()) {
+        return Some(reason);
+    }
     let key = (
         task.language.as_str(),
         task.hotword_group.as_deref(),
@@ -927,6 +931,12 @@ fn match_row<'a>(
     let open_folder: ActionHandler = Rc::new(
         cx.listener(move |this, _: &ClickEvent, _, cx| this.open_task_folder(&open_path, cx)),
     );
+    let recheck_id = id.clone();
+    let recheck_source: ActionHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        cx.stop_propagation();
+        this.recheck_source(&recheck_id, cx);
+    }));
+    let source_unavailable = task.source_availability.is_unavailable();
     let remove_task_id = id.clone();
     let remove_task: ActionHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
         cx.stop_propagation();
@@ -1163,6 +1173,26 @@ fn match_row<'a>(
                 .flex_shrink_0()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(attach)
+                .when(task.source_availability.is_unavailable(), |d| {
+                    let recheck_id = task.id.clone();
+                    d.child(
+                        btn::icon(
+                            ElementId::Name(format!("source-recheck-match-{}", task.id).into()),
+                            IconName::RefreshCw,
+                            t(L::SOURCE_RECHECK),
+                        )
+                        .small()
+                        .h(px(28.0))
+                        .w(px(28.0))
+                        .tooltip(t(L::SOURCE_RECHECK))
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.recheck_source(&recheck_id, cx);
+                            },
+                        )),
+                    )
+                })
                 .child(run_button)
                 .child(delete),
         );
@@ -1221,6 +1251,18 @@ fn match_row<'a>(
                         .on_click(move |e, w, cx| (*copy)(e, w, cx)),
                 );
             }
+            let menu = if source_unavailable {
+                menu.item(
+                    OneAsrMenuItem::new(t(L::SOURCE_RECHECK))
+                        .icon(IconName::RefreshCw)
+                        .on_click({
+                            let recheck = recheck_source.clone();
+                            move |e, w, c| (*recheck)(e, w, c)
+                        }),
+                )
+            } else {
+                menu
+            };
             menu.item(
                 OneAsrMenuItem::new(t(L::TASK_OPEN_DIR))
                     .icon(IconName::Folder)
@@ -2379,6 +2421,63 @@ mod guide_tests {
     use super::{
         ReadoutAnchor, clamped_guide_offset, fs, guide_offset, readout_anchor, snapped_guide_limit,
     };
+
+    #[gpui_kit::test]
+    fn match_source_blocker_is_outside_shared_memo_cache(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        use oneasr_core::ModelId;
+
+        let dir = crate::app::task::TaskTestDir::new();
+        crate::app::pin_test_data_root();
+        cx.update(gpui_kit::init);
+        let app = cx.update(|cx| cx.new(|cx| crate::app::OneAsrApp::new(cx, Vec::new())));
+        let asr = ModelId::Qwen3Asr06B;
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| {
+                    s.select_asr_model(asr);
+                    let aligner = s.timeline_aligner();
+                    s.set_model_dir(
+                        asr,
+                        oneasr_core::model::testing::install_catalog_dir(asr, &dir.0),
+                    );
+                    s.set_model_dir(
+                        aligner,
+                        oneasr_core::model::testing::install_catalog_dir(aligner, &dir.0),
+                    );
+                });
+            });
+        });
+
+        let good_path = dir.0.join("match-good.wav");
+        std::fs::write(&good_path, b"media").unwrap();
+        let mut good = crate::app::task::Task::from_path(good_path, "zh");
+        good.hotword_group = Some("group".into());
+        let bad_path = dir.0.join("match-missing.wav");
+        let mut bad = crate::app::task::Task::from_path(bad_path, "zh");
+        bad.hotword_group = Some("group".into());
+
+        for missing_first in [false, true] {
+            let mut memo = std::collections::HashMap::new();
+            let (bad_res, good_res) = cx.update(|cx| {
+                let a = app.read(cx);
+                if missing_first {
+                    let b = super::match_blocker_memo(a, &bad, &mut memo);
+                    let g = super::match_blocker_memo(a, &good, &mut memo);
+                    (b, g)
+                } else {
+                    let g = super::match_blocker_memo(a, &good, &mut memo);
+                    let b = super::match_blocker_memo(a, &bad, &mut memo);
+                    (b, g)
+                }
+            });
+            assert!(bad_res.is_some(), "文稿页缺失源文件必须被拦下");
+            assert!(
+                good_res.is_none(),
+                "文稿页共享 memo 不能污染可用行：{good_res:?}"
+            );
+        }
+    }
     #[test]
     fn guide_snaps_and_clamps() {
         assert_eq!(guide_offset(10, true), fs::BODY * 10.);

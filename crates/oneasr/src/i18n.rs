@@ -270,6 +270,9 @@ pub mod L {
         "保存到源文件（SRT 保留时间码）",
         "Save to file (keeps SRT timings)",
     );
+    pub const SOURCE_MISSING: Str = Str::new("源文件缺失", "Source file missing");
+    pub const SOURCE_INACCESSIBLE: Str = Str::new("无法访问源文件", "Source file inaccessible");
+    pub const SOURCE_RECHECK: Str = Str::new("重新检查", "Recheck");
     pub const TR_SAVED: Str = Str::new("文稿已保存", "Script saved");
     pub const TR_SAVE_NO_PATH: Str = Str::new(
         "这份文稿没有源文件，没法保存回去",
@@ -1242,8 +1245,8 @@ pub mod L {
     pub const POLISH_TITLE: Str =
         Str::new("把文稿收成字幕体？", "Polish the script for subtitles?");
     pub const POLISH_BODY: Str = Str::new(
-        "会把逗号、句号收成空格，并统一全半角；点「保存文稿」后才写入源文件。",
-        "This turns commas and periods into spaces and normalizes width; the source file changes only after you save.",
+        "会把逗号、句号收成空格并统一全半角。点「保存文稿」会把当前改动写入源文件；开始匹配或启动任务时也会先保存可回写的未保存文稿（行数变化的 SRT 留在内存），只读格式（VTT/ASS）或无源路径文稿不会写回原文件。",
+        "Turns commas and periods into spaces and normalizes width. Save script writes current edits to the source file; starting a match or task also saves dirty scripts that can be written back (SRTs whose line count changed stay in memory). Read-only formats (VTT/ASS) and scripts without a source path are never written back to their original file.",
     );
     pub const POLISH_OK: Str = Str::new("美化", "Polish");
     pub const RESET_SETTINGS_TITLE: Str =
@@ -1796,7 +1799,22 @@ pub fn hotword_delete_body(name: &str, n: usize) -> String {
     }
 }
 
+/// 源文件不可用拦截文案（带任务名，供行 tooltip / 启动拦截通知 / 出队失败错误共用）。
+pub fn source_unavailable_in(lang: UiLang, label: &str, name: &str) -> String {
+    match lang {
+        UiLang::Zh => format!("{label}：{name}"),
+        UiLang::En => format!("{label}: {name}"),
+    }
+}
+
 pub fn is_model_reason(reason: &str) -> bool {
+    if reason.starts_with(L::SOURCE_MISSING.zh)
+        || reason.starts_with(L::SOURCE_INACCESSIBLE.zh)
+        || reason.starts_with(L::SOURCE_MISSING.en)
+        || reason.starts_with(L::SOURCE_INACCESSIBLE.en)
+    {
+        return false;
+    }
     let lower = reason.to_ascii_lowercase();
     // 语言/热词拦截文案里也会提到「模型」，但它们不是模型没就绪。
     if reason.contains("支持的语种")
@@ -3195,6 +3213,46 @@ mod tests {
         assert_eq!(transcript_over_budget_jump(1, UiLang::En), "1 long line");
         assert_eq!(transcript_output_format("SRT", UiLang::Zh), "输出 SRT");
         assert_eq!(transcript_output_format("SRT", UiLang::En), "Output: SRT");
+    }
+
+    #[test]
+    fn source_blocker_and_polish_body_copy_are_bilingual_and_scoped() {
+        for avail in [
+            crate::app::task::SourceAvailability::Missing,
+            crate::app::task::SourceAvailability::Inaccessible,
+        ] {
+            for lang in [UiLang::Zh, UiLang::En] {
+                let reason = source_unavailable_in(
+                    lang,
+                    avail.label(lang).unwrap(),
+                    "model folder clip.wav",
+                );
+                assert!(!is_model_reason(&reason), "{reason}");
+                assert_eq!(short_reason_in(lang, &reason), reason, "{reason}");
+                assert!(reason.contains("model folder clip.wav"), "{reason}");
+            }
+        }
+        assert_eq!(L::SOURCE_MISSING.get(UiLang::Zh), "源文件缺失");
+        assert_eq!(L::SOURCE_MISSING.get(UiLang::En), "Source file missing");
+        assert_eq!(L::SOURCE_INACCESSIBLE.get(UiLang::Zh), "无法访问源文件");
+        assert_eq!(
+            L::SOURCE_INACCESSIBLE.get(UiLang::En),
+            "Source file inaccessible"
+        );
+
+        let zh = L::POLISH_BODY.get(UiLang::Zh);
+        assert!(zh.contains("保存文稿"), "{zh}");
+        assert!(zh.contains("开始匹配或启动任务时也会先保存"), "{zh}");
+        assert!(zh.contains("只读格式") && zh.contains("无源路径"), "{zh}");
+        assert!(!zh.contains("后才写入源文件"), "{zh}");
+        let en = L::POLISH_BODY.get(UiLang::En);
+        assert!(en.contains("Save script"), "{en}");
+        assert!(en.contains("starting a match or task also saves"), "{en}");
+        assert!(
+            en.contains("Read-only") && en.contains("without a source path"),
+            "{en}"
+        );
+        assert!(!en.contains("changes only after you save"), "{en}");
     }
 
     #[test]
