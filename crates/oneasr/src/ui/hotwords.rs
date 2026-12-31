@@ -4,7 +4,6 @@ use crate::ui::menu::{ContextMenuExt, OneAsrMenu, OneAsrMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
@@ -28,18 +27,21 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let store = app.hotword_store();
     let current_id = app.hotword_current();
     let current_group = current_id.as_deref().and_then(|id| store.group(id));
-    let banner = sensevoice_banner(app, width.gutter(), cx);
+    let banner = hotword_capability_banner(app, width.gutter(), cx);
+    let group_scroll = app.hotword_group_scroll();
 
     let mut rows = div()
         .id("hotword-group-list")
+        .test_support()
         .flex_1()
         .min_h_0()
         .w_full()
-        .overflow_y_scrollbar()
         .pr(px(size::SCROLLBAR_GUTTER))
         .flex()
         .flex_col()
-        .gap(px(space::S1));
+        .gap(px(space::S1))
+        .track_scroll(&group_scroll)
+        .overflow_y_scroll();
     for group in &store.groups {
         let group_id = &group.id;
         let selected = current_group.is_some_and(|current| current.id == *group_id);
@@ -52,11 +54,12 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         let is_default = hotword_group_is_default(store, group_id);
         let spec = hotword_tab_menu(app, group_id, cx);
         let for_click = group_id.clone();
-        let row_focus = crate::ui::keyed_tab_focus(
-            window,
-            cx,
-            ElementId::Name(format!("hw-tab-focus-{group_id}").into()),
-        );
+        let row_focus = app.hotword_row_focus(group_id, cx);
+        let rename_input = app
+            .hotword_rename
+            .as_ref()
+            .filter(|(id, _)| id == group_id)
+            .map(|(_, state)| state.clone());
         let mut row = div()
             .id(ElementId::Name(format!("hw-tab-{group_id}").into()))
             .test_support()
@@ -92,24 +95,61 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             } else {
                 FontWeight(400.0)
             })
-            .text_color(if selected { ink.accent_fg } else { ink.fg })
-            // 只挂 on_click：显式 focus 句柄的按钮在 Enter/Space 松开时会合成
-            // 一次点击，再挂 on_key_down 会激活两次。
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.commit_rename_hotword_group(window, cx);
-                this.select_hotword_group(&for_click, window, cx);
-            }))
-            .child(
+            .text_color(if selected { ink.accent_fg } else { ink.fg });
+        if let Some(input_state) = rename_input {
+            // 新建即在此行原地改名；输入框内部点击/Esc 不透传给词组行按钮。
+            row = row.child(
                 div()
+                    .id(ElementId::Name(format!("hw-row-rename-{group_id}").into()))
+                    .test_support()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(name),
+                    .h(px(24.0))
+                    .px(px(space::S1))
+                    .rounded(px(radius::CONTROL))
+                    .border_1()
+                    .border_color(ink.accent)
+                    .bg(ink.raised)
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                            cx.stop_propagation();
+                            this.cancel_rename_hotword_group(window, cx);
+                        }
+                    }))
+                    .child(
+                        Input::new(&input_state)
+                            .id(ElementId::Name(
+                                format!("hotword-rename-input-{group_id}").into(),
+                            ))
+                            .aria_label(t(L::GROUP_NAME))
+                            .appearance(false)
+                            .focus_bordered(false)
+                            .w_full()
+                            .h(px(22.0)),
+                    ),
             );
-        if !selected {
-            row = row.hover(|style| style.bg(ink.hover));
+        } else {
+            // 只挂 on_click：显式 focus 句柄的按钮在 Enter/Space 松开时会合成
+            // 一次点击，再挂 on_key_down 会激活两次。
+            row = row
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.commit_rename_hotword_group_no_focus(cx);
+                    this.select_hotword_group(&for_click, window, cx);
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(name),
+                );
+            if !selected {
+                row = row.hover(|style| style.bg(ink.hover));
+            }
         }
         if is_default {
             row = row.child(
@@ -157,7 +197,17 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .py(px(space::S3))
         .gap(px(space::S2))
         .child(div().w_full().pr(px(space::S3)).child(add_group))
-        .child(rows);
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(rows)
+                .child(gpui_kit::base::Scrollbar::vertical(&group_scroll)),
+        );
 
     let Some(group) = current_group else {
         // 零词组（删干净，或全新存储的初始态）：空态直接给新建入口，
@@ -229,6 +279,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         |_, _| crate::ui::motion::fly::FlyState::new(),
     );
     let fly_store = fly_state.read(cx).store.clone();
+    let fly_scroll = fly_state.read(cx).scroll.clone();
     let fly_now = cx.background_executor().now();
     let reduce = cx.reduce_motion();
     let fly_words: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
@@ -344,24 +395,32 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
 
     let fly_area_store = fly_store.clone();
     let fly_area_words = fly_words.clone();
+    let fly_area_scroll = fly_scroll.clone();
     let chip_area = div()
-        .on_children_prepainted(move |bounds, window, cx| {
-            if crate::ui::motion::fly::on_area(&fly_area_store, &fly_area_words, bounds, cx) {
+        .on_children_prepainted(move |_bounds, window, cx| {
+            if crate::ui::motion::fly::on_area(
+                &fly_area_store,
+                &fly_area_scroll,
+                &fly_area_words,
+                cx,
+            ) {
                 window.request_animation_frame();
             }
         })
         .id("hotword-chips")
+        .test_support()
         .relative()
         .flex_1()
         .min_h_0()
         .w_full()
-        .overflow_y_scrollbar()
+        .track_scroll(&fly_scroll)
+        .overflow_y_scroll()
         .pr(px(space::S5))
         .flex()
         .flex_col()
         .items_start()
         .gap(px(space::S3))
-        .child(word_entry(app, window, cx, &fly_store))
+        .child(word_entry(app, window, cx, &fly_store, &fly_words))
         .child(if words.is_empty() {
             div()
                 .text_size(px(fs::BODY))
@@ -374,6 +433,30 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .children(crate::ui::motion::fly::layer(
             &fly_store, fly_now, &ink, reduce,
         ));
+
+    // 视口可见区量测放在外层 wrapper 的第一个子元素（canvas 在 chip_area 之前
+    // prepaint）：on_area 当帧拿到的就是本帧可见区，不落后一帧。
+    let fly_viewport_store = fly_store.clone();
+    let chip_area_with_viewport = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    crate::ui::motion::fly::on_viewport(&fly_viewport_store, bounds)
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        )
+        .child(chip_area)
+        .child(gpui_kit::base::Scrollbar::vertical(&fly_scroll));
 
     // 编辑区与左轨一样贴边直角：外边距归零，靠左轨的 1px 右边框分栏；
     // 内容只在内部留 16px 呼吸（标题行与词牌区右缘再让出滚动条通道）。
@@ -391,7 +474,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .pb(px(space::S3))
         .gap(px(space::S4))
         .child(header)
-        .child(chip_area);
+        .child(chip_area_with_viewport);
 
     let mut view = div().flex_1().min_h_0().w_full().flex().flex_col();
     if let Some(banner) = banner {
@@ -546,22 +629,23 @@ fn default_star(group_id: &str, is_default: bool, cx: &mut Context<OneAsrApp>) -
     .into_any_element()
 }
 
-fn sensevoice_banner(
+fn hotword_capability_banner(
     app: &OneAsrApp,
     gutter: f32,
     cx: &mut Context<OneAsrApp>,
 ) -> Option<AnyElement> {
-    let status = app.sensevoice_status();
-    if status.ready {
-        return None;
-    }
+    let state = app.hotword_banner();
+    let needs_download = state.show_sensevoice_download();
+    let text = state.text_in(app.ui_lang());
     let ink = ink(cx);
     let key = ModelId::SenseVoiceSmall.as_str();
     let busy = app.download_percent(key);
 
-    // 轻量提示条，但左右缩进与页头按钮/正文对齐，不再满边贴到画布两端。
+    // 四因素动态能力说明：模型能力、当前识别语言（auto 不宣称支持）、
+    // SenseVoiceSmall 本地召回辅助就绪状态、默认组设置。文字允许折行，长句不破版。
     let mut bar = div()
         .id("hotword-model-banner")
+        .test_support()
         .w_full()
         .flex_shrink_0()
         .flex()
@@ -572,56 +656,74 @@ fn sensevoice_banner(
         .rounded(px(radius::CONTROL))
         .border_1()
         .border_color(ink.border)
-        .bg(ink.warn_soft)
+        .bg(if needs_download {
+            ink.warn_soft
+        } else {
+            ink.raised
+        })
         .child(
-            Icon::new(IconName::TriangleAlert)
-                .with_size(Size::Size(px(14.0)))
-                .text_color(ink.warn),
+            Icon::new(if needs_download {
+                IconName::TriangleAlert
+            } else {
+                IconName::Info
+            })
+            .with_size(Size::Size(px(14.0)))
+            .text_color(if needs_download {
+                ink.warn
+            } else if state.enabled_for_current() {
+                ink.accent
+            } else {
+                ink.muted
+            }),
         )
         .child(
             div()
+                .id("hotword-model-banner-text")
+                .test_support()
+                .role(Role::Label)
+                .aria_label(text.clone())
+                .flex_1()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
                 .text_size(px(fs::META))
-                .text_color(ink.warn)
-                .child(crate::i18n::hw_model_missing_in(app.ui_lang())),
-        )
-        .child(div().flex_1());
+                .text_color(if needs_download { ink.warn } else { ink.fg })
+                .child(text),
+        );
 
-    if let Some(pct) = busy {
-        bar = bar
-            .child(
-                Progress::new(ElementId::Name("hotword-model-progress".into()))
-                    .value(crate::ui::progress_percent(pct))
-                    .w(px(140.0)),
-            )
-            .child(
-                btn::danger_ghost("hotword-model-cancel")
+    if needs_download {
+        if let Some(pct) = busy {
+            bar = bar
+                .child(
+                    Progress::new(ElementId::Name("hotword-model-progress".into()))
+                        .value(crate::ui::progress_percent(pct))
+                        .w(px(140.0)),
+                )
+                .child(
+                    btn::danger_ghost("hotword-model-cancel")
+                        .small()
+                        .icon(IconName::X)
+                        .label(t(L::S_MODEL_CANCEL))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.cancel_download_id(ModelId::SenseVoiceSmall, cx);
+                        })),
+                );
+        } else {
+            bar = bar.child(
+                btn::secondary("hotword-model-download")
                     .small()
-                    .icon(IconName::X)
-                    .label(t(L::S_MODEL_CANCEL))
+                    .flex_shrink_0()
+                    .icon(IconName::Download)
+                    .label(format!(
+                        "{} {}",
+                        t(L::MODELS_ACT_DOWNLOAD),
+                        crate::i18n::format_size(oneasr_core::model::model_total_bytes(
+                            ModelId::SenseVoiceSmall
+                        ))
+                    ))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.cancel_download_id(ModelId::SenseVoiceSmall, cx);
+                        this.download_model_id(ModelId::SenseVoiceSmall, cx);
                     })),
             );
-    } else {
-        bar = bar.child(
-            btn::secondary("hotword-model-download")
-                .small()
-                .icon(IconName::Download)
-                .label(format!(
-                    "{} {}",
-                    t(L::MODELS_ACT_DOWNLOAD),
-                    crate::i18n::format_size(oneasr_core::model::model_total_bytes(
-                        ModelId::SenseVoiceSmall
-                    ))
-                ))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.download_model_id(ModelId::SenseVoiceSmall, cx);
-                })),
-        );
+        }
     }
 
     Some(
@@ -682,6 +784,7 @@ fn word_entry(
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
     fly_store: &crate::ui::motion::fly::FlyShared,
+    fly_words: &[String],
 ) -> AnyElement {
     let ink = ink(cx);
     let Some(state) = app.hotword_new_word.as_ref() else {
@@ -698,6 +801,23 @@ fn word_entry(
     };
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
     let empty = state.read(cx).value().trim().is_empty();
+    // 待飞与起飞期间抑制空框视觉 placeholder（aria_label 恒定保留无障碍名称）；
+    // 飞行收尾/取消/reduce_motion 或用户已输入文字时恢复正常 placeholder。
+    // 只在值不同时 set_placeholder，避免 render 期反复 notify。
+    let fly_now = cx.background_executor().now();
+    let reduce = cx.reduce_motion();
+    let suppress = empty
+        && crate::ui::motion::fly::flight_window_active(fly_store, fly_words, fly_now, reduce);
+    let desired_placeholder: &str = if suppress {
+        ""
+    } else {
+        t(L::HW_ADD_WORD_PLACEHOLDER)
+    };
+    let current_placeholder = state.read(cx).presentation().placeholder().to_string();
+    if current_placeholder != desired_placeholder {
+        let next = desired_placeholder.to_owned();
+        state.update(cx, |input, cx| input.set_placeholder(next, window, cx));
+    }
     let fly_row_store = fly_store.clone();
     div()
         .w_full()
@@ -726,6 +846,8 @@ fn word_entry(
                         .bg(ink.raised)
                         .child(
                             Input::new(state)
+                                .id("hotword-word-input")
+                                .aria_label(t(L::HW_ADD_WORD_PLACEHOLDER))
                                 .appearance(false)
                                 .focus_bordered(false)
                                 .w_full()
@@ -746,8 +868,8 @@ fn word_entry(
         .into_any_element()
 }
 
-/// 组名编辑：平时是标题文字，点击原地变输入框（Enter/失焦提交，Esc 取消）。
-/// 不再有独立编辑按钮和浮层；删组只走标题栏右侧的删除按钮（带确认）。
+/// 组名标题按钮：点击触发左侧词组列表对应行的行内改名（与新建词组同一入口、
+/// 同一改名状态，全应用只挂载一个改名输入框）；删组走标题栏右侧删除按钮。
 fn group_name_editor(
     app: &OneAsrApp,
     group_id: &str,
@@ -755,34 +877,6 @@ fn group_name_editor(
     ink: &Ink,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
-    if let Some((_, state)) = app.hotword_rename.as_ref().filter(|(id, _)| id == group_id) {
-        let state = state.clone();
-        return div()
-            .flex_1()
-            .min_w_0()
-            .h(px(size::CONTROL_FIELD))
-            .px(px(space::S3))
-            .flex()
-            .items_center()
-            .rounded(px(radius::CONTROL))
-            .border_1()
-            .border_color(ink.accent)
-            .bg(ink.raised)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.key.eq_ignore_ascii_case("escape") {
-                    cx.stop_propagation();
-                    this.cancel_rename_hotword_group(window, cx);
-                }
-            }))
-            .child(
-                Input::new(&state)
-                    .appearance(false)
-                    .focus_bordered(false)
-                    .w_full()
-                    .h(px(size::CONTROL_FIELD_INNER)),
-            )
-            .into_any_element();
-    }
     let tip = i18n::hotword_rename_tip(name);
     let id_click = group_id.to_owned();
     let focus = app.hotword_group_name_focus(group_id, cx);

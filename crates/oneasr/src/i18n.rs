@@ -1880,16 +1880,6 @@ pub fn engine_reason(reason: &str) -> &'static str {
 }
 
 /// 热词模型提示条：模型名统一取 ModelId 的展示标签（与模型卡一致为 SenseVoice）。
-pub(crate) fn hw_model_missing_in(lang: UiLang) -> String {
-    let name = ModelId::SenseVoiceSmall.label(lang);
-    match lang {
-        UiLang::Zh => format!("可先编辑词组。Qwen 中文转写启用热词需下载：{name}"),
-        UiLang::En => {
-            format!("Edit groups now. Qwen needs {name} for Chinese hotwords.")
-        }
-    }
-}
-
 pub fn engine_reason_in(lang: UiLang, reason: &str) -> &'static str {
     let lower = reason.to_ascii_lowercase();
     if reason.contains("不完整")
@@ -3198,21 +3188,11 @@ mod tests {
     }
 
     #[test]
-    fn hotword_model_banner_uses_canonical_model_label() {
+    fn hotword_empty_hint_stays_short_and_bilingual() {
         for lang in [UiLang::Zh, UiLang::En] {
-            let text = hw_model_missing_in(lang);
-            assert!(
-                text.contains(ModelId::SenseVoiceSmall.label(lang)),
-                "{text}"
-            );
-            assert!(
-                !text.contains("SenseVoiceSmall"),
-                "提示条不应露出注册表 id 而不是展示名：{text}"
-            );
             assert!(!L::HW_EMPTY_HINT.get(lang).contains('\n'));
             assert!(!L::HW_EMPTY_HINT.get(lang).trim().is_empty());
         }
-        assert!(hw_model_missing_in(UiLang::Zh).contains("："));
     }
 
     #[test]

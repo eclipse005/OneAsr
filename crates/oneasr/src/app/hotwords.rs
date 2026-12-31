@@ -39,6 +39,173 @@ pub(crate) fn hotwords_need_save(
     saved != current
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HotwordBannerLang {
+    Zh,
+    Auto,
+    Other,
+}
+
+/// 热词页顶部能力说明的四因素快照：转写模型热词能力、当前识别语言、
+/// SenseVoiceSmall 本地热词召回辅助就绪状态、默认组设置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HotwordBannerState {
+    pub model_supports: bool,
+    pub sv_required: bool,
+    pub lang_mode: HotwordBannerLang,
+    pub sv_ready: bool,
+    pub default_group: Option<String>,
+}
+
+impl HotwordBannerState {
+    pub(crate) fn enabled_for_current(&self) -> bool {
+        self.model_supports && self.lang_mode == HotwordBannerLang::Zh
+    }
+
+    pub(crate) fn show_sensevoice_download(&self) -> bool {
+        // SV 是热词召回专用本地辅助模型：未就绪即给下载入口（用户随时可能
+        // 切到 Qwen 中文），正文同时如实说明当前模型/语言是否启用热词。
+        !self.sv_ready
+    }
+
+    pub(crate) fn text_in(&self, lang: oneasr_core::i18n::UiLang) -> String {
+        use oneasr_core::i18n::UiLang;
+        let sv_label = oneasr_core::ModelId::SenseVoiceSmall.label(lang);
+        let mut parts: Vec<String> = Vec::new();
+        match lang {
+            UiLang::Zh => {
+                if !self.model_supports {
+                    parts.push(
+                        "当前转写模型不支持热词；使用 Qwen 模型并选择中文后可启用。".to_owned(),
+                    );
+                } else {
+                    match self.lang_mode {
+                        HotwordBannerLang::Auto => parts.push(
+                            "当前识别语言为自动检测，不保证中文输入，暂不启用热词；选择中文后可启用。"
+                                .to_owned(),
+                        ),
+                        HotwordBannerLang::Other => parts.push(
+                            "当前识别语言不使用热词。选择中文后可启用。".to_owned(),
+                        ),
+                        HotwordBannerLang::Zh => {
+                            parts.push("当前 Qwen 中文任务可使用热词。".to_owned())
+                        }
+                    }
+                }
+                if self.sv_required || !self.sv_ready {
+                    if self.sv_ready {
+                        parts.push(format!("本地热词召回辅助 {sv_label} 已就绪。"));
+                    } else {
+                        parts.push(format!(
+                            "本地热词召回辅助 {sv_label} 未就绪，需下载后用于本地热词召回。"
+                        ));
+                    }
+                }
+                if let Some(name) = &self.default_group {
+                    let name = if name.trim().is_empty() {
+                        L::HW_UNNAMED.get(lang)
+                    } else {
+                        name.as_str()
+                    };
+                    if self.enabled_for_current() {
+                        parts.push(format!(
+                            "新任务默认使用『{name}』组，不会重绑队列中已有任务。"
+                        ));
+                    } else {
+                        parts.push(format!(
+                            "默认组『{name}』仅对支持热词的模型与中文新任务生效，不会重绑队列中已有任务。"
+                        ));
+                    }
+                }
+                parts.concat()
+            }
+            UiLang::En => {
+                if !self.model_supports {
+                    parts.push(
+                        "The current transcription model does not use hotwords. Use a Qwen model with Chinese to enable them."
+                            .to_owned(),
+                    );
+                } else {
+                    match self.lang_mode {
+                        HotwordBannerLang::Auto => parts.push(
+                            "Source language is Auto Detect, so hotwords are not enabled automatically. Choose Chinese to enable them."
+                                .to_owned(),
+                        ),
+                        HotwordBannerLang::Other => parts.push(
+                            "The current source language does not use hotwords. Choose Chinese to enable them."
+                                .to_owned(),
+                        ),
+                        HotwordBannerLang::Zh => parts.push(
+                            "The current Qwen model with Chinese recognition can use hotwords."
+                                .to_owned(),
+                        ),
+                    }
+                }
+                if self.sv_required || !self.sv_ready {
+                    if self.sv_ready {
+                        parts.push(format!(
+                            "Local hotword recall assistant {sv_label} is ready."
+                        ));
+                    } else {
+                        parts.push(format!(
+                            "Local hotword recall assistant {sv_label} is not ready. Download it for local hotword recall."
+                        ));
+                    }
+                }
+                if let Some(name) = &self.default_group {
+                    let name = if name.trim().is_empty() {
+                        L::HW_UNNAMED.get(lang)
+                    } else {
+                        name.as_str()
+                    };
+                    if self.enabled_for_current() {
+                        parts.push(format!(
+                            "New tasks use the '{name}' group by default without rebinding tasks already in the queue."
+                        ));
+                    } else {
+                        parts.push(format!(
+                            "The default group '{name}' only applies to new Chinese tasks on hotword-capable models and never rebinds queued tasks."
+                        ));
+                    }
+                }
+                parts.join(" ")
+            }
+        }
+    }
+}
+
+pub(crate) fn hotword_banner_state(
+    asr: oneasr_core::ModelId,
+    language: &str,
+    sv_ready: bool,
+    store: &oneasr_core::HotwordStore,
+) -> HotwordBannerState {
+    let key = oneasr_core::lang::to_lang_key(language);
+    let lang_mode = if oneasr_core::lang::is_auto_language(&key) {
+        HotwordBannerLang::Auto
+    } else if key == "zh" {
+        HotwordBannerLang::Zh
+    } else {
+        HotwordBannerLang::Other
+    };
+    let default_group = if store.default_group_enabled {
+        store
+            .default_group
+            .as_deref()
+            .and_then(|id| store.group(id))
+            .map(|g| g.name.clone())
+    } else {
+        None
+    };
+    HotwordBannerState {
+        model_supports: asr.supports_hotwords("zh"),
+        sv_required: asr.needs_sensevoice("zh"),
+        lang_mode,
+        sv_ready,
+        default_group,
+    }
+}
+
 const WORD_SEPARATORS: [char; 4] = ['\r', '\n', ',', '，'];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +221,9 @@ pub(crate) struct HotwordState {
     saved: oneasr_core::HotwordStore,
     dirty: bool,
     current_group: Option<String>,
+    pub(crate) group_scroll: gpui_kit::ScrollHandle,
+    rename_focus_out_sub: Option<Subscription>,
+    row_focus: std::cell::RefCell<std::collections::HashMap<String, FocusHandle>>,
 }
 
 impl HotwordState {
@@ -71,6 +241,9 @@ impl HotwordState {
             store,
             dirty: false,
             current_group: None,
+            group_scroll: gpui_kit::ScrollHandle::new(),
+            rename_focus_out_sub: None,
+            row_focus: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
 
@@ -320,6 +493,8 @@ impl OneAsrApp {
         cx: &mut Context<Self>,
     ) {
         super::note_activation();
+        // 同时只允许一处改名：开新组或改另一组前先把旧改名态收干净。
+        self.commit_rename_hotword_group_in(None, cx);
         let current = self.hotwords.rename_seed(id);
         let state = cx.new(|cx| {
             let s = gpui_kit::component::input::InputState::new(window, cx);
@@ -332,16 +507,39 @@ impl OneAsrApp {
 
         let sub = cx.subscribe_in(&state, window, |this, _, event, window, cx| {
             use gpui_kit::component::input::InputEvent;
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+            // Enter 立即提交；Blur 由下方 window.on_focus_out 负责（InputEvent::Blur
+            // 只匹配 focus_path 末端句柄，嵌套输入框里可能漏发）。
+            if let InputEvent::PressEnter { .. } = event {
                 this.commit_rename_hotword_group(window, cx);
             }
         });
         self.rename_sub = Some(sub);
         self.hotword_rename = Some((id.to_owned(), state.clone()));
-        // 点组名即原地编辑：焦点直接落进输入框，键入即可改名。
+        // 焦点直接落进左轨新行的行内输入框并全选默认名，新手直接键入即改组名，
+        // 不会误敲进词流输入框当成热词。
         let handle = state.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
+        state.update(cx, |input, cx| input.select_all(window, cx));
+        // Blur 提交走 Window::on_focus_out（focus_path.contains 判定，兼容嵌套输入
+        // 句柄在焦点路径末端的情况）；回调里 take 幂等，Enter 先提交后此回调为无操作。
+        let app_entity = cx.entity();
+        let focus_out_sub = window.on_focus_out(&handle, cx, move |_, _, cx| {
+            app_entity.update(cx, |this, cx| {
+                this.commit_rename_hotword_group_no_focus(cx);
+            });
+        });
+        self.hotwords.rename_focus_out_sub = Some(focus_out_sub);
         cx.notify();
+    }
+
+    pub(crate) fn hotword_row_focus(&self, group_id: &str, cx: &mut Context<Self>) -> FocusHandle {
+        let mut map = self.hotwords.row_focus.borrow_mut();
+        if let Some(handle) = map.get(group_id) {
+            return handle.clone();
+        }
+        let handle = cx.focus_handle().tab_stop(true).tab_index(0);
+        map.insert(group_id.to_owned(), handle.clone());
+        handle
     }
 
     pub(crate) fn hotword_group_name_focus(
@@ -358,13 +556,8 @@ impl OneAsrApp {
         handle
     }
 
-    fn focus_hotword_group_name(
-        &self,
-        group_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let handle = self.hotword_group_name_focus(group_id, cx);
+    fn focus_hotword_row(&self, group_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.hotword_row_focus(group_id, cx);
         window.focus(&handle, cx);
     }
 
@@ -375,8 +568,9 @@ impl OneAsrApp {
     ) {
         let id = self.hotword_rename.take().map(|(id, _)| id);
         self.rename_sub = None;
+        self.hotwords.rename_focus_out_sub = None;
         if let Some(id) = id {
-            self.focus_hotword_group_name(&id, window, cx);
+            self.focus_hotword_row(&id, window, cx);
         }
         cx.notify();
     }
@@ -389,7 +583,7 @@ impl OneAsrApp {
         self.commit_rename_hotword_group_in(Some(window), cx);
     }
 
-    pub(super) fn commit_rename_hotword_group_no_focus(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn commit_rename_hotword_group_no_focus(&mut self, cx: &mut Context<Self>) {
         self.commit_rename_hotword_group_in(None, cx);
     }
 
@@ -402,6 +596,7 @@ impl OneAsrApp {
             return;
         };
         self.rename_sub = None;
+        self.hotwords.rename_focus_out_sub = None;
         let name = state.read(cx).value().to_string();
         match self.hotwords.commit_rename(&id, &name) {
             RenameOutcome::EmptyName => {
@@ -413,7 +608,7 @@ impl OneAsrApp {
             RenameOutcome::Renamed | RenameOutcome::Unchanged => {}
         }
         if let Some(window) = window {
-            self.focus_hotword_group_name(&id, window, cx);
+            self.focus_hotword_row(&id, window, cx);
         }
         cx.notify();
     }
@@ -461,7 +656,10 @@ impl OneAsrApp {
 
     fn clear_hotword_word_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(state) = self.hotword_new_word.clone() {
-            state.update(cx, |input, cx| input.set_value("", window, cx));
+            state.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.set_placeholder(crate::i18n::t(L::HW_ADD_WORD_PLACEHOLDER), window, cx);
+            });
         }
     }
 
@@ -474,15 +672,31 @@ impl OneAsrApp {
         self.add_hotword_group_inner(Some(window), cx);
     }
 
-    fn add_hotword_group_inner(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    fn add_hotword_group_inner(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.commit_rename_hotword_group_in(None, cx);
-        if let Some(window) = window {
+        if let Some(window) = window.as_deref_mut() {
             self.clear_hotword_word_draft(window, cx);
         } else {
             self.reset_hotword_word_draft();
         }
         let name = self.unique_hotword_group_name();
         self.hotwords.add_group(&name);
+        let new_id = self.hotwords.current_id();
+        if let Some(ix) = new_id.as_ref().and_then(|id| {
+            self.hotwords
+                .store()
+                .groups
+                .iter()
+                .position(|g| &g.id == id)
+        }) {
+            self.hotwords.group_scroll.scroll_to_item(ix);
+        }
+        if let Some(window) = window
+            && let Some(id) = new_id
+        {
+            self.begin_rename_hotword_group(&id, window, cx);
+            return;
+        }
         cx.notify();
     }
 
@@ -507,6 +721,7 @@ impl OneAsrApp {
         {
             self.hotword_rename = None;
             self.rename_sub = None;
+            self.hotwords.rename_focus_out_sub = None;
         }
         if self.hotwords.current_id().as_deref() == Some(id) {
             self.reset_hotword_word_draft();
@@ -528,7 +743,7 @@ impl OneAsrApp {
             use gpui_kit::component::input::InputEvent;
             match event {
                 InputEvent::PressEnter { .. } => this.commit_new_hotword_word(window, cx),
-                // 输入变化要让「添加」按钮的 disabled 状态跟着刷。
+                // 输入变化刷新「添加」按钮 disabled；placeholder 由 word_entry 按飞行窗口同步。
                 InputEvent::Change => cx.notify(),
                 _ => {}
             }
@@ -548,7 +763,14 @@ impl OneAsrApp {
         }
         let (effects, added) = self.hotwords.add_words_with_count(&raw);
         if added > 0 {
-            state.update(cx, |input, cx| input.set_value("", window, cx));
+            // 飞行建单发生在随后的 prepaint（on_area），提交当帧就先把视觉
+            // placeholder 置空（无障碍名称由 Input.aria_label 固定保留），
+            // 免得空框里的提示文字与出发的词牌穿插同框；word_entry 在飞行
+            // 收尾或用户继续输入后同步恢复正常 placeholder。
+            state.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.set_placeholder("", window, cx);
+            });
         }
         self.apply_effects(effects, cx);
     }
@@ -559,8 +781,22 @@ impl OneAsrApp {
     }
 
     pub(crate) fn save_hotwords(&mut self, cx: &mut Context<Self>) {
+        self.commit_rename_hotword_group_no_focus(cx);
         let effects = self.hotwords.save();
         self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn hotword_banner(&self) -> HotwordBannerState {
+        hotword_banner_state(
+            self.settings().selected_asr_id(),
+            &self.settings().language,
+            self.sensevoice_status().ready,
+            self.hotwords.store(),
+        )
+    }
+
+    pub(crate) fn hotword_group_scroll(&self) -> gpui_kit::ScrollHandle {
+        self.hotwords.group_scroll.clone()
     }
 
     pub(crate) fn discard_hotwords(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -574,10 +810,36 @@ impl OneAsrApp {
 #[cfg(test)]
 mod tests {
     use super::{
-        HotwordState, RenameOutcome, hotword_group_is_default, hotword_load_failed,
-        hotwords_need_save, reconcile_hotword_group,
+        HotwordState, RenameOutcome, hotword_banner_state, hotword_group_is_default,
+        hotword_load_failed, hotwords_need_save, reconcile_hotword_group,
     };
     use oneasr_core::{HotwordGroup, HotwordStore};
+
+    /// 带 Drop 守卫的临时目录：断言 panic 时也会清理，不留 %TEMP% 垃圾（lessons #7）。
+    struct TempDataRoot(std::path::PathBuf);
+
+    impl TempDataRoot {
+        fn new() -> Self {
+            static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir =
+                std::env::temp_dir().join(format!("oneasr-hw-unit-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp data root");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDataRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn with_temp_data_root<T>(f: impl FnOnce(&std::path::Path) -> T) -> T {
+        let root = TempDataRoot::new();
+        oneasr_core::paths::run_with_scoped_data_root(Some(root.0.clone()), || f(&root.0))
+    }
 
     #[test]
     fn a_starred_group_only_counts_while_new_tasks_still_bind_it() {
@@ -854,39 +1116,152 @@ mod tests {
 
     #[test]
     fn discard_restores_the_saved_baseline() {
-        let mut hw = HotwordState::from_store(HotwordStore::default());
-        hw.add_group("术语");
-        let id = hw.current_id().expect("selected");
-        hw.add_words("阿司匹林");
-        assert!(hw.is_dirty());
-        assert!(hw.save_raw().is_ok());
-        assert!(!hw.is_dirty());
+        with_temp_data_root(|dir| {
+            let mut hw = HotwordState::from_store(HotwordStore::default());
+            hw.add_group("术语");
+            let id = hw.current_id().expect("selected");
+            hw.add_words("阿司匹林");
+            assert!(hw.is_dirty());
+            assert!(hw.save_raw().is_ok());
+            assert!(
+                dir.join("hotword.json").is_file(),
+                "保存必须落在作用域数据根"
+            );
+            assert!(!hw.is_dirty());
 
-        hw.add_words("布洛芬");
-        hw.add_group("临时组");
-        assert!(hw.is_dirty());
+            hw.add_words("布洛芬");
+            hw.add_group("临时组");
+            assert!(hw.is_dirty());
 
-        let _ = hw.discard();
-        assert!(!hw.is_dirty(), "放弃后不应再脏");
-        assert_eq!(
-            hw.store
-                .groups
-                .iter()
-                .find(|g| g.id == id)
-                .map(|g| g.words.as_str()),
-            Some("阿司匹林"),
-            "放弃应恢复到上次保存的词表"
+            let _ = hw.discard();
+            assert!(!hw.is_dirty(), "放弃后不应再脏");
+            assert_eq!(
+                hw.store
+                    .groups
+                    .iter()
+                    .find(|g| g.id == id)
+                    .map(|g| g.words.as_str()),
+                Some("阿司匹林"),
+                "放弃应恢复到上次保存的词表"
+            );
+            assert!(
+                hw.store.groups.iter().all(|g| g.name != "临时组"),
+                "保存后新建的组应一并丢弃"
+            );
+            assert!(
+                hw.store
+                    .groups
+                    .iter()
+                    .any(|g| Some(&g.id) == hw.current_id().as_ref()),
+                "放弃后当前选中组必须落回现存的组"
+            );
+        });
+    }
+
+    #[test]
+    fn failed_save_keeps_dirty_and_store_and_isolated_root_keeps_cwd_clean() {
+        with_temp_data_root(|dir| {
+            let mut hw = HotwordState::from_store(HotwordStore::default());
+            hw.add_group("保留组");
+            hw.add_words("保留词");
+            assert!(hw.is_dirty());
+            assert!(hw.save_raw().is_ok());
+
+            hw.add_words("未落盘");
+            assert!(hw.is_dirty());
+            // 用一个普通文件充当目录路径，跨平台都会让 create_dir_all 失败。
+            let blocked_file = dir.join("blocked-dir");
+            std::fs::write(&blocked_file, b"not a directory").unwrap();
+            oneasr_core::paths::run_with_scoped_data_root(Some(blocked_file), || {
+                assert!(hw.save_raw().is_err(), "写不进去的路径必须报错");
+            });
+            assert!(hw.is_dirty(), "保存失败不能清掉脏标记");
+            assert_eq!(
+                hw.store
+                    .groups
+                    .iter()
+                    .find_map(|g| (g.name == "保留组").then_some(g.words.as_str())),
+                Some("保留词\n未落盘"),
+                "保存失败不能回滚或篡改内存输入"
+            );
+            let disk = std::fs::read_to_string(dir.join("hotword.json")).unwrap();
+            assert!(!disk.contains("未落盘"), "失败保存不该写坏旧盘文件");
+        });
+    }
+
+    #[test]
+    fn hotword_capability_banner_covers_the_four_factor_matrix() {
+        use oneasr_core::ModelId;
+        use oneasr_core::i18n::UiLang;
+
+        let mut store = HotwordStore::default();
+        let gid = store.add_group("医学术语");
+        store.set_default_group(Some(gid.as_str()));
+        store.set_default_group_enabled(true, None);
+
+        // Qwen + zh + SV 就绪 + 默认组
+        let ready = hotword_banner_state(ModelId::Qwen3Asr06B, "zh", true, &store);
+        assert!(ready.enabled_for_current());
+        assert!(ready.sv_ready && !ready.show_sensevoice_download());
+        let zh = ready.text_in(UiLang::Zh);
+        assert!(zh.contains("可使用热词"), "{zh}");
+        assert!(zh.contains("本地热词召回辅助"), "{zh}");
+        assert!(zh.contains("已就绪"), "{zh}");
+        assert!(zh.contains("新任务默认使用『医学术语』组"), "{zh}");
+        assert!(zh.contains("不会重绑队列中已有任务"), "{zh}");
+        let en = ready.text_in(UiLang::En);
+        assert!(
+            en.contains("use hotwords") && en.contains("already in the queue"),
+            "{en}"
+        );
+
+        // Qwen + auto：不得笼统宣称支持
+        let auto = hotword_banner_state(ModelId::Qwen3Asr06B, "auto", true, &store);
+        assert_eq!(auto.lang_mode, super::HotwordBannerLang::Auto);
+        assert!(!auto.enabled_for_current());
+        let auto_zh = auto.text_in(UiLang::Zh);
+        assert!(
+            auto_zh.contains("自动检测") && auto_zh.contains("暂不启用热词"),
+            "{auto_zh}"
+        );
+
+        // Qwen + en：明确提示当前语言不使用
+        let en_lang = hotword_banner_state(ModelId::Qwen3Asr06B, "en", true, &store);
+        assert_eq!(en_lang.lang_mode, super::HotwordBannerLang::Other);
+        assert!(!en_lang.enabled_for_current());
+        assert!(
+            en_lang
+                .text_in(UiLang::Zh)
+                .contains("当前识别语言不使用热词。选择中文后可启用。")
         );
         assert!(
-            hw.store.groups.iter().all(|g| g.name != "临时组"),
-            "保存后新建的组应一并丢弃"
+            en_lang
+                .text_in(UiLang::En)
+                .contains("does not use hotwords")
+        );
+
+        // 非 Qwen 模型
+        let other_model = hotword_banner_state(ModelId::FluidSpeechPro, "zh", false, &store);
+        assert!(!other_model.model_supports && !other_model.enabled_for_current());
+        assert!(other_model.show_sensevoice_download());
+        assert!(
+            other_model
+                .text_in(UiLang::Zh)
+                .contains("当前转写模型不支持热词")
         );
         assert!(
-            hw.store
-                .groups
-                .iter()
-                .any(|g| Some(&g.id) == hw.current_id().as_ref()),
-            "放弃后当前选中组必须落回现存的组"
+            !hotword_banner_state(ModelId::FluidSpeechPro, "zh", true, &store)
+                .show_sensevoice_download()
+        );
+
+        // Qwen + zh + SV 缺失：给出召回辅助说明与下载入口判定
+        let missing_sv = hotword_banner_state(ModelId::Qwen3Asr06B, "zh", false, &store);
+        assert!(missing_sv.enabled_for_current() && missing_sv.show_sensevoice_download());
+        assert!(missing_sv.text_in(UiLang::Zh).contains("本地热词召回辅助"));
+        assert!(
+            missing_sv
+                .text_in(UiLang::En)
+                .contains("Local hotword recall assistant")
         );
     }
 }
