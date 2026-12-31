@@ -118,6 +118,9 @@ pub struct Settings {
     pub output_ass: bool,
 
     #[serde(default)]
+    pub output_lrc: bool,
+
+    #[serde(default)]
     pub output_json: bool,
 
     #[serde(default)]
@@ -276,8 +279,13 @@ fn default_welcome_done() -> bool {
     true
 }
 
-pub fn timed_output_selected(output_srt: bool, output_vtt: bool, output_ass: bool) -> bool {
-    output_srt || output_vtt || output_ass
+pub fn timed_output_selected(
+    output_srt: bool,
+    output_vtt: bool,
+    output_ass: bool,
+    output_lrc: bool,
+) -> bool {
+    output_srt || output_vtt || output_ass || output_lrc
 }
 
 /// 一张转写卡使用的时间轴来源。
@@ -336,6 +344,7 @@ impl Default for Settings {
             output_txt: false,
             output_vtt: false,
             output_ass: false,
+            output_lrc: false,
             output_json: false,
             output_burn_mp4: false,
             default_style_preset: default_style_preset(),
@@ -522,7 +531,12 @@ impl Settings {
             self.legacy_task_notify = None;
         }
 
-        if !self.output_srt && !self.output_txt && !self.output_vtt && !self.output_ass {
+        if !self.output_srt
+            && !self.output_txt
+            && !self.output_vtt
+            && !self.output_ass
+            && !self.output_lrc
+        {
             self.output_srt = true;
             notes.push("all output formats were off -> SRT restored".into());
         }
@@ -1097,7 +1111,12 @@ impl Settings {
     }
 
     pub fn can_start_transcript(&self) -> Result<(), String> {
-        if !timed_output_selected(self.output_srt, self.output_vtt, self.output_ass) {
+        if !timed_output_selected(
+            self.output_srt,
+            self.output_vtt,
+            self.output_ass,
+            self.output_lrc,
+        ) {
             return Err(
                 crate::i18n::t(crate::i18n::ERR_TRANSCRIPT_REQUIRES_TIMED_OUTPUT).to_string(),
             );
@@ -1339,6 +1358,13 @@ mod tests {
     }
 
     #[test]
+    fn output_lrc_missing_key_defaults_off_and_counts_as_timed() {
+        let s: Settings = serde_json::from_str("{}").expect("empty settings object");
+        assert!(!s.output_lrc, "LRC 必须显式勾选才导出");
+        assert!(timed_output_selected(false, false, false, true));
+    }
+
+    #[test]
     fn selected_theme_missing_key_defaults_to_celadon() {
         let s: Settings = serde_json::from_str("{}").expect("empty settings object");
         assert_eq!(s.selected_theme, DEFAULT_THEME_ID);
@@ -1501,21 +1527,28 @@ mod tests {
     #[test]
     fn the_timed_output_rule_has_one_home() {
         assert!(
-            timed_output_selected(true, false, false),
+            timed_output_selected(true, false, false, false),
             "SRT 是带时间轴的"
         );
         assert!(
-            timed_output_selected(false, false, true),
+            timed_output_selected(false, false, true, false),
             "ASS 也是带时间轴的"
         );
-        assert!(timed_output_selected(true, false, true), "两个都要时当然算");
         assert!(
-            !timed_output_selected(false, false, false),
+            timed_output_selected(true, false, true, false),
+            "两个都要时当然算"
+        );
+        assert!(
+            !timed_output_selected(false, false, false, false),
             "纯 TXT 没有时间轴"
         );
         assert!(
-            timed_output_selected(false, true, false),
+            timed_output_selected(false, true, false, false),
             "VTT 也是带时间轴的"
+        );
+        assert!(
+            timed_output_selected(false, false, false, true),
+            "LRC 也是带时间轴的"
         );
 
         let mut s = Settings {
@@ -1526,7 +1559,7 @@ mod tests {
         };
         s.normalize();
         assert!(
-            !timed_output_selected(s.output_srt, s.output_vtt, s.output_ass),
+            !timed_output_selected(s.output_srt, s.output_vtt, s.output_ass, s.output_lrc),
             "normalize 不得把 TXT-only 变成有时间轴"
         );
         assert!(

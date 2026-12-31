@@ -99,7 +99,7 @@ impl PipelinePlan {
         self.timing
     }
 
-    /// 这次任务要不要带时间轴的产物（SRT / VTT / ASS / JSON / 词表）。
+    /// 这次任务要不要带时间轴的产物（SRT / VTT / ASS / LRC / JSON / 词表）。
     pub fn wants_timed_output(&self) -> bool {
         self.wants_timed
     }
@@ -119,6 +119,7 @@ fn wants_timed_output(settings: &Settings, export: &ProcessExportOptions) -> boo
     settings.output_srt
         || settings.output_vtt
         || settings.output_ass
+        || settings.output_lrc
         || settings.output_json
         || export.words_json.is_some()
         || export.timeline_json
@@ -275,10 +276,29 @@ mod tests {
         s.output_srt = false;
         s.output_vtt = false;
         s.output_ass = false;
+        s.output_lrc = false;
         s.output_json = false;
         s.output_txt = true;
         let txt_only = PipelinePlan::for_transcribe(&s, &ProcessExportOptions::default());
         assert!(!txt_only.stages().contains(&AsrStage::Burning));
+    }
+
+    #[test]
+    fn lrc_only_still_requires_timing_and_aligner() {
+        let mut s = base();
+        s.output_srt = false;
+        s.output_vtt = false;
+        s.output_ass = false;
+        s.output_json = false;
+        s.output_txt = false;
+        s.output_lrc = true;
+        s.select_asr_model(ModelId::Qwen3Asr06B);
+        let plan = PipelinePlan::for_transcribe(&s, &ProcessExportOptions::default());
+        assert!(plan.wants_timed_output(), "仅选 LRC 仍属于带时间轴产物");
+        assert!(
+            plan.needs_aligner(),
+            "无内置时间轴模型时仅选 LRC 必须跑对齐器"
+        );
     }
 
     #[test]

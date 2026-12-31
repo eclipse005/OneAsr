@@ -42,13 +42,13 @@ pub(crate) enum SubtitleOpenRequest {
 }
 
 /// 一条历史成功记录能否打开成带时间的字幕：有原始时间轴（可由时间轴 +
-/// 转录文稿重新生成，见 `doc_from_history_entry`）或有现成 SRT/VTT/ASS 成品。
+/// 转录文稿重新生成，见 `doc_from_history_entry`）或有现成 SRT/VTT/ASS/LRC 成品。
 pub(crate) fn entry_has_timed_subtitle(entry: &HistoryEntry) -> bool {
     entry.has_timeline
         || entry
             .formats
             .iter()
-            .any(|format| format == "srt" || format == "vtt" || format == "ass")
+            .any(|format| format == "srt" || format == "vtt" || format == "ass" || format == "lrc")
 }
 
 /// 空态「最近完成」：取历史成功记录（启动时由 `HistoryState::load` 载入、
@@ -680,7 +680,7 @@ fn doc_from_parsed_text_with_language(
     if let Some(ix) = selected {
         selection.insert(ix);
     }
-    // VTT 的注释、定位和 ASS 的样式、特效不在条目中，只允许另存；
+    // VTT 的注释、定位，LRC 的元数据/缺省终点，以及 ASS 的样式、特效不在条目中，只允许另存；
     // SRT 只有往返无损（srt_safe_to_overwrite）才可原地回写，有损的
     // 原件路径只留作 blocked 提示与另存默认名避让，强制走另存为。
     let (writable_source, blocked_source) = match (format, &source_path) {
@@ -742,9 +742,12 @@ fn doc_from_history_entry(
     });
     // 打开时以归档成品为准。只有缺少成品或用户请求重新生成才运行断句；
     // 若归档成品是 SRT/VTT（不含 \k 标记），顺带从同目录 timeline.json 补齐逐字卡拉OK计时。
+    // LRC 的厘秒舍入与推算终点无法匹配精确 `(起, 止, 正文)` 键，不回填避免出现假开关
+    // （用户需要逐字计时可点「重新生成」）。
     let mut state = match doc_from_history_files(entry, kind, title.clone()) {
         Ok(mut state) => {
             if state.karaoke.is_empty()
+                && state.source_format != FinishedFormat::Lrc
                 && let Some(info) = regen.as_ref()
                 && let Ok((_, karaoke)) = info.generate_with_karaoke()
                 && !karaoke.is_empty()
@@ -823,17 +826,29 @@ impl SubtitleRegenInfo {
     }
 }
 
+/// 打开成品字幕与任务回退查找共用的带时间格式优先级列表（单一出处）。
+const TIMED_FINISHED_FORMATS: [FinishedFormat; 4] = [
+    FinishedFormat::Srt,
+    FinishedFormat::Vtt,
+    FinishedFormat::Ass,
+    FinishedFormat::Lrc,
+];
+
+/// 按 `TIMED_FINISHED_FORMATS` 优先级在输出文件旁找首个真实存在的带时间成品。
+fn first_existing_timed_file(output: &Path) -> Option<PathBuf> {
+    TIMED_FINISHED_FORMATS
+        .into_iter()
+        .map(|format| output.with_extension(format.extension()))
+        .find(|candidate| candidate.is_file())
+}
+
 fn doc_from_history_files(
     entry: &HistoryEntry,
     kind: SubtitleSourceKind,
     title: String,
 ) -> Result<SubtitleDocState, String> {
     // 解析历史里存下的带时间成品文件（SRT 优先）。
-    for format in [
-        FinishedFormat::Srt,
-        FinishedFormat::Vtt,
-        FinishedFormat::Ass,
-    ] {
+    for format in TIMED_FINISHED_FORMATS {
         let candidate = entry
             .dir
             .join(format!("{}.{}", entry.stem, format.extension()));
@@ -1263,23 +1278,16 @@ impl OneAsrApp {
             }
             // 历史副本不可用时继续往下，用任务输出旁的成品文件。
         }
-        if let Some(output) = &task.output_file {
-            for format in [
-                FinishedFormat::Srt,
-                FinishedFormat::Vtt,
-                FinishedFormat::Ass,
-            ] {
-                let candidate = output.with_extension(format.extension());
-                if candidate.is_file() {
-                    return self.doc_from_external(&candidate).map(|mut state| {
-                        state.kind = SubtitleSourceKind::Task;
-                        // 任务输出的原地只读引用：保存走另存为，不覆写跑批产物。
-                        state.source_path = None;
-                        state.set_fallback_language(&task.language);
-                        state
-                    });
-                }
-            }
+        if let Some(output) = &task.output_file
+            && let Some(candidate) = first_existing_timed_file(output)
+        {
+            return self.doc_from_external(&candidate).map(|mut state| {
+                state.kind = SubtitleSourceKind::Task;
+                // 任务输出的原地只读引用：保存走另存为，不覆写跑批产物。
+                state.source_path = None;
+                state.set_fallback_language(&task.language);
+                state
+            });
         }
         Err("no timed subtitle output for this task".to_string())
     }
@@ -2393,7 +2401,7 @@ impl OneAsrApp {
             if format == FinishedFormat::Ass {
                 state.doc.mark_saved();
             } else {
-                // SRT/VTT 不写样式：只清条目脏，样式脏如实保留。
+                // SRT/VTT/LRC 不写样式：只清条目脏，样式脏如实保留。
                 state.doc.mark_cues_saved();
             }
             Ok::<bool, String>(style_pending)
@@ -4400,5 +4408,102 @@ mod cue_anchor_tests {
             new_total_h: 120.0,
         };
         assert_eq!(short.resolve_y(300.0), 0.0);
+    }
+
+    #[test]
+    fn lrc_drag_save_as_fallback_and_no_fake_karaoke() {
+        assert!(super::is_subtitle_path(std::path::Path::new("song.lrc")));
+        assert!(super::is_subtitle_path(std::path::Path::new("SONG.LRC")));
+        assert!(super::TIMED_FINISHED_FORMATS.contains(&super::FinishedFormat::Lrc));
+
+        let dir = std::env::temp_dir().join(format!("oneasr-se-lrc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let lrc_path = dir.join("song.lrc");
+        let lrc_text = "[by:OneAsr]\n[00:01.23]你好世界\n";
+        std::fs::write(&lrc_path, lrc_text).unwrap();
+
+        // 外部拖入/打开的 LRC 只允许另存为，不记录可覆写或阻塞的原件路径。
+        let ext_state = super::doc_from_parsed_text_with_language(
+            lrc_text,
+            super::FinishedFormat::Lrc,
+            "song.lrc".to_string(),
+            super::SubtitleSourceKind::External,
+            Some(lrc_path.clone()),
+            "zh",
+        )
+        .unwrap();
+        assert_eq!(ext_state.source_path, None);
+        assert_eq!(ext_state.blocked_source_path, None);
+
+        // 任务回退查找在仅存在 .lrc 时仍能命中。
+        assert_eq!(
+            super::first_existing_timed_file(&dir.join("song.txt")).as_deref(),
+            Some(lrc_path.as_path())
+        );
+
+        // 仅含 LRC 成品但带 timeline.json 的历史项，不得回填无法匹配精确键的 karaoke 映射。
+        let timeline = oneasr_core::Timeline {
+            version: oneasr_core::Timeline::VERSION,
+            media: "song.wav".into(),
+            lang: "zh".into(),
+            preset: "standard".into(),
+            vad_speech_segments: vec![(1.234, 2.5)],
+            vad_refine: false,
+            words: vec![
+                oneasr_core::TimelineWord {
+                    text: "你好".into(),
+                    start: 1.234,
+                    end: 1.8,
+                },
+                oneasr_core::TimelineWord {
+                    text: "世界".into(),
+                    start: 1.8,
+                    end: 2.5,
+                },
+            ],
+        };
+        std::fs::write(
+            dir.join("song.timeline.json"),
+            serde_json::to_vec(&timeline).unwrap(),
+        )
+        .unwrap();
+        let entry = crate::history::HistoryEntry {
+            id: "song".into(),
+            created_at: String::new(),
+            day: String::new(),
+            name: "song".into(),
+            stem: "song".into(),
+            source: dir.join("song.wav"),
+            language: "zh".into(),
+            media_sec: 10.0,
+            process_sec: 1.0,
+            formats: vec!["lrc".into()],
+            dir: dir.clone(),
+            has_timeline: true,
+            preset: "standard".into(),
+            script: "original".into(),
+            beautify: false,
+            has_transcript: false,
+            alignment: false,
+            asr_model: String::new(),
+            aligner_model: String::new(),
+            size_bytes: 0,
+            stages: Vec::new(),
+        };
+        let state = super::doc_from_history_entry(
+            &entry,
+            super::SubtitleSourceKind::History,
+            "song".to_string(),
+        )
+        .unwrap();
+        assert_eq!(state.source_format, super::FinishedFormat::Lrc);
+        assert!(
+            state.karaoke.is_empty(),
+            "LRC 成品不应回填无法匹配的逐字 karaoke 映射"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

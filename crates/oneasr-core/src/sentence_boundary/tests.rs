@@ -4337,6 +4337,8 @@ fn p2_q4a_render_min_cue_option_never_changes_cut_points() {
                 srt: true,
                 vtt: false,
                 ass: false,
+                lrc: false,
+                lrc_length_ms: None,
                 json: false,
                 beautify: false,
                 transcript: None,

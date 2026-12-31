@@ -173,6 +173,7 @@ pub(crate) fn deliverable_count(text: &str, ext: &str) -> u32 {
             .lines()
             .filter(|l| l.trim_start().starts_with("Dialogue:"))
             .count() as u32,
+        "lrc" => oneasr_core::subtitle::lrc::parse_lrc(text).len() as u32,
         _ => text.lines().filter(|l| !l.trim().is_empty()).count() as u32,
     }
 }
@@ -284,6 +285,8 @@ mod tests {
         assert_eq!(deliverable_count(vtt, "vtt"), 1);
         let ass = "[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.02,0:00:01.04,Default,,0,0,0,,嗯。\nDialogue: 0,0:00:01.20,0:00:02.50,Default,,0,0,0,,好的。\n";
         assert_eq!(deliverable_count(ass, "ass"), 2);
+        let lrc = "[by:OneAsr]\n[length:00:10]\n[00:01.00]第一句\n[00:03.50]\n[00:05.00]第二句\n";
+        assert_eq!(deliverable_count(lrc, "lrc"), 2);
 
         assert_eq!(deliverable_count("一\n二\n\n三\n", "txt"), 3);
     }

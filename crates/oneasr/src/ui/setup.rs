@@ -130,6 +130,7 @@ pub(crate) struct SetupState {
     pub(crate) output_txt: bool,
     pub(crate) output_vtt: bool,
     pub(crate) output_ass: bool,
+    pub(crate) output_lrc: bool,
     pub(crate) output_json: bool,
     pub(crate) asr_base: ModelId,
     pub(crate) asr_variant: bool,
@@ -154,6 +155,7 @@ impl SetupState {
             output_txt: s.output_txt,
             output_vtt: s.output_vtt,
             output_ass: s.output_ass,
+            output_lrc: s.output_lrc,
             output_json: s.output_json,
             asr_base: asr.asr_base(),
             asr_variant: asr.is_variant(),
@@ -183,14 +185,9 @@ impl SetupState {
         self.asr_base.with_variant(self.asr_variant)
     }
 
-    pub(crate) fn uses_native_timestamps(&self) -> bool {
-        self.effective_asr().has_native_timestamps() && self.native_timestamps
-    }
-
     pub(crate) fn needs_aligner(&self) -> bool {
-        // 与管线计划同一条规则：JSON 也是带时间轴的产物。
-        (self.output_srt || self.output_vtt || self.output_ass || self.output_json)
-            && !self.uses_native_timestamps()
+        // 与管线计划共用同一套判定（单一出处）。
+        setup_planned_pipeline(self, &Settings::default()).needs_aligner()
     }
 
     pub(crate) fn recommended_asr(&self) -> ModelId {
@@ -910,7 +907,7 @@ fn language_choice_card(
 
 fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let (srt, txt, vtt, ass, json) = app
+    let (srt, txt, vtt, ass, lrc, json) = app
         .setup
         .as_ref()
         .map(|s| {
@@ -919,11 +916,12 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 s.output_txt,
                 s.output_vtt,
                 s.output_ass,
+                s.output_lrc,
                 s.output_json,
             )
         })
-        .unwrap_or((true, false, false, false, false));
-    let enabled = [srt, txt, vtt, ass, json]
+        .unwrap_or((true, false, false, false, false, false));
+    let enabled = [srt, txt, vtt, ass, lrc, json]
         .into_iter()
         .filter(|on| *on)
         .count();
@@ -956,6 +954,15 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             t(L::SETUP_FMT_ASS_DESC),
             ass,
             ass && enabled == 1,
+            &ink,
+            cx,
+        ))
+        .child(format_card(
+            "lrc",
+            t(L::SETUP_FMT_LRC),
+            t(L::SETUP_FMT_LRC_DESC),
+            lrc,
+            lrc && enabled == 1,
             &ink,
             cx,
         ))
@@ -1398,6 +1405,7 @@ pub(crate) fn setup_planned_pipeline(
     s.output_txt = draft.output_txt;
     s.output_vtt = draft.output_vtt;
     s.output_ass = draft.output_ass;
+    s.output_lrc = draft.output_lrc;
     s.output_json = draft.output_json;
     s.select_asr_model(draft.effective_asr());
     let asr_base = draft.effective_asr().asr_base();
@@ -1448,6 +1456,7 @@ fn done_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .then_some("SRT")
         .into_iter()
         .chain(setup.output_ass.then_some("ASS"))
+        .chain(setup.output_lrc.then_some("LRC"))
         .chain(setup.output_txt.then_some("TXT"))
         .chain(setup.output_vtt.then_some("VTT"))
         .chain(setup.output_json.then_some("JSON"))
@@ -2002,6 +2011,12 @@ mod tests {
         s.output_txt = true;
         assert!(!s.needs_aligner());
         assert_eq!(s.required_models(), vec![s.effective_asr()]);
+
+        // 仅勾选 LRC 且当前模型无内置时间轴时，仍需要对齐器。
+        s.output_txt = false;
+        s.output_lrc = true;
+        assert!(s.needs_aligner());
+        assert!(s.required_models().contains(&s.aligner));
     }
 
     #[test]

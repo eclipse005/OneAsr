@@ -91,6 +91,7 @@ impl OneAsrApp {
                 s.output_txt,
                 s.output_vtt,
                 s.output_ass,
+                s.output_lrc,
                 s.output_json,
             ]
             .into_iter()
@@ -101,6 +102,7 @@ impl OneAsrApp {
                 "srt" => s.output_srt = on || (s.output_srt && !can_off),
                 "vtt" => s.output_vtt = on || (s.output_vtt && !can_off),
                 "ass" => s.output_ass = on || (s.output_ass && !can_off),
+                "lrc" => s.output_lrc = on || (s.output_lrc && !can_off),
                 "txt" => s.output_txt = on || (s.output_txt && !can_off),
                 "json" => s.output_json = on || (s.output_json && !can_off),
                 _ => {}

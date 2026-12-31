@@ -1,5 +1,5 @@
 //! 成品字幕文档：已经断好句的带时间条目，加手工编辑（增删拆合、撤销重做）
-//! 与 SRT / VTT / ASS 成品导出。
+//! 与 SRT / VTT / ASS / LRC 成品导出。
 //!
 //! 与 `timeline::render` 的分工必须分清：
 //! - timeline 是词级原始数据，`render` 负责重新断句、生成新的条目序列
@@ -25,12 +25,13 @@ mod undo;
 
 use undo::{History, Patch};
 
-/// 成品字幕的三种格式（外部打开、保存与导出共用同一套判定）。
+/// 成品字幕的四种格式（外部打开、保存与导出共用同一套判定）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FinishedFormat {
     Srt,
     Vtt,
     Ass,
+    Lrc,
 }
 
 impl FinishedFormat {
@@ -44,6 +45,7 @@ impl FinishedFormat {
             "srt" => Some(Self::Srt),
             "vtt" => Some(Self::Vtt),
             "ass" => Some(Self::Ass),
+            "lrc" => Some(Self::Lrc),
             _ => None,
         }
     }
@@ -53,6 +55,7 @@ impl FinishedFormat {
             Self::Srt => "srt",
             Self::Vtt => "vtt",
             Self::Ass => "ass",
+            Self::Lrc => "lrc",
         }
     }
 }
@@ -252,7 +255,7 @@ impl FinishedDoc {
     }
 
     /// 只把条目表记为已保存基线，样式基线不动：保存为不写样式的格式
-    /// （SRT/VTT）后调用——条目维度清脏，样式维度仍如实报脏。
+    /// （SRT / VTT / LRC）后调用——条目维度清脏，样式维度仍如实报脏。
     pub fn mark_cues_saved(&mut self) {
         self.saved = self.cues.clone();
         if self.saved.len() != self.saved_cue_styles.len() {
@@ -722,6 +725,10 @@ impl FinishedDoc {
         render_finished(&self.cues, FinishedFormat::Vtt)
     }
 
+    pub fn to_lrc(&self) -> String {
+        render_finished(&self.cues, FinishedFormat::Lrc)
+    }
+
     pub fn to_ass(&self) -> String {
         insert_oneasr_style_marker(
             render_finished(&self.cues, FinishedFormat::Ass),
@@ -792,7 +799,7 @@ fn join_texts(left: &str, right: &str) -> String {
     }
 }
 
-/// 成品条目 → SRT / VTT / ASS，逐条直写。
+/// 成品条目 → SRT / VTT / ASS / LRC，逐条直写。
 ///
 /// 与管线里的 `to_srt_from_cues` 有意不同：管线导出会排序、钳制重叠、
 /// 丢弃空条目（那是「重新生成」的口径）；成品导出是「编辑结果落盘」——
@@ -849,6 +856,21 @@ pub fn render_finished(cues: &[Cue], format: FinishedFormat) -> String {
             }
             out
         }
+        FinishedFormat::Lrc => {
+            if visible.is_empty() {
+                return String::new();
+            }
+            let mut out = String::from("[by:OneAsr]\n");
+            for cue in &visible {
+                let body = crate::subtitle::lrc::collapse_lrc_text(&cue.text);
+                out.push_str(&format!(
+                    "[{}]{}\n",
+                    crate::subtitle::lrc::format_ms_to_lrc_time(cue.start_ms),
+                    body,
+                ));
+            }
+            out
+        }
     }
 }
 
@@ -864,6 +886,7 @@ pub fn parse_finished(text: &str, format: FinishedFormat) -> Result<Vec<Cue>, St
         FinishedFormat::Srt => parse_srt(text),
         FinishedFormat::Vtt => parse_vtt(text),
         FinishedFormat::Ass => parse_ass(text),
+        FinishedFormat::Lrc => crate::subtitle::lrc::parse_lrc(text),
     };
     if cues.is_empty() {
         return Err("no cues found in subtitle text".to_string());
@@ -1420,6 +1443,8 @@ pub fn cues_and_karaoke_from_timeline(
             srt: false,
             vtt: false,
             ass: true,
+            lrc: false,
+            lrc_length_ms: None,
             json: false,
             min_cue_duration_ms: Some(crate::timeline::DEFAULT_MIN_CUE_DURATION_MS),
             beautify,
@@ -1942,6 +1967,46 @@ mod tests {
                 .map(|cue| cue.text.clone())
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn lrc_finished_format_round_trips_preserving_order() {
+        assert_eq!(
+            FinishedFormat::from_extension("lrc"),
+            Some(FinishedFormat::Lrc)
+        );
+        assert_eq!(
+            FinishedFormat::from_extension(".LRC"),
+            Some(FinishedFormat::Lrc)
+        );
+        assert_eq!(FinishedFormat::Lrc.extension(), "lrc");
+        assert!(parse_finished("[by:OneAsr]\n", FinishedFormat::Lrc).is_err());
+
+        let cues = vec![
+            Cue {
+                index: 1,
+                start_ms: 12_345,
+                end_ms: 16_000,
+                text: "First\nline".into(),
+            },
+            Cue {
+                index: 2,
+                start_ms: 16_000,
+                end_ms: 20_000,
+                text: "你好\n世界".into(),
+            },
+        ];
+        let rendered = render_finished(&cues, FinishedFormat::Lrc);
+        assert_eq!(
+            rendered,
+            "[by:OneAsr]\n[00:12.35]First line\n[00:16.00]你好世界\n"
+        );
+        let reparsed = parse_finished(&rendered, FinishedFormat::Lrc).expect("parse lrc");
+        assert_eq!(reparsed.len(), 2);
+        assert_eq!(reparsed[0].start_ms, 12_350);
+        assert_eq!(reparsed[0].text, "First line");
+        assert_eq!(reparsed[1].start_ms, 16_000);
+        assert_eq!(reparsed[1].text, "你好世界");
     }
 
     #[test]

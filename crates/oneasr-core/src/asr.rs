@@ -998,6 +998,8 @@ struct ExportInput<'a> {
     txt_body: Option<String>,
     /// 任务启动时固化的压制样式快照，避免长任务期间预设被删/复用 id 后烧错样式。
     burn_style: Option<crate::subtitle::styled::AssStyle>,
+    /// 已测得的音频时长（秒），用于 LRC `[length:mm:ss]` 标签。
+    duration_sec: Option<f64>,
 }
 
 struct BurnPlan {
@@ -1145,6 +1147,7 @@ impl<'a> Pipeline<'a> {
                 transcript: None,
                 txt_body,
                 burn_style,
+                duration_sec: (conv.duration > 0.0).then_some(conv.duration as f64),
             },
             align,
             export,
@@ -1424,6 +1427,7 @@ impl<'a> Pipeline<'a> {
             self.settings.output_srt,
             self.settings.output_vtt,
             self.settings.output_ass,
+            self.settings.output_lrc,
         ) {
             return Err(AsrError::TranscriptRequiresTimedOutput);
         }
@@ -1484,6 +1488,7 @@ impl<'a> Pipeline<'a> {
                 transcript: Some(transcript),
                 txt_body,
                 burn_style,
+                duration_sec: (conv.duration > 0.0).then_some(conv.duration as f64),
             },
             align,
             export,
@@ -3046,6 +3051,7 @@ impl<'a> Pipeline<'a> {
             transcript,
             txt_body,
             burn_style,
+            duration_sec,
         } = src;
         let stem = media_stem(Path::new(media_name));
         self.emit(StageUpdate::new(AsrStage::Exporting));
@@ -3064,6 +3070,9 @@ impl<'a> Pipeline<'a> {
             vad_refine,
             words.clone(),
         );
+        let lrc_length_ms = duration_sec
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .map(|d| (d * 1000.0).round() as u64);
         let rendered = timeline::render(
             &measured,
             &RenderOptions {
@@ -3078,6 +3087,8 @@ impl<'a> Pipeline<'a> {
                 srt: self.settings.output_srt,
                 vtt: self.settings.output_vtt,
                 ass: self.settings.output_ass,
+                lrc: self.settings.output_lrc,
+                lrc_length_ms,
                 json: self.settings.output_json,
                 min_cue_duration_ms: Some(crate::timeline::DEFAULT_MIN_CUE_DURATION_MS),
                 beautify: self.settings.subtitle_beautify,
@@ -3087,6 +3098,7 @@ impl<'a> Pipeline<'a> {
         let srt_body = rendered.srt.as_deref();
         let vtt_body = rendered.vtt.as_deref();
         let ass_body = rendered.ass.as_deref();
+        let lrc_body = rendered.lrc.as_deref();
         let json_body = rendered.json.as_deref();
         // 正文和字幕必须是同一份文本：有词流时 txt 也从断句后的句子流取（只是换行
         // 按句末标点、一句一行），精修的删词、美化、字形转换因此两边一起生效。
@@ -3104,6 +3116,7 @@ impl<'a> Pipeline<'a> {
         };
         if srt_body.is_some_and(|b| b.trim().is_empty())
             || ass_body.is_some_and(|b| b.trim().is_empty())
+            || lrc_body.is_some_and(|b| b.trim().is_empty())
         {
             return Err(AsrError::EmptySentenceBoundary);
         }
@@ -3141,6 +3154,12 @@ impl<'a> Pipeline<'a> {
         }
         if let Some(body) = ass_body {
             let path = write_export_file(&target_dir, &fallback_dir, &stem, "ass", body)?;
+            if primary.is_none() {
+                primary = Some(path);
+            }
+        }
+        if let Some(body) = lrc_body {
+            let path = write_export_file(&target_dir, &fallback_dir, &stem, "lrc", body)?;
             if primary.is_none() {
                 primary = Some(path);
             }
@@ -4557,6 +4576,8 @@ mod tests {
                 srt: true,
                 vtt: false,
                 ass: false,
+                lrc: false,
+                lrc_length_ms: None,
                 json: false,
                 min_cue_duration_ms: Some(crate::timeline::DEFAULT_MIN_CUE_DURATION_MS),
                 beautify: false,
@@ -4767,6 +4788,7 @@ mod tests {
                     transcript: None,
                     txt_body: Some("旧的 ASR 原文".into()),
                     burn_style: None,
+                    duration_sec: None,
                 },
                 AlignOutput {
                     words: vec![

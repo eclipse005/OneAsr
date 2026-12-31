@@ -71,7 +71,7 @@ fn needs_polish(chars: impl Iterator<Item = char>) -> bool {
     })
 }
 
-fn is_cjk_punct(ch: char) -> bool {
+pub(crate) fn is_cjk_punct(ch: char) -> bool {
     matches!(
         ch,
         '。' | '，'

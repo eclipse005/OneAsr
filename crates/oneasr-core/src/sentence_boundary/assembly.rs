@@ -38,6 +38,27 @@ pub fn source_sentences_to_vtt(step2: &SourceSentenceStep2) -> String {
     crate::subtitle::vtt::to_vtt_from_cues(&cues)
 }
 
+pub fn source_sentences_to_lrc(step2: &SourceSentenceStep2) -> String {
+    source_sentences_to_lrc_with_length(step2, None)
+}
+
+pub fn source_sentences_to_lrc_with_length(
+    step2: &SourceSentenceStep2,
+    length_ms: Option<u64>,
+) -> String {
+    let cues = step2
+        .translation_sentences
+        .iter()
+        .map(|sentence| Cue {
+            index: sentence.sentence_id,
+            start_ms: sentence.start_ms,
+            end_ms: sentence.end_ms,
+            text: sentence.text.clone(),
+        })
+        .collect::<Vec<_>>();
+    crate::subtitle::lrc::to_lrc_from_cues_with_length(&cues, length_ms)
+}
+
 pub(super) fn build_micro_chunks(
     words: &[WordTokenDto],
     vad_index: &SpeechSegmentIndex,

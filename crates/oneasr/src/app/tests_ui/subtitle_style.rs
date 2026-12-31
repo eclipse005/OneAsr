@@ -1345,6 +1345,8 @@ fn history_srt_with_timeline_enables_karaoke_toggle(cx: &mut TestAppContext) {
             srt: true,
             vtt: false,
             ass: false,
+            lrc: false,
+            lrc_length_ms: None,
             json: false,
             min_cue_duration_ms: None,
             beautify: false,

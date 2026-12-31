@@ -196,6 +196,11 @@ pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp
             Some(t(L::SE_EXPORT_ASS_TIP)),
             oneasr_core::subtitle::finished::FinishedFormat::Ass,
         ),
+        (
+            t(L::SE_EXPORT_LRC),
+            None,
+            oneasr_core::subtitle::finished::FinishedFormat::Lrc,
+        ),
     ]
     .into_iter()
     .map(|(label, tooltip, format)| {
@@ -756,6 +761,10 @@ fn build_tools_menu(
         (
             t(L::SE_EXPORT_SELECTED_ASS),
             oneasr_core::subtitle::finished::FinishedFormat::Ass,
+        ),
+        (
+            t(L::SE_EXPORT_SELECTED_LRC),
+            oneasr_core::subtitle::finished::FinishedFormat::Lrc,
         ),
     ] {
         let app = app_entity.clone();

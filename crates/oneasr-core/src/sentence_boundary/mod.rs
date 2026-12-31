@@ -30,7 +30,10 @@ use types::{BoundaryDiagRow, LayoutOptions, SourceSentenceStep2, SplitReason};
 use util::{from_core_words, to_core_words};
 use watchability_merge::merge_watchability_spans;
 
-pub use assembly::{source_sentences_to_srt, source_sentences_to_vtt};
+pub use assembly::{
+    source_sentences_to_lrc, source_sentences_to_lrc_with_length, source_sentences_to_srt,
+    source_sentences_to_vtt,
+};
 pub use preset::{
     SubtitleLengthPreset, SubtitleLineBudget, subtitle_line_budget, subtitle_line_budget_for_limit,
 };

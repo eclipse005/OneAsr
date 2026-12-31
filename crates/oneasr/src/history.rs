@@ -70,7 +70,7 @@ pub fn load_timeline_source(entry: &HistoryEntry) -> Option<TimelineSourceSnapsh
     let value = serde_json::from_str::<Value>(&text).ok()?;
     timeline_source_from_meta(&value)
 }
-const FORMATS: [&str; 4] = ["srt", "vtt", "txt", "ass"];
+const FORMATS: [&str; 5] = ["srt", "vtt", "txt", "ass", "lrc"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryEntry {
@@ -263,6 +263,7 @@ pub fn record_success(
             "vtt" => settings.output_vtt,
             "txt" => settings.output_txt,
             "ass" => settings.output_ass,
+            "lrc" => settings.output_lrc,
             _ => false,
         };
         if !wanted {
@@ -391,12 +392,13 @@ pub fn available_formats(entries: &[&HistoryEntry]) -> BTreeSet<String> {
             out.insert("vtt".to_owned());
             out.insert("txt".to_owned());
             out.insert("ass".to_owned());
+            out.insert("lrc".to_owned());
         } else {
             out.extend(entry.formats());
             if entry
                 .formats
                 .iter()
-                .any(|f| f == "srt" || f == "vtt" || f == "ass")
+                .any(|f| f == "srt" || f == "vtt" || f == "ass" || f == "lrc")
             {
                 out.insert("txt".to_owned());
             }
@@ -486,6 +488,8 @@ fn render_formats(
     };
     let want_srt = formats.contains("srt");
     let want_ass = formats.contains("ass");
+    let lrc_length_ms = (entry.media_sec.is_finite() && entry.media_sec > 0.0)
+        .then(|| (entry.media_sec * 1000.0).round() as u64);
     let rendered = oneasr_core::render(
         &timeline,
         &oneasr_core::RenderOptions {
@@ -495,6 +499,8 @@ fn render_formats(
             srt: want_srt,
             vtt: formats.contains("vtt"),
             ass: want_ass,
+            lrc: formats.contains("lrc"),
+            lrc_length_ms,
             json: formats.contains("json"),
             min_cue_duration_ms: Some(oneasr_core::timeline::DEFAULT_MIN_CUE_DURATION_MS),
             beautify: entry.beautify,
@@ -509,6 +515,11 @@ fn render_formats(
     }
     if let Some(ass) = rendered.ass {
         out.push(("ass".to_owned(), ass));
+    }
+    if let Some(lrc) = rendered.lrc
+        && !lrc.trim().is_empty()
+    {
+        out.push(("lrc".to_owned(), lrc));
     }
     if let Some(json) = rendered.json {
         out.push(("json".to_owned(), json));
@@ -525,7 +536,7 @@ fn render_formats(
 }
 
 fn derived_text(entry: &HistoryEntry) -> Option<String> {
-    ["srt", "vtt", "ass"].into_iter().find_map(|ext| {
+    ["srt", "vtt", "ass", "lrc"].into_iter().find_map(|ext| {
         let raw = std::fs::read(entry.dir.join(format!("{}.{ext}", entry.stem))).ok()?;
         Some(subtitle_text(&raw, ext))
     })
@@ -542,7 +553,7 @@ pub fn can_open_in_editor(entry: &HistoryEntry) -> bool {
     if entry.has_timeline {
         return true;
     }
-    ["srt", "vtt", "ass"]
+    ["srt", "vtt", "ass", "lrc"]
         .iter()
         .any(|ext| entry.dir.join(format!("{}.{ext}", entry.stem)).is_file())
 }
@@ -554,6 +565,7 @@ fn subtitle_text(bytes: &[u8], ext: &str) -> String {
     match ext {
         "srt" => text_from_srt(&raw),
         "ass" => text_from_ass(&raw),
+        "lrc" => oneasr_core::subtitle::lrc::text_from_lrc(&raw),
         "vtt" => raw
             .replace("\r\n", "\n")
             .split("\n\n")
@@ -571,7 +583,7 @@ fn subtitle_text(bytes: &[u8], ext: &str) -> String {
 pub fn load_preview(entry: &HistoryEntry, max_lines: usize) -> Option<HistoryPreview> {
     use std::io::Read;
     const LIMIT: u64 = 16 * 1024;
-    for ext in ["srt", "vtt", "ass", "txt"] {
+    for ext in ["srt", "vtt", "ass", "lrc", "txt"] {
         let Ok(file) = std::fs::File::open(entry.dir.join(format!("{}.{ext}", entry.stem))) else {
             continue;
         };
@@ -591,10 +603,12 @@ pub fn load_preview(entry: &HistoryEntry, max_lines: usize) -> Option<HistoryPre
 }
 
 pub fn read_plain_text(entry: &HistoryEntry) -> Option<String> {
-    ["txt", "srt", "vtt", "ass"].into_iter().find_map(|ext| {
-        let bytes = std::fs::read(entry.dir.join(format!("{}.{ext}", entry.stem))).ok()?;
-        Some(subtitle_text(&bytes, ext)).filter(|s| !s.trim().is_empty())
-    })
+    ["txt", "srt", "vtt", "ass", "lrc"]
+        .into_iter()
+        .find_map(|ext| {
+            let bytes = std::fs::read(entry.dir.join(format!("{}.{ext}", entry.stem))).ok()?;
+            Some(subtitle_text(&bytes, ext)).filter(|s| !s.trim().is_empty())
+        })
 }
 
 pub fn text_from_srt(raw: &str) -> String {
@@ -849,6 +863,125 @@ mod tests {
         e.has_timeline = true;
         assert!(can_open_in_editor(&e));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lrc_only_entry_is_editable_previewable_and_exports_txt() {
+        let root = temp_dir("lrc-history");
+        let dir = root.join("entry");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lrc = "[by:OneAsr]\n[length:00:10]\n[00:01.00]你好世界\n[00:05.50]第二句\n";
+        std::fs::write(dir.join("song.lrc"), lrc).unwrap();
+        let entry = entry_from_meta(
+            &json!({
+                "created_at": "2026-12-31 12:00:00",
+                "day": "2026-12-31",
+                "name": "song.mp3",
+                "source": "",
+                "stem": "song",
+                "language": "zh",
+                "formats": ["lrc"],
+                "has_timeline": false
+            }),
+            &dir,
+        )
+        .unwrap();
+        assert!(
+            can_open_in_editor(&entry),
+            "仅 LRC 的历史记录应可在编辑器打开"
+        );
+        assert!(
+            available_formats(&[&entry]).contains("txt"),
+            "仅 LRC 的历史记录也应支持导出 TXT"
+        );
+        let preview = load_preview(&entry, 5).expect("load lrc preview");
+        assert_eq!(preview.format, "LRC");
+        assert_eq!(preview.lines, vec!["你好世界", "第二句"]);
+        assert_eq!(read_plain_text(&entry).as_deref(), Some("你好世界\n第二句"));
+
+        let dest = root.join("dest");
+        let formats = BTreeSet::from(["lrc".to_string(), "txt".to_string()]);
+        let report = export(&[entry], &formats, &dest).expect("export lrc and txt");
+        assert_eq!(report.written, 2);
+        assert_eq!(report.skipped, 0);
+        assert_eq!(std::fs::read_to_string(dest.join("song.lrc")).unwrap(), lrc);
+        assert_eq!(
+            std::fs::read_to_string(dest.join("song.txt")).unwrap(),
+            "你好世界\n第二句"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn timeline_history_export_writes_lrc_length_and_skips_empty_lrc() {
+        let root = temp_dir("lrc-timeline-export");
+        let dir = root.join("entry");
+        std::fs::create_dir_all(&dir).unwrap();
+        write_timeline(&dir);
+        let entry = entry_from_meta(
+            &json!({
+                "created_at": "2026-12-31 12:00:00",
+                "day": "2026-12-31",
+                "name": "sample.mp3",
+                "source": "",
+                "stem": "sample",
+                "language": "zh",
+                "media_sec": 95.6,
+                "formats": ["lrc"],
+                "has_timeline": true
+            }),
+            &dir,
+        )
+        .unwrap();
+        let dest = root.join("dest");
+        let report = export(&[entry], &BTreeSet::from(["lrc".to_string()]), &dest)
+            .expect("export timeline lrc");
+        assert_eq!(report.written, 1);
+        assert_eq!(report.errors, Vec::<String>::new());
+        let lrc = std::fs::read_to_string(dest.join("sample.lrc")).unwrap();
+        assert!(lrc.starts_with("[by:OneAsr]\n[length:01:36]\n"), "{lrc}");
+
+        // 仅含被美化剔除的尾随顿号时，render 返回 Ok 且 lrc 为空串；历史导出不得写出 0 字节 .lrc。
+        let empty_dir = root.join("empty-entry");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        let mut empty_tl = timeline();
+        empty_tl.words = vec![oneasr_core::TimelineWord {
+            text: "、".into(),
+            start: 0.0,
+            end: 0.5,
+        }];
+        std::fs::write(
+            empty_dir.join("sample.timeline.json"),
+            serde_json::to_vec(&empty_tl).unwrap(),
+        )
+        .unwrap();
+        let empty_entry = entry_from_meta(
+            &json!({
+                "created_at": "2026-12-31 12:00:00",
+                "day": "2026-12-31",
+                "name": "sample.mp3",
+                "source": "",
+                "stem": "sample",
+                "language": "zh",
+                "media_sec": 10.0,
+                "beautify": true,
+                "formats": [],
+                "has_timeline": true
+            }),
+            &empty_dir,
+        )
+        .unwrap();
+        let empty_dest = root.join("empty-dest");
+        let empty_report = export(
+            &[empty_entry],
+            &BTreeSet::from(["lrc".to_string()]),
+            &empty_dest,
+        )
+        .expect("empty timeline export");
+        assert_eq!(empty_report.errors, Vec::<String>::new());
+        assert_eq!(empty_report.written, 0, "空 LRC 不能落盘计数");
+        assert!(!empty_dest.join("sample.lrc").exists());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

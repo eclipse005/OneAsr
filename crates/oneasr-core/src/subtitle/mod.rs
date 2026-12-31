@@ -6,6 +6,7 @@ pub mod finished;
 mod font_metrics;
 pub mod fonts;
 pub mod local;
+pub mod lrc;
 pub mod polish;
 pub mod presets;
 pub mod quality;

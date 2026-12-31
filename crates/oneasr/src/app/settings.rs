@@ -374,6 +374,7 @@ impl SettingsState {
             s.output_txt = draft.output_txt;
             s.output_vtt = draft.output_vtt;
             s.output_ass = draft.output_ass;
+            s.output_lrc = draft.output_lrc;
             s.output_json = draft.output_json;
             s.set_clean_mode_for(draft.asr_base, draft.clean_mode);
             s.select_asr_model(draft.effective_asr());

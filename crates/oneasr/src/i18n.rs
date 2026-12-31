@@ -327,8 +327,8 @@ pub mod L {
     pub const SE_CLOSE_OK: Str = Str::new("放弃并关闭", "Discard and close");
     pub const SE_UNLINK_VIDEO: Str = Str::new("取消关联音视频", "Unlink media");
     pub const SE_DROP_UNSUPPORTED: Str = Str::new(
-        "已忽略不支持的文件；字幕编辑只接收 SRT / VTT / ASS 与音视频",
-        "Ignored unsupported files; the subtitle editor accepts SRT / VTT / ASS and media",
+        "已忽略不支持的文件；字幕编辑只接收 SRT / VTT / ASS / LRC 与音视频",
+        "Ignored unsupported files; the subtitle editor accepts SRT / VTT / ASS / LRC and media",
     );
     pub const SE_SAVE_AS_TIP: Str = Str::new("保存会打开另存为", "Save opens Save as");
     pub const SE_SAVE_AS_ASS_TIP: Str = Str::new(
@@ -337,12 +337,12 @@ pub mod L {
     );
     pub const SE_IMPORT_SUBTITLES: Str = Str::new("导入字幕…", "Import subtitles…");
     pub const SE_FORMAT_HINT: Str = Str::new(
-        "可拖入 SRT、VTT 或 ASS 字幕",
-        "Drop an SRT, VTT or ASS file here",
+        "可拖入 SRT、VTT、ASS 或 LRC 字幕",
+        "Drop an SRT, VTT, ASS, or LRC file here",
     );
     pub const SE_IMPORT_HINT: Str = Str::new(
-        "支持 SRT、VTT 与 ASS 卡拉OK（保留逐字时间）；ASS 其它复杂特效不保留",
-        "Supports SRT, VTT, and ASS karaoke (word timing kept); other ASS effects are not kept",
+        "支持 SRT、VTT、LRC 与 ASS 卡拉OK（保留逐字时间）；ASS 其它复杂特效不保留",
+        "Supports SRT, VTT, LRC, and ASS karaoke (word timing kept); other ASS effects are not kept",
     );
     pub const SE_SAVE_AS: Str = Str::new("另存为…", "Save as…");
     pub const SE_EXPORT: Str = Str::new("导出", "Export");
@@ -353,6 +353,7 @@ pub mod L {
         "导出当前样式的字幕副本（不保存当前文档）",
         "Exports a subtitle copy in the current style (does not save the current document)",
     );
+    pub const SE_EXPORT_LRC: Str = Str::new("导出 LRC…", "Export LRC…");
     pub const SE_ADD_CUE: Str = Str::new("添加条目", "Add cue");
     pub const SE_DELETE_CUE: Str = Str::new("删除条目", "Delete cue");
     pub const SE_ALIGN_START: Str = Str::new("起点对齐播放头", "Align start to playhead");
@@ -401,8 +402,8 @@ pub mod L {
         "The style isn't saved yet and this format would drop it — use Save as to save an ASS file",
     );
     pub const SE_STYLE_NOT_SAVED_AFTER_SAVE_AS: Str = Str::new(
-        "字幕已另存，但样式未保存（SRT/VTT 不写样式），请另存为 ASS 保存样式",
-        "Subtitles saved as a copy, but the style wasn't saved (SRT/VTT don't store styles) — Save as ASS to keep it",
+        "字幕已另存，但样式未保存（SRT/VTT/LRC 不写样式），请另存为 ASS 保存样式",
+        "Subtitles saved as a copy, but the style wasn't saved (SRT/VTT/LRC don't store styles) — Save as ASS to keep it",
     );
     pub const SE_COL_START: Str = Str::new("开始", "Start");
     pub const SE_COL_END: Str = Str::new("结束", "End");
@@ -556,6 +557,7 @@ pub mod L {
     pub const SE_EXPORT_SELECTED_SRT: Str = Str::new("导出所选 SRT…", "Export selected SRT…");
     pub const SE_EXPORT_SELECTED_VTT: Str = Str::new("导出所选 VTT…", "Export selected VTT…");
     pub const SE_EXPORT_SELECTED_ASS: Str = Str::new("导出所选 ASS…", "Export selected ASS…");
+    pub const SE_EXPORT_SELECTED_LRC: Str = Str::new("导出所选 LRC…", "Export selected LRC…");
     #[cfg(test)]
     pub const SE_STYLE_LOCAL_CLEARED: Str = Str::new(
         "已清除所选条目的局部样式",
@@ -1013,7 +1015,7 @@ pub mod L {
     pub const S_HINT_ALONGSIDE: Str =
         Str::new("关闭后可指定输出目录", "Off lets you pick an output folder");
     pub const S_HINT_FORMATS: Str = Str::new(
-        "SRT / VTT / ASS / JSON 需要时间轴，纯 TXT 不用",
+        "仅 TXT 无需时间轴，其余格式都需要",
         "Only TXT works without timing",
     );
     pub const S_HINT_SEGMENT: Str = Str::new(
@@ -1431,8 +1433,8 @@ pub mod L {
         "Which output formats do you need?",
     );
     pub const SETUP_FMT_HINT: Str = Str::new(
-        "可多选，至少保留一种；SRT / VTT / ASS / JSON 需要时间轴，仅选 TXT 时无需下载时间轴模型。",
-        "Select one or more. SRT, VTT, ASS, and JSON need timing; TXT only skips the alignment model.",
+        "可多选，至少保留一种；SRT / VTT / ASS / LRC / JSON 需要时间轴，仅选 TXT 时无需下载时间轴模型。",
+        "Select one or more. SRT, VTT, ASS, LRC, and JSON need timing; TXT only skips the alignment model.",
     );
     pub const SETUP_FMT_SRT: Str = Str::new("SRT · 通用字幕", "SRT · Standard subtitles");
     pub const SETUP_FMT_SRT_DESC: Str = Str::new(
@@ -1448,6 +1450,11 @@ pub mod L {
     pub const SETUP_FMT_ASS_DESC: Str = Str::new(
         "带时间轴与样式定义，适合后续排版与压制硬字幕",
         "Timed and styled, ready for layout tweaks and hard-sub burning",
+    );
+    pub const SETUP_FMT_LRC: Str = Str::new("LRC · 歌词字幕", "LRC · Synced lyrics");
+    pub const SETUP_FMT_LRC_DESC: Str = Str::new(
+        "标准 LRC 时间轴，音乐播放器听歌或有声书可直接显示",
+        "Standard LRC timestamps for music players and audiobooks",
     );
     pub const SETUP_FMT_TXT: Str = Str::new("TXT · 纯文本稿", "TXT · Plain text");
     pub const SETUP_FMT_TXT_DESC: Str = Str::new(
@@ -3391,6 +3398,7 @@ mod tests {
             L::SE_EXPORT_SRT,
             L::SE_EXPORT_VTT,
             L::SE_EXPORT_ASS,
+            L::SE_EXPORT_LRC,
             L::S_SHORTCUTS_MANAGE,
         ];
         let immediate = [

@@ -1073,12 +1073,17 @@ fn setup_formats_lists_json_counts_it_and_keyboard_toggles_the_checkbox(cx: &mut
             setup.output_txt = false;
             setup.output_vtt = false;
             setup.output_ass = false;
+            setup.output_lrc = false;
             setup.output_json = false;
             cx.notify();
         });
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        assert!(
+            window.try_find("setup-fmt-card-lrc").is_some(),
+            "格式步必须列出 LRC 卡片"
+        );
         assert!(
             window.try_find("setup-fmt-card-json").is_some(),
             "格式步必须列出 JSON 卡片"
@@ -1131,6 +1136,7 @@ fn setup_formats_lists_json_counts_it_and_keyboard_toggles_the_checkbox(cx: &mut
             setup.output_txt = false;
             setup.output_vtt = false;
             setup.output_ass = false;
+            setup.output_lrc = false;
             setup.output_json = true;
             app.setup_set_format("json", false, cx);
             assert!(

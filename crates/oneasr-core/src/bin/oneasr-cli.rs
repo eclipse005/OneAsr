@@ -112,6 +112,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
     let want_txt = flag(args, "--txt");
     let want_vtt = flag(args, "--vtt");
     let want_ass = flag(args, "--ass");
+    let want_lrc = flag(args, "--lrc");
     let no_srt = flag(args, "--no-srt");
     let timeline = timeline_requested(args);
     let script = script_arg(args).map_err(|e| fail_event(&events, &e.1, e.0))?;
@@ -160,11 +161,12 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
     settings.output_txt = want_txt;
     settings.output_vtt = want_vtt;
     settings.output_ass = want_ass;
+    settings.output_lrc = want_lrc;
     settings.output_srt = !no_srt;
     if let Some(preset) = subtitle_preset {
         settings.subtitle_length_preset = preset;
     }
-    if no_srt && !want_txt && !want_vtt && !want_ass {
+    if no_srt && !want_txt && !want_vtt && !want_ass && !want_lrc && !settings.output_json {
         eprintln!("{}", i18n::cli_no_srt_warning());
     }
     if let Some(s) = script {
@@ -559,9 +561,15 @@ fn timing_events(timing: &TaskTiming) -> Vec<serde_json::Value> {
 }
 
 fn done_event(output: &Path, others: &[PathBuf]) -> serde_json::Value {
-    let mut outputs = vec![output.display().to_string()];
-    outputs.extend(others.iter().map(|p| p.display().to_string()));
-    json!({ "event": "done", "output": output.display().to_string(), "outputs": outputs })
+    let primary = output.display().to_string();
+    let mut outputs = vec![primary.clone()];
+    for path in others {
+        let s = path.display().to_string();
+        if s != primary && !outputs.contains(&s) {
+            outputs.push(s);
+        }
+    }
+    json!({ "event": "done", "output": primary, "outputs": outputs })
 }
 
 /// 成功时在主产物同目录凑齐本次启用的全部产物路径，供 done 事件一次性列全。
@@ -585,6 +593,9 @@ fn sibling_outputs(
         if settings.output_ass {
             paths.push(named("ass"));
         }
+        if settings.output_lrc {
+            paths.push(named("lrc"));
+        }
         if settings.output_json {
             paths.push(named("json"));
         }
@@ -595,7 +606,7 @@ fn sibling_outputs(
     if let Some(words) = words_json {
         paths.push(words.to_path_buf());
     }
-    paths.retain(|p| p.is_file());
+    paths.retain(|p| p.is_file() && p != primary);
     paths
 }
 
@@ -785,6 +796,9 @@ fn apply_status_overrides(settings: &mut Settings, args: &[String]) -> Result<()
     }
     if flag(args, "--ass") {
         settings.output_ass = true;
+    }
+    if flag(args, "--lrc") {
+        settings.output_lrc = true;
     }
     if flag(args, "--no-srt") {
         settings.output_srt = false;
@@ -1294,10 +1308,11 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
     let want_txt = flag(args, "--txt");
     let want_vtt = flag(args, "--vtt");
     let want_ass = flag(args, "--ass");
+    let want_lrc = flag(args, "--lrc");
     let want_json = flag(args, "--json");
     let want_beautify = flag(args, "--beautify");
     let want_srt = !flag(args, "--no-srt");
-    if !want_srt && !want_txt && !want_vtt && !want_ass && !want_json {
+    if !want_srt && !want_txt && !want_vtt && !want_ass && !want_lrc && !want_json {
         eprintln!("{}", i18n::cli_no_srt_warning());
     }
 
@@ -1329,6 +1344,8 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
             srt: want_srt,
             vtt: want_vtt,
             ass: want_ass,
+            lrc: want_lrc,
+            lrc_length_ms: None,
             json: want_json,
             min_cue_duration_ms: Some(oneasr_core::timeline::DEFAULT_MIN_CUE_DURATION_MS),
             beautify: want_beautify,
@@ -1355,6 +1372,7 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
         (&txt_body, "txt"),
         (&rendered.json, "json"),
         (&rendered.ass, "ass"),
+        (&rendered.lrc, "lrc"),
     ] {
         let Some(body) = body.as_deref() else {
             continue;
@@ -1643,9 +1661,10 @@ fn run_align(args: &[String]) -> Result<(), i32> {
     let want_txt = flag(args, "--txt");
     let want_vtt = flag(args, "--vtt");
     let want_ass = flag(args, "--ass");
+    let want_lrc = flag(args, "--lrc");
     let no_srt = flag(args, "--no-srt");
     let timeline = timeline_requested(args);
-    if let Err(msg) = check_align_outputs(no_srt, want_vtt, want_ass) {
+    if let Err(msg) = check_align_outputs(no_srt, want_vtt, want_ass, want_lrc) {
         return Err(fail_event(&events, msg, 2));
     }
     let output_dir = arg(args, "--output-dir").map(PathBuf::from);
@@ -1689,6 +1708,7 @@ fn run_align(args: &[String]) -> Result<(), i32> {
     settings.output_txt = want_txt;
     settings.output_vtt = want_vtt;
     settings.output_ass = want_ass;
+    settings.output_lrc = want_lrc;
 
     if let Some(script) = script_flag {
         settings.text_script = script;
@@ -1998,8 +2018,13 @@ fn cmd_transcript_polish(args: &[String]) -> Result<(), i32> {
     Ok(())
 }
 
-fn check_align_outputs(no_srt: bool, want_vtt: bool, want_ass: bool) -> Result<(), &'static str> {
-    if oneasr_core::settings::timed_output_selected(!no_srt, want_vtt, want_ass) {
+fn check_align_outputs(
+    no_srt: bool,
+    want_vtt: bool,
+    want_ass: bool,
+    want_lrc: bool,
+) -> Result<(), &'static str> {
+    if oneasr_core::settings::timed_output_selected(!no_srt, want_vtt, want_ass, want_lrc) {
         Ok(())
     } else {
         Err(i18n::cli_align_needs_timed_output())
@@ -2455,6 +2480,7 @@ const TRANSCRIBE_FLAGS: FlagSpec = FlagSpec {
         "--txt",
         "--vtt",
         "--ass",
+        "--lrc",
         "--no-srt",
         "--timeline",
         "--no-timeline",
@@ -2487,6 +2513,7 @@ const STATUS_FLAGS: FlagSpec = FlagSpec {
         "--txt",
         "--vtt",
         "--ass",
+        "--lrc",
         "--no-srt",
         "--clean-mode",
         "--no-native-timestamps",
@@ -2531,6 +2558,7 @@ const RENDER_FLAGS: FlagSpec = FlagSpec {
         "--txt",
         "--vtt",
         "--ass",
+        "--lrc",
         "--no-srt",
         "--json",
         "--beautify",
@@ -2557,6 +2585,7 @@ const ALIGN_FLAGS: FlagSpec = FlagSpec {
         "--txt",
         "--vtt",
         "--ass",
+        "--lrc",
         "--no-srt",
         "--timeline",
         "--no-timeline",
@@ -3694,17 +3723,24 @@ mod tests {
 
     #[test]
     fn align_needs_a_timestamped_output() {
-        assert!(check_align_outputs(false, false, false).is_ok());
-        assert!(check_align_outputs(true, false, true).is_ok());
+        assert!(check_align_outputs(false, false, false, false).is_ok());
+        assert!(check_align_outputs(true, false, true, false).is_ok());
         assert!(
-            check_align_outputs(false, true, false).is_ok(),
+            check_align_outputs(false, true, false, false).is_ok(),
             "VTT 也带时间轴"
         );
+        assert!(
+            check_align_outputs(true, false, false, true).is_ok(),
+            "LRC 也带时间轴"
+        );
 
-        assert!(check_align_outputs(true, false, false).is_err());
+        assert!(check_align_outputs(true, false, false, false).is_err());
 
-        let err = check_align_outputs(true, false, false).unwrap_err();
-        assert!(err.contains("SRT") && err.contains("ASS"), "{err}");
+        let err = check_align_outputs(true, false, false, false).unwrap_err();
+        assert!(
+            err.contains("SRT") && err.contains("ASS") && err.contains("LRC"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -4347,6 +4383,35 @@ mod tests {
         let outputs = done["outputs"].as_array().expect("outputs 是数组");
         assert_eq!(outputs.len(), 2, "主产物 + txt 都要列出");
         assert_eq!(outputs[1], txt.display().to_string());
+
+        // 纯 LRC 等 --no-srt 单产物场景：done.outputs 绝不能把主产物列两次。
+        let lrc = Path::new("out").join("song.lrc");
+        let dup_done = done_event(&lrc, &[lrc.clone(), txt.clone(), txt.clone()]);
+        let dup_outputs = dup_done["outputs"].as_array().expect("outputs 是数组");
+        assert_eq!(dup_outputs.len(), 2, "outputs 必须去重且排除重复主产物");
+        assert_eq!(dup_outputs[0], lrc.display().to_string());
+        assert_eq!(dup_outputs[1], txt.display().to_string());
+
+        let dir = env::temp_dir().join(format!("oneasr-cli-sib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lrc_file = dir.join("song.lrc");
+        let txt_file = dir.join("song.txt");
+        std::fs::write(&lrc_file, "[by:OneAsr]\n[00:01.00]Hi\n").unwrap();
+        std::fs::write(&txt_file, "Hi\n").unwrap();
+        let settings = Settings {
+            output_srt: false,
+            output_lrc: true,
+            output_txt: true,
+            ..Settings::default()
+        };
+        let siblings = sibling_outputs(&lrc_file, &settings, false, None);
+        assert_eq!(
+            siblings,
+            vec![txt_file],
+            "sibling_outputs 不得重复包含 primary"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

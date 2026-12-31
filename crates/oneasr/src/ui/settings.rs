@@ -228,6 +228,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         s.output_txt,
         s.output_vtt,
         s.output_ass,
+        s.output_lrc,
         s.output_json,
     ]
     .into_iter()
@@ -1032,13 +1033,14 @@ fn format_toggle(
                 "srt" => s.output_srt = *on,
                 "txt" => s.output_txt = *on,
                 "vtt" => s.output_vtt = *on,
+                "lrc" => s.output_lrc = *on,
                 "json" => s.output_json = *on,
                 _ => s.output_ass = *on,
             });
         }))
 }
 
-/// 输出格式有 5 枚复选框，长说明占住左侧时宽屏双栏也会把 JSON 挤到第二行。
+/// 输出格式有 6 枚复选框，长说明占住左侧时宽屏双栏也会把后排挤到第二行。
 /// 把标签与复选框排在第一行（左标签、右复选框一行排齐），说明独占下面一行。
 fn formats_row(ink: &Ink, label: &'static str, hint: &'static str, control: Div) -> Div {
     div()
@@ -1099,6 +1101,7 @@ fn formats_control(s: &Settings, enabled: usize, cx: &mut Context<OneAsrApp>) ->
         .child(format_toggle("txt", "TXT", s.output_txt, enabled, cx))
         .child(format_toggle("vtt", "VTT", s.output_vtt, enabled, cx))
         .child(format_toggle("ass", "ASS", s.output_ass, enabled, cx))
+        .child(format_toggle("lrc", "LRC", s.output_lrc, enabled, cx))
         .child(format_toggle("json", "JSON", s.output_json, enabled, cx))
 }
 

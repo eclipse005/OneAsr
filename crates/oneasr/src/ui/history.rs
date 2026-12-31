@@ -1589,7 +1589,7 @@ pub(crate) fn export_popover(
         let base_origin = origin_probe.read(cx).get()?;
         let ink = ink(cx);
         let mut grid = div().grid().grid_cols(2).gap(px(space::S2));
-        for format in ["srt", "vtt", "txt", "ass", "json"]
+        for format in ["srt", "vtt", "txt", "ass", "lrc", "json"]
             .into_iter()
             .filter(|f| available.contains(*f))
         {
@@ -1717,7 +1717,7 @@ pub(crate) fn export_popover(
     type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
     type BoolHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
     type OpenHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
-    let items: Vec<(String, bool, BoolHandler)> = ["srt", "vtt", "txt", "ass", "json"]
+    let items: Vec<(String, bool, BoolHandler)> = ["srt", "vtt", "txt", "ass", "lrc", "json"]
         .into_iter()
         .filter(|f| available.contains(*f))
         .map(|format| {

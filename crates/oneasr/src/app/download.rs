@@ -8,10 +8,9 @@ use oneasr_core::{ModelId, ModelKind};
 use crate::app::effects::{AppCommand, AppEffects};
 use crate::app::settings::DirTarget;
 
-/// 这次转写要不要带时间轴的产物。与 `PipelinePlan::for_transcribe` 同一套判据
-/// （SRT / VTT / ASS / JSON 任一开启），不能再漏 JSON。
+/// 这次转写要不要带时间轴的产物：直接委托给 `PipelinePlan`（单一出处）。
 pub(crate) fn settings_want_timed_output(s: &Settings) -> bool {
-    s.output_srt || s.output_vtt || s.output_ass || s.output_json
+    oneasr_core::PipelinePlan::for_transcribe(s, &Default::default()).wants_timed_output()
 }
 use crate::app::{Notice, OneAsrApp};
 use crate::i18n::L;
@@ -378,5 +377,8 @@ mod tests {
         s.output_json = false;
         s.output_vtt = true;
         assert!(settings_want_timed_output(&s), "VTT 需要时间轴");
+        s.output_vtt = false;
+        s.output_lrc = true;
+        assert!(settings_want_timed_output(&s), "LRC 需要时间轴");
     }
 }

@@ -1031,6 +1031,51 @@ fn transcript_matching_only_adds_timing_and_never_reflows_text() {
 }
 
 #[test]
+fn transcript_matching_supports_lrc_only_output() {
+    let mut run = Run::new("transcript_lrc_only", false);
+    run.settings.output_srt = false;
+    run.settings.output_vtt = false;
+    run.settings.output_ass = false;
+    run.settings.output_txt = false;
+    run.settings.output_json = false;
+    run.settings.output_lrc = true;
+    let manuscript = "第一行歌词\n第二行歌词";
+    let spoken: String = manuscript.chars().filter(|c| !c.is_whitespace()).collect();
+    let provider = FakeProvider::new("unused", long_tokens(&spoken));
+    let (_stages, result) = run.run_with_transcript(&provider, manuscript);
+    let output = result.expect("LRC-only transcript pipeline should succeed");
+    assert!(
+        output.ends_with("sample.aligned.lrc"),
+        "got {}",
+        output.display()
+    );
+    let lrc = std::fs::read_to_string(&output).unwrap();
+    assert!(lrc.starts_with("[by:OneAsr]\n"), "{lrc}");
+    assert!(lrc.contains("[length:"), "应写入实际音频时长标签：{lrc}");
+    assert!(lrc.contains("]第一行歌词\n"), "{lrc}");
+    assert!(lrc.contains("]第二行歌词\n"), "{lrc}");
+}
+
+#[test]
+fn transcribe_supports_lrc_only_output() {
+    let mut run = Run::new("transcribe_lrc_only", false);
+    run.settings.output_srt = false;
+    run.settings.output_vtt = false;
+    run.settings.output_ass = false;
+    run.settings.output_txt = false;
+    run.settings.output_json = false;
+    run.settings.output_lrc = true;
+    let provider = FakeProvider::new("你好世界。", tokens());
+    let (_stages, result) = run.run(&provider);
+    let output = result.expect("LRC-only transcribe pipeline should succeed");
+    assert!(output.ends_with("sample.lrc"), "got {}", output.display());
+    let lrc = std::fs::read_to_string(&output).unwrap();
+    assert!(lrc.starts_with("[by:OneAsr]\n"), "{lrc}");
+    assert!(lrc.contains("[length:"), "应写入实际音频时长标签：{lrc}");
+    assert!(lrc.contains("]你好世界。"), "{lrc}");
+}
+
+#[test]
 fn transcript_alignment_surfaces_the_aligners_own_progress() {
     let run = Run::new("align_progress", false);
     let provider = FakeProvider::new(

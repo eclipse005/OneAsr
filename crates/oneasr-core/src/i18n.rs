@@ -178,8 +178,8 @@ pub const ERR_TRANSCRIPT_NO_CUES: Str = Str::new(
     "Subtitle file has no usable subtitle lines",
 );
 pub const ERR_TRANSCRIPT_REQUIRES_TIMED_OUTPUT: Str = Str::new(
-    "文稿匹配需要至少启用 SRT 或 ASS 输出",
-    "Transcript matching requires SRT or ASS output",
+    "文稿匹配需要至少启用 SRT、VTT、ASS 或 LRC 输出",
+    "Transcript matching requires SRT, VTT, ASS, or LRC output",
 );
 pub const ERR_EMPTY_SENTENCE_BOUNDARY: Str = Str::new(
     "断句后字幕为空",
@@ -643,8 +643,12 @@ pub fn settings_no_writable_dir(reason: &str) -> String {
 
 pub fn cli_no_srt_warning() -> &'static str {
     match ui_lang() {
-        UiLang::Zh => "warning: --no-srt 需要配合 --txt；已保留 SRT 输出",
-        UiLang::En => "warning: --no-srt requires --txt; SRT output stays enabled",
+        UiLang::Zh => {
+            "warning: --no-srt 需要配合 --txt / --vtt / --ass / --lrc（或 JSON 输出）；已保留 SRT 输出"
+        }
+        UiLang::En => {
+            "warning: --no-srt requires --txt, --vtt, --ass, --lrc (or JSON output); SRT output stays enabled"
+        }
     }
 }
 
@@ -730,14 +734,14 @@ status options:
   --clean-mode             Ask with Fluid / Cohere clean speech mode enabled
   --no-native-timestamps   Ask with Fluid / Cohere built-in timestamps disabled
                            (require aligner)
-  --transcript             This row matches a transcript: require SRT or ASS
-                           and ask about the CTC aligner
+  --transcript             This row matches a transcript: require SRT, VTT, ASS,
+                           or LRC and ask about the CTC aligner
   --hotword-group <id|name>
                            This row uses that saved hotword group
   --hotwords <list>        This row uses this inline word list
-  --txt / --vtt / --ass / --no-srt
+  --txt / --vtt / --ass / --lrc / --no-srt
                            Same flags with the SAME meaning as transcribe: turn
-                           TXT / VTT / ASS on, turn SRT off. Nothing is implied about the
+                           TXT / VTT / ASS / LRC on, turn SRT off. Nothing is implied about the
                            other formats — SRT stays on unless --no-srt says
                            otherwise. Without any override the verdict is the global
                            settings.json one; with them it answers \"can THIS row
@@ -803,11 +807,12 @@ transcribe options:
                            sentence punctuation, never on the subtitle timeline)
   --vtt                    Also write {stem}.vtt (WebVTT; web players and HLS)
   --ass                    Also write {stem}.ass (karaoke: a sweep per word / CJK char)
+  --lrc                    Also write {stem}.lrc (standard LRC lyrics)
   --output-json            Also write {stem}.json (subtitle JSON; default: settings.json)
   --beautify               Polish cue text (punctuation; spaces beside Han
                            and English or digits, not beside punctuation;
                            default: settings.json)
-  --no-srt                 Suppress the .srt file (requires --txt or --ass)
+  --no-srt                 Suppress the .srt file (requires --txt, --vtt, --ass, --lrc, or --output-json)
   --timeline               Also write the .timeline.json sidecar (default: off;
                            --no-timeline still accepted). With no timed output
                            left the aligner is not loaded at all
@@ -853,9 +858,10 @@ align options:
   --txt                    Also write {stem}.txt (one sentence per line)
   --vtt                    Also write {stem}.vtt (WebVTT)
   --ass                    Also write {stem}.ass (karaoke)
+  --lrc                    Also write {stem}.lrc (standard LRC lyrics)
   --output-json            Also write {stem}.json (subtitle JSON; default: settings.json)
   --no-srt                 Suppress the .srt file. Transcript matching needs a
-                           timestamped output, so this is only valid with --ass
+                           timestamped output (SRT / VTT / ASS / LRC)
   --timeline               Also write the .timeline.json sidecar (default: off)
   --vad-refine             Drop words in silence and clamp times to speech (default: settings.json)
   --no-vad-refine          Disable VAD refinement for this run (wins if both are given)
@@ -893,9 +899,10 @@ render options:
   --txt                    Also write {stem}.txt (one sentence per line)
   --vtt                    Also write {stem}.vtt (WebVTT)
   --ass                    Also write {stem}.ass (karaoke)
+  --lrc                    Also write {stem}.lrc (standard LRC lyrics)
   --json                   Also write {stem}.json (subtitle JSON)
   --beautify               Polish cue text (ignored when --transcript is given)
-  --no-srt                 Suppress the .srt file (requires --txt or --ass)
+  --no-srt                 Suppress the .srt file (requires --txt, --vtt, --ass, --lrc, or --json)
 
 download options:
   --model <id>             Model to download (required). Friendly ids:
@@ -1033,12 +1040,12 @@ status 选项：
   --clean-mode             按 Fluid / Cohere 精简口语（Clean）开启的状态问门禁
   --no-native-timestamps   按关闭 Fluid / Cohere 自带时间轴（需要时间轴模型）的
                            状态问门禁
-  --transcript             这一行挂文稿：要求 SRT 或 ASS，并按 CTC 时间轴模型问门禁
+  --transcript             这一行挂文稿：要求 SRT、VTT、ASS 或 LRC，并按 CTC 时间轴模型问门禁
   --hotword-group <id|组名>
                            这一行用这个热词组
   --hotwords <词表>        这一行用这份即席词表
-  --txt / --vtt / --ass / --no-srt
-                           与 transcribe `同义` 的同名旗标：打开 TXT / VTT / ASS、关掉
+  --txt / --vtt / --ass / --lrc / --no-srt
+                           与 transcribe `同义` 的同名旗标：打开 TXT / VTT / ASS / LRC、关掉
                            SRT，其余格式不受影响（不给 --no-srt，SRT 就还开着）。
                            一个开关都不给 → 全局 settings.json 的结论；给了 → 回答
                            「这一行能不能起」，逐行门禁问的正是这个
@@ -1093,10 +1100,11 @@ transcribe 选项：
                            不看字幕时间轴）
   --vtt                    额外写出 {stem}.vtt（WebVTT；网页播放器与 HLS 通用）
   --ass                    额外写出 {stem}.ass（卡拉OK：逐词 / 中日韩逐字扫光）
+  --lrc                    额外写出 {stem}.lrc（标准 LRC 歌词）
   --output-json            额外写出 {stem}.json（字幕 JSON；默认沿用 settings.json）
   --beautify               成稿字幕美化（标点；汉字与英文、数字之间加空格，标点旁边不加；
                            默认沿用 settings.json）
-  --no-srt                 不写 .srt 文件（需配合 --txt 或 --ass）
+  --no-srt                 不写 .srt 文件（需配合 --txt、--vtt、--ass、--lrc 或 --output-json）
   --timeline               额外写出 .timeline.json 边车文件（默认不写，
                            --no-timeline 仍可传、同义）。只有没有任何定时产物时
                            时间轴模型才不加载（--txt --no-srt = 纯转录）
@@ -1137,9 +1145,10 @@ align 选项：
   --txt                    额外写出 {stem}.txt（一行一句）
   --vtt                    额外写出 {stem}.vtt（WebVTT）
   --ass                    额外写出 {stem}.ass（卡拉OK）
+  --lrc                    额外写出 {stem}.lrc（标准 LRC 歌词）
   --output-json            额外写出 {stem}.json（字幕 JSON；默认沿用 settings.json）
-  --no-srt                 不写 .srt 文件。文稿匹配需要带时间轴的产物，
-                           所以它只能与 --ass 同用
+  --no-srt                 不写 .srt 文件。文稿匹配需要带时间轴的产物
+                           （SRT / VTT / ASS / LRC）
   --timeline               额外写出 .timeline.json 边车文件（默认不写）
   --vad-refine             丢弃静音段误识别词并把词时间夹回语音段（默认沿用 settings.json）
   --no-vad-refine          这一趟关闭 VAD 精修（与 --vad-refine 同传时以关为准）
@@ -1170,9 +1179,12 @@ render 选项：
   --script <original|simplified|traditional>
                            中文字形，同 transcribe
   --txt                    额外写出 {stem}.txt（一行一句）
+  --vtt                    额外写出 {stem}.vtt（WebVTT）
+  --ass                    额外写出 {stem}.ass（卡拉OK）
+  --lrc                    额外写出 {stem}.lrc（标准 LRC 歌词）
   --json                   额外写出 {stem}.json（字幕 JSON）
   --beautify               成稿字幕美化（给了 --transcript 时不生效）
-  --no-srt                 不写 .srt 文件（需配合 --txt）
+  --no-srt                 不写 .srt 文件（需配合 --txt、--vtt、--ass、--lrc 或 --json）
 
 download 选项：
   --model <id>             要下载的模型（必填）。友好写法：
@@ -1341,12 +1353,8 @@ pub fn cli_transcript_encoding(name: &str) -> String {
 
 pub fn cli_align_needs_timed_output() -> &'static str {
     match ui_lang() {
-        UiLang::Zh => {
-            "align 需要带时间轴的产物：SRT 或 ASS 至少启用一个（--no-srt 只能与 --ass 同用）"
-        }
-        UiLang::En => {
-            "align needs a timestamped output: enable SRT or ASS (--no-srt is only valid with --ass)"
-        }
+        UiLang::Zh => "align 需要带时间轴的产物：SRT / VTT / ASS / LRC 至少启用一个",
+        UiLang::En => "align needs a timestamped output: enable SRT, VTT, ASS, or LRC",
     }
 }
 

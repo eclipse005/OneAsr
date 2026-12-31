@@ -804,6 +804,7 @@ mod tests {
             output_srt: false,
             output_vtt: false,
             output_ass: false,
+            output_lrc: false,
             output_json: false,
             output_txt: true,
             ..Settings::default()

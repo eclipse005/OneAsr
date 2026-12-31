@@ -1004,7 +1004,7 @@ impl OneAsrApp {
                     .spawn(async move {
                         let path = rfd::FileDialog::new()
                             .set_title(crate::i18n::t(L::SE_IMPORT_SUBTITLES))
-                            .add_filter("Subtitles", &["srt", "vtt", "ass"])
+                            .add_filter("Subtitles", &["srt", "vtt", "ass", "lrc"])
                             .pick_file();
                         let _ = tx.send(Msg::SubtitlePicked(path));
                     })
@@ -1030,11 +1030,13 @@ impl OneAsrApp {
                                 .add_filter("ASS", &["ass"])
                                 .add_filter("SRT", &["srt"])
                                 .add_filter("VTT", &["vtt"])
+                                .add_filter("LRC", &["lrc"])
                         } else {
                             dialog
                                 .add_filter("SRT", &["srt"])
                                 .add_filter("VTT", &["vtt"])
                                 .add_filter("ASS", &["ass"])
+                                .add_filter("LRC", &["lrc"])
                         };
                         let path = dialog.save_file();
                         let _ = tx.send(Msg::SubtitleSavePicked(path));
@@ -1074,6 +1076,9 @@ impl OneAsrApp {
                                 oneasr_core::subtitle::finished::FinishedFormat::Ass => {
                                     crate::i18n::t(L::SE_EXPORT_SELECTED_ASS)
                                 }
+                                oneasr_core::subtitle::finished::FinishedFormat::Lrc => {
+                                    crate::i18n::t(L::SE_EXPORT_SELECTED_LRC)
+                                }
                             }
                         } else {
                             match format {
@@ -1085,6 +1090,9 @@ impl OneAsrApp {
                                 }
                                 oneasr_core::subtitle::finished::FinishedFormat::Ass => {
                                     crate::i18n::t(L::SE_EXPORT_ASS)
+                                }
+                                oneasr_core::subtitle::finished::FinishedFormat::Lrc => {
+                                    crate::i18n::t(L::SE_EXPORT_LRC)
                                 }
                             }
                         };

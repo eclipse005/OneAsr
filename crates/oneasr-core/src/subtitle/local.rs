@@ -93,6 +93,8 @@ pub fn resegment_cues_smart(
             srt: false,
             vtt: false,
             ass: false,
+            lrc: false,
+            lrc_length_ms: None,
             json: false,
             min_cue_duration_ms: Some(crate::timeline::DEFAULT_MIN_CUE_DURATION_MS),
             beautify: false,
@@ -251,6 +253,7 @@ pub fn realign_range(
     row.output_txt = false;
     row.output_vtt = false;
     row.output_ass = false;
+    row.output_lrc = false;
     row.output_json = false;
     let transcript = TranscriptInput {
         text: lines.clone(),
@@ -324,6 +327,7 @@ pub fn retranscribe_range(
     row.output_txt = false;
     row.output_vtt = false;
     row.output_ass = false;
+    row.output_lrc = false;
     row.output_json = false;
     let timeline_path = scratch.dir.join("timeline.json");
     crate::asr::process_media_file_with_export(

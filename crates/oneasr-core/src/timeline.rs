@@ -202,6 +202,11 @@ pub struct RenderOptions {
 
     pub ass: bool,
 
+    pub lrc: bool,
+
+    /// 可选的音频总时长（毫秒），用于一次成型输出 LRC 的 `[length:mm:ss]` 标签。
+    pub lrc_length_ms: Option<u64>,
+
     pub json: bool,
 
     pub min_cue_duration_ms: Option<u64>,
@@ -214,6 +219,7 @@ pub struct Rendered {
     pub srt: Option<String>,
     pub vtt: Option<String>,
     pub ass: Option<String>,
+    pub lrc: Option<String>,
     pub json: Option<String>,
 }
 
@@ -286,6 +292,12 @@ pub fn render(timeline: &Timeline, opts: &RenderOptions) -> Result<Rendered, Str
                 &KaraokeStyle::default(),
                 beautify,
                 opts.transcript.is_some(),
+            )
+        }),
+        lrc: opts.lrc.then(|| {
+            crate::sentence_boundary::source_sentences_to_lrc_with_length(
+                &sentences,
+                opts.lrc_length_ms,
             )
         }),
         sentences,
@@ -432,6 +444,8 @@ mod tests {
             srt: true,
             vtt: false,
             ass: false,
+            lrc: false,
+            lrc_length_ms: None,
             json: false,
             beautify: false,
             min_cue_duration_ms: None,
@@ -699,6 +713,8 @@ mod tests {
                 transcript: Some(text.into()),
                 srt: false,
                 ass: true,
+                lrc: false,
+                lrc_length_ms: None,
                 ..all_options()
             },
         )
@@ -838,6 +854,8 @@ mod tests {
             &RenderOptions {
                 srt: true,
                 ass: true,
+                lrc: false,
+                lrc_length_ms: None,
                 min_cue_duration_ms: Some(500),
                 ..all_options()
             },
@@ -937,6 +955,8 @@ mod tests {
         let with_outputs = RenderOptions {
             srt: true,
             ass: true,
+            lrc: false,
+            lrc_length_ms: None,
             ..all_options()
         };
         let base = render(&tl, &with_outputs).unwrap();

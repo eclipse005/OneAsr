@@ -60,6 +60,7 @@ pub(crate) fn enabled_formats_label(s: &oneasr_core::settings::Settings) -> Stri
         (s.output_txt, "TXT"),
         (s.output_vtt, "VTT"),
         (s.output_ass, "ASS"),
+        (s.output_lrc, "LRC"),
         (s.output_json, "JSON"),
     ]
     .into_iter()

@@ -798,6 +798,7 @@ mod tests {
         s.output_srt = false;
         s.output_vtt = false;
         s.output_ass = false;
+        s.output_lrc = false;
         s.output_json = false;
         s.output_txt = true;
         let txt = super::pipeline_plan_for(false, &s, &Default::default());
