@@ -4,6 +4,11 @@
 //! 刻度行，浮层就落在卡片中间——离鼠标指着的那根刻度很远，看着像别的控件的提示。
 //! 这里改成贴着光标：光标在哪，浮层就在哪。
 //!
+//! 水平方向采用容器级弹性轨道（`flex_grow` 比例留白）而不是依赖语言/字体的宽高猜测：
+//! 无论中文短单行、英文长两行、不同 OS 字体或 DPI，只要气泡不宽于安全区，
+//! 数学上恒有 `safe_left <= bubble.left <= pos.x <= bubble.right <= safe_right`，
+//! 且移动光标时连续跟随、无翻边跳变。
+//!
 //! 浮层画在应用根上（根元素铺满窗口，左上角就是窗口原点），
 //! 所以窗口坐标可以直接当根的局部坐标用。
 
@@ -19,107 +24,121 @@ use crate::design::tokens::{fs, radius, space};
 /// 源卡 id → 实时窗口矩形（由模型页卡片 prepaint 量测写入，仅 app 实例内共享）。
 pub(crate) type CardRectMap = Rc<RefCell<HashMap<String, Bounds<Pixels>>>>;
 
-/// 浮层离光标的距离：贴右下角，别压住指针。
+/// 浮层与光标的垂直间距：别压住指针。
 const OFFSET: f32 = 14.0;
 
-/// 浮层的最大宽度。翻边判断也用它：宁可早翻一点，也不要出窗口。
+/// 浮层最大宽度；卡片安全宽不小于它时才把浮层约束进源卡，否则退回窗口安全区，避免挤成窄条。
 const MAX_W: f32 = 280.0;
 
-/// 翻边判断用的高度上限。
-///
-/// 明细最多折成两行（中文一行、英文一行），加上内边距与行高约 48px；
-/// 宁可早翻（浮层往上长），也不要出窗口下沿。
-const MAX_H: f32 = 48.0;
+/// 垂直方向优先放下的高度预算（两行明细约 49px，留出跨平台字体行高余量）。
+const PREFERRED_H: f32 = 64.0;
 
-/// 浮层摆在光标的哪一侧。
+/// 源卡四边内缩留白。
+const CARD_PAD: f32 = 4.0;
+
+/// 窗口四边安全留白。
+const WIN_MARGIN: f32 = 8.0;
+
+/// 浮层在垂直方向上相对光标的位置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TipSide {
-    /// 光标右下方。
-    BottomRight,
-    /// 光标左下方：右边放不下就往左长。
-    BottomLeft,
-    /// 光标右上方：下边放不上就往上长。
-    TopRight,
-    /// 光标左上方。
-    TopLeft,
+pub(crate) enum TipVertical {
+    /// 放在光标下方（顶边 = pos.y + OFFSET），不压住光标。
+    Below,
+    /// 放在光标上方（底边 = pos.y - OFFSET），不压住光标。
+    Above,
 }
 
-/// 浮层摆哪一侧。
-///
-/// 右边放不下就往左长，下边放不上就往上长——浮层不出窗口，
-/// 也永远不压在指针上。
-pub(crate) fn tip_side(pos: Point<Pixels>, viewport: Size<Pixels>) -> TipSide {
-    let flip_x = pos.x + px(OFFSET + MAX_W) > viewport.width;
-    let flip_y = pos.y + px(OFFSET + MAX_H) > viewport.height;
-    match (flip_x, flip_y) {
-        (false, false) => TipSide::BottomRight,
-        (true, false) => TipSide::BottomLeft,
-        (false, true) => TipSide::TopRight,
-        (true, true) => TipSide::TopLeft,
-    }
+/// 浮层的容器级定位轨道（源卡内与无源卡兜底共用同一套约束模型）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TipTrack {
+    /// 轨道左缘（窗口坐标）。
+    pub(crate) left: Pixels,
+    /// 轨道宽度（窗口坐标，恒 `>= 1`）。
+    pub(crate) width: Pixels,
+    /// 左侧弹性留白权重（`[0.0, 1.0]`）。
+    pub(crate) left_weight: f32,
+    /// 右侧弹性留白权重（`[0.0, 1.0]`，与 `left_weight` 之和为 1）。
+    pub(crate) right_weight: f32,
+    /// 气泡在光标下方还是上方。
+    pub(crate) vertical: TipVertical,
+    /// 垂直锚边距离：Below 时传给 `.top()`，Above 时传给 `.bottom()`。
+    pub(crate) edge_offset: Pixels,
+    /// 气泡最大宽度（不超过轨道宽与 `MAX_W`）。
+    pub(crate) max_width: Pixels,
 }
 
-/// 源卡内避让定位：优先在源卡边界内摆贴光标的位置（右下 → 左下 → 右上 → 左上），
-/// 卡内空间不足再翻边到窗口安全区；浮层永远不出窗口、不压住光标。
+/// 统一计算浮层轨道：有源卡且交集宽度容得下浮层时锁进源卡，否则锁进窗口。
 ///
-/// 传入的 `tip_size` 用保守上限：返回的是浮层左上角原点，实际气泡只要不大于
-/// 该上限，画出来就一定落在算出的卡片/窗口安全区内。
-pub(crate) fn card_tip_origin(
+/// 垂直方向直接按真实锚边定位（下方锚 `top`、上方锚 `bottom`），不假设单行或两行高度；
+/// 水平方向按光标在安全区内的归一化比例分配左右 `flex_grow` 留白，对任意实际宽度恒不越界。
+pub(crate) fn tip_track(
     pos: Point<Pixels>,
-    card: Bounds<Pixels>,
+    card: Option<Bounds<Pixels>>,
     viewport: Size<Pixels>,
-    tip_size: Size<Pixels>,
-) -> Point<Pixels> {
+) -> TipTrack {
     let offset = px(OFFSET);
-    let pad = px(4.0);
-    let win_margin = px(8.0);
-    let card_min_x = card.left() + pad;
-    let card_max_x = (card.right() - pad - tip_size.width).max(card_min_x);
-    let card_min_y = card.top() + pad;
-    let card_max_y = (card.bottom() - pad - tip_size.height).max(card_min_y);
-    let card_fits = card.size.width >= tip_size.width + pad * 2.0
-        && card.size.height >= tip_size.height + pad * 2.0;
+    let pad = px(CARD_PAD);
+    let win_left = px(WIN_MARGIN);
+    let win_right = (viewport.width - px(WIN_MARGIN)).max(win_left + px(1.0));
+    let win_top = px(WIN_MARGIN);
+    let win_bottom = (viewport.height - px(WIN_MARGIN)).max(win_top + px(1.0));
 
-    let candidates = [
-        point(pos.x + offset, pos.y + offset),
-        point(pos.x - offset - tip_size.width, pos.y + offset),
-        point(pos.x + offset, pos.y - offset - tip_size.height),
-        point(
-            pos.x - offset - tip_size.width,
-            pos.y - offset - tip_size.height,
-        ),
-    ];
-    let in_card = |p: Point<Pixels>| {
-        p.x >= card_min_x && p.x <= card_max_x && p.y >= card_min_y && p.y <= card_max_y
+    let (safe_left, safe_right) = match card {
+        Some(card) => {
+            let inter_left = (card.left() + pad).max(win_left);
+            let inter_right = (card.right() - pad).min(win_right);
+            if inter_right - inter_left >= px(MAX_W) {
+                (inter_left, inter_right)
+            } else {
+                (win_left, win_right)
+            }
+        }
+        None => (win_left, win_right),
     };
-    let in_window = |p: Point<Pixels>| {
-        p.x >= win_margin
-            && p.y >= win_margin
-            && p.x + tip_size.width <= viewport.width - win_margin
-            && p.y + tip_size.height <= viewport.height - win_margin
+    let width = (safe_right - safe_left).max(px(1.0));
+    let rel = (pos.x - safe_left).clamp(px(0.0), width);
+    let left_weight = f32::from(rel) / f32::from(width);
+    let right_weight = 1.0 - left_weight;
+
+    let (safe_top, safe_bottom) = match card {
+        Some(card) => {
+            let inter_top = (card.top() + pad).max(win_top);
+            let inter_bottom = (card.bottom() - pad).min(win_bottom);
+            if inter_bottom > inter_top {
+                (inter_top, inter_bottom)
+            } else {
+                (win_top, win_bottom)
+            }
+        }
+        None => (win_top, win_bottom),
+    };
+    let below_space = (safe_bottom - (pos.y + offset)).max(px(0.0));
+    let above_space = ((pos.y - offset) - safe_top).max(px(0.0));
+    let win_below = (win_bottom - (pos.y + offset)).max(px(0.0));
+    let win_above = ((pos.y - offset) - win_top).max(px(0.0));
+    let preferred_h = px(PREFERRED_H);
+    let vertical = if below_space >= preferred_h {
+        TipVertical::Below
+    } else if above_space >= preferred_h || win_above > win_below {
+        TipVertical::Above
+    } else {
+        TipVertical::Below
+    };
+    let edge_offset = match vertical {
+        TipVertical::Below => (pos.y + offset).clamp(win_top, win_bottom),
+        TipVertical::Above => (viewport.height - (pos.y - offset))
+            .clamp(win_top, (viewport.height - win_top).max(win_top)),
     };
 
-    if card_fits
-        && let Some(p) = candidates
-            .iter()
-            .copied()
-            .find(|p| in_card(*p) && in_window(*p))
-    {
-        return p;
+    TipTrack {
+        left: safe_left,
+        width,
+        left_weight,
+        right_weight,
+        vertical,
+        edge_offset,
+        max_width: width.min(px(MAX_W)),
     }
-    if let Some(p) = candidates.iter().copied().find(|p| in_window(*p)) {
-        return p;
-    }
-    point(
-        (pos.x + offset).clamp(
-            win_margin,
-            (viewport.width - tip_size.width - win_margin).max(win_margin),
-        ),
-        (pos.y + offset).clamp(
-            win_margin,
-            (viewport.height - tip_size.height - win_margin).max(win_margin),
-        ),
-    )
 }
 
 /// 评分明细浮层：贴着光标显示的那张小纸条。
@@ -177,19 +196,18 @@ impl Render for ScoreTip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let viewport = window.viewport_size();
-        // 源卡内避让的保守尺寸上限：实际气泡宽高都不超过它，按左上角定位即保证落进安全区。
-        const PLACE_H: f32 = 64.0;
         let source_card = self.cards.as_ref().and_then(|map| {
             map.borrow()
                 .values()
                 .find(|b| b.contains(&self.pos))
                 .copied()
         });
+        let track = tip_track(self.pos, source_card, viewport);
         let bubble = div()
             .id("score-tip")
             .test_support()
-            .absolute()
-            .max_w(px(MAX_W))
+            .flex_none()
+            .max_w(track.max_width)
             .px(px(space::S2))
             .py(px(space::S1))
             .rounded(px(radius::CONTROL))
@@ -200,90 +218,131 @@ impl Render for ScoreTip {
             .text_size(px(fs::META))
             .text_color(ink.fg)
             .child(self.text.clone());
-        if let Some(card) = source_card {
-            let origin = card_tip_origin(self.pos, card, viewport, size(px(MAX_W), px(PLACE_H)));
-            return bubble.left(origin.x).top(origin.y);
-        }
-        let side = tip_side(self.pos, viewport);
-        match side {
-            TipSide::BottomRight => bubble
-                .left(self.pos.x + px(OFFSET))
-                .top(self.pos.y + px(OFFSET)),
-            // 往左长：右边留出 OFFSET，指针不压在浮层上。
-            TipSide::BottomLeft => bubble
-                .right(viewport.width - self.pos.x + px(OFFSET))
-                .top(self.pos.y + px(OFFSET)),
-            TipSide::TopRight => bubble
-                .left(self.pos.x + px(OFFSET))
-                .bottom(viewport.height - self.pos.y + px(OFFSET)),
-            TipSide::TopLeft => bubble
-                .right(viewport.width - self.pos.x + px(OFFSET))
-                .bottom(viewport.height - self.pos.y + px(OFFSET)),
+        let row = div()
+            .absolute()
+            .left(track.left)
+            .w(track.width)
+            .flex()
+            .flex_row()
+            .child(div().h_0().min_w_0().flex_grow(track.left_weight))
+            .child(bubble)
+            .child(div().h_0().min_w_0().flex_grow(track.right_weight));
+        match track.vertical {
+            TipVertical::Below => row.top(track.edge_offset),
+            TipVertical::Above => row.bottom(track.edge_offset),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ScoreTip, TipSide, card_tip_origin, tip_side};
+    use super::{MAX_W, OFFSET, ScoreTip, TipTrack, TipVertical, tip_track};
     use gpui_kit::{Bounds, point, px, size};
 
+    /// 按与 flex 轨道完全一致的公式计算任意实际渲染宽度 `w` 的水平区间 `[left, right]`。
+    fn placed_span(track: TipTrack, rendered_w: f32) -> (f32, f32) {
+        let w = rendered_w.min(f32::from(track.max_width));
+        let free = (f32::from(track.width) - w).max(0.0);
+        let left = f32::from(track.left) + free * track.left_weight;
+        (left, left + w)
+    }
+
     #[test]
-    fn card_tip_origin_prefers_card_bounds_and_flips_without_covering_neighbors() {
-        // 1600×900 窗口里一张源卡，右边紧挨着邻卡。
+    fn tip_track_keeps_any_rendered_width_inside_card_and_under_cursor() {
         let viewport = size(px(1600.0), px(900.0));
-        let card = Bounds::new(point(px(300.0), px(200.0)), size(px(380.0), px(300.0)));
-        let neighbor_left = card.right() + px(12.0);
-        let tip_size = size(px(280.0), px(64.0));
+        let cards = [
+            Bounds::new(point(px(221.0), px(533.0)), size(px(442.0), px(267.0))),
+            Bounds::new(point(px(300.0), px(200.0)), size(px(380.0), px(300.0))),
+            Bounds::new(point(px(221.0), px(533.0)), size(px(442.0), px(110.0))),
+        ];
+        // 覆盖中文短单行、英文长两行、极短文案与满宽上限。
+        let widths = [64.0_f32, 160.0, 210.0, MAX_W];
 
-        // 1) 中间偏左光标：右下首选，完整落在源卡内、不碰邻卡。
-        let p1 = point(px(380.0), px(260.0));
-        let o1 = card_tip_origin(p1, card, viewport, tip_size);
-        assert_eq!(o1, point(px(394.0), px(274.0)));
-        let r1 = Bounds::new(o1, tip_size);
-        assert!(
-            r1.right() <= card.right(),
-            "首选气泡不得跨出源卡右缘：{r1:?}"
-        );
-        assert!(r1.right() < neighbor_left, "不得横跨遮挡邻卡分数");
+        for card in cards {
+            let safe_left = f32::from(card.left()) + 4.0;
+            let safe_right = f32::from(card.right()) - 4.0;
+            for step in 0..=20 {
+                let x = safe_left + (safe_right - safe_left) * (step as f32 / 20.0);
+                let pos = point(px(x), card.center().y);
+                let track = tip_track(pos, Some(card), viewport);
+                assert!(
+                    (track.left_weight + track.right_weight - 1.0).abs() < 1e-5,
+                    "左右留白权重必须归一化：{track:?}"
+                );
+                assert!(
+                    f32::from(track.left) >= safe_left - 0.01
+                        && f32::from(track.left + track.width) <= safe_right + 0.01,
+                    "轨道必须收在源卡左右安全区内：{track:?} card={card:?}"
+                );
+                for w in widths {
+                    let (left, right) = placed_span(track, w);
+                    assert!(
+                        left >= safe_left - 0.01 && right <= safe_right + 0.01,
+                        "任意宽度 {w}px 都不得跨出源卡：[{left}, {right}] card={card:?}"
+                    );
+                    assert!(
+                        left - 0.01 <= x && x <= right + 0.01,
+                        "光标横坐标必须恒落在气泡区间内：x={x} [{left}, {right}] w={w}"
+                    );
+                }
+            }
+        }
 
-        // 2) 光标贴近源卡右缘：向左翻边（仍在源卡内，不去压邻卡）。
-        let p2 = point(px(665.0), px(260.0));
-        let o2 = card_tip_origin(p2, card, viewport, tip_size);
-        let r2 = Bounds::new(o2, tip_size);
-        assert!(
-            r2.right() <= p2.x,
-            "右缘放不下必须往左长且不盖光标：{r2:?} pos={p2:?}"
-        );
-        assert!(r2.left() >= card.left(), "左翻后仍应留在源卡内：{r2:?}");
+        // 平移光标时气泡左缘必须严格单调连续移动，无翻边跳变。
+        let card = cards[0];
+        let xs: Vec<f32> = (0..=10)
+            .map(|i| {
+                let x = 240.0 + i as f32 * 40.0;
+                let track = tip_track(point(px(x), px(603.0)), Some(card), viewport);
+                placed_span(track, MAX_W).0
+            })
+            .collect();
+        for pair in xs.windows(2) {
+            assert!(
+                pair[1] > pair[0] && pair[1] - pair[0] < 30.0,
+                "气泡左缘必须连续单调跟随光标：{xs:?}"
+            );
+        }
+    }
 
-        // 3) 光标在源卡右下角：向左 + 向上翻，仍完整留在源卡内且在光标上方。
-        let p3 = point(px(668.0), px(488.0));
-        let o3 = card_tip_origin(p3, card, viewport, tip_size);
-        let r3 = Bounds::new(o3, tip_size);
-        assert!(
-            r3.left() >= card.left()
-                && r3.right() <= card.right()
-                && r3.top() >= card.top()
-                && r3.bottom() <= card.bottom(),
-            "右下角翻边必须完整留在源卡内：{r3:?} card={card:?}"
-        );
-        assert!(
-            r3.bottom() <= p3.y,
-            "向上翻后不许盖住光标：{r3:?} pos={p3:?}"
+    #[test]
+    fn tip_track_flips_vertically_and_falls_back_to_window_for_narrow_cards() {
+        let viewport = size(px(1000.0), px(800.0));
+        // 无源卡：默认在下方，靠近底边（两行高）时翻到上方且距光标恒为 OFFSET。
+        let mid = tip_track(point(px(400.0), px(400.0)), None, viewport);
+        assert_eq!(mid.vertical, TipVertical::Below);
+        assert_eq!(mid.edge_offset, px(400.0 + OFFSET));
+
+        let low = tip_track(point(px(400.0), px(745.0)), None, viewport);
+        assert_eq!(low.vertical, TipVertical::Above);
+        assert_eq!(low.edge_offset, viewport.height - px(745.0 - OFFSET));
+
+        // 源卡贴近底边：光标在卡底时翻到上方。
+        let card = Bounds::new(point(px(200.0), px(500.0)), size(px(442.0), px(267.0)));
+        let near_card_bottom = tip_track(point(px(420.0), px(740.0)), Some(card), viewport);
+        assert_eq!(near_card_bottom.vertical, TipVertical::Above);
+        assert_eq!(
+            near_card_bottom.edge_offset,
+            viewport.height - px(740.0 - OFFSET)
         );
 
-        // 4) 卡片本身比浮层还窄、又贴着窗口右沿：空间不足退到窗口内，仍不出窗口、不盖光标。
-        let narrow = Bounds::new(point(px(1510.0), px(300.0)), size(px(80.0), px(120.0)));
-        let p4 = point(px(1560.0), px(340.0));
-        let o4 = card_tip_origin(p4, narrow, viewport, tip_size);
-        let r4 = Bounds::new(o4, tip_size);
+        // 窄卡（宽度小于 MAX_W）且贴近窗口右沿：退回窗口安全区，仍不越界且覆盖光标 x。
+        let narrow = Bounds::new(point(px(910.0), px(300.0)), size(px(80.0), px(120.0)));
+        let p = point(px(960.0), px(340.0));
+        let narrow_track = tip_track(p, Some(narrow), viewport);
+        let (left, right) = placed_span(narrow_track, MAX_W);
         assert!(
-            r4.right() <= viewport.width && r4.bottom() <= viewport.height,
-            "{r4:?}"
+            left >= 8.0 - 0.01 && right <= 992.0 + 0.01,
+            "[{left}, {right}]"
         );
-        assert!(r4.left() >= px(0.0) && r4.top() >= px(0.0), "{r4:?}");
-        assert!(!r4.contains(&p4), "兜底翻边也不许压住光标：{r4:?}");
+        assert!(left - 0.01 <= 960.0 && 960.0 <= right + 0.01);
+
+        // 短卡中间：卡片上下都不够 PREFERRED_H 时，按视口剩余空间择大，不盖光标。
+        let short_card = Bounds::new(point(px(221.0), px(640.0)), size(px(442.0), px(110.0)));
+        let short_track = tip_track(point(px(442.0), px(695.0)), Some(short_card), viewport);
+        assert_eq!(short_track.vertical, TipVertical::Above);
+        assert!(f32::from(short_track.left) >= 225.0 - 0.01);
+        assert!(f32::from(short_track.left + short_track.width) <= 659.0 + 0.01);
     }
 
     /// 光标动了浮层要跟过去；没动就别重画；换了模型文字也要换。
@@ -310,42 +369,5 @@ mod tests {
             "换了模型就该换文字"
         );
         assert_eq!(tip.text, "速度 4.0");
-    }
-
-    /// 浮层不能出窗口，也永远不压住指针。
-    #[test]
-    fn the_tip_turns_away_from_the_window_edge() {
-        let viewport = size(px(1000.0), px(800.0));
-
-        // 中间：右下。
-        assert_eq!(
-            tip_side(gpui_kit::point(px(400.0), px(400.0)), viewport),
-            TipSide::BottomRight
-        );
-
-        // 靠右：翻到左边（浮层往左长，指针不被压住）。
-        assert_eq!(
-            tip_side(gpui_kit::point(px(980.0), px(400.0)), viewport),
-            TipSide::BottomLeft
-        );
-
-        // 两行明细靠近底边：旧上限 30px 会误判为放得下，实际会裁到下沿。
-        assert_eq!(
-            tip_side(gpui_kit::point(px(400.0), px(745.0)), viewport),
-            TipSide::TopRight,
-            "两行高的浮层在 800 高窗口的 745 处必须往上翻"
-        );
-
-        // 靠下：翻到上面。
-        assert_eq!(
-            tip_side(gpui_kit::point(px(400.0), px(790.0)), viewport),
-            TipSide::TopRight
-        );
-
-        // 右下角：翻到左上。
-        assert_eq!(
-            tip_side(gpui_kit::point(px(980.0), px(790.0)), viewport),
-            TipSide::TopLeft
-        );
     }
 }

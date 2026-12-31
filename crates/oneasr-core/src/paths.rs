@@ -309,6 +309,18 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
+/// 当前生效的数据根来源：存在线程作用域时一律视为显式隔离目录，
+/// 避免 `resolve_model_dir` 等解析函数再回退到安装目录或开发者本机 `models/`。
+pub fn effective_data_root_source() -> DataRootSource {
+    if scoped_data_root().is_some() {
+        return DataRootSource::Explicit;
+    }
+    data_root()
+        .as_ref()
+        .map(|root| root.source)
+        .unwrap_or(DataRootSource::Portable)
+}
+
 pub fn models_root() -> PathBuf {
     data_dir().join(MODELS_DIR)
 }

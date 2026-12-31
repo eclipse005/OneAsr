@@ -839,12 +839,20 @@ fn language_picker_offers_auto_for_qwen_with_the_forced_aligner(cx: &mut TestApp
 /// 于是浮层落在卡片正中，离鼠标指着的那根刻度很远——看着像别的控件的提示。
 #[gpui_kit::test]
 fn the_score_tip_shows_up_at_the_cursor(cx: &mut TestAppContext) {
+    // 显式双语验证：避免本机中文短文案掩盖英文长文案在居中光标处的越界回退。
+    for ui_lang in ["zh", "en"] {
+        assert_score_tip_shows_up_at_the_cursor(cx, ui_lang);
+    }
+}
+
+fn assert_score_tip_shows_up_at_the_cursor(cx: &mut TestAppContext, ui_lang: &str) {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{point, px};
 
     let app = fresh_app(cx);
     cx.update(|cx| {
         app.update(cx, |app, cx| {
+            app.set_ui_language(ui_lang, cx);
             app.setup = None;
             app.open_models(cx);
         });
@@ -930,8 +938,8 @@ fn the_score_tip_shows_up_at_the_cursor(cx: &mut TestAppContext) {
         .max(0.0)
         .max(f32::from(cursor.y) - f32::from(tip.bottom()));
     assert!(
-        gap_x <= 60.0 && gap_y <= 60.0,
-        "浮层必须贴着光标显示：cursor={cursor:?} tip={tip:?}"
+        gap_x <= 1.0 && gap_y <= 60.0,
+        "[{ui_lang}] 浮层水平方向必须贴住光标且垂直不远：cursor={cursor:?} tip={tip:?} gap=({gap_x}, {gap_y})"
     );
     assert!(
         !tip.contains(&cursor),
@@ -951,7 +959,11 @@ fn the_score_tip_shows_up_at_the_cursor(cx: &mut TestAppContext) {
         .expect("模型页卡片 prepaint 应上报源卡窗口矩形");
     assert!(
         tip.left() >= source_card.left() - px(1.0) && tip.right() <= source_card.right() + px(1.0),
-        "评分浮层必须收在源卡左右边界内、减少遮挡邻卡分数：tip={tip:?} card={source_card:?}"
+        "[{ui_lang}] 评分浮层必须收在源卡左右边界内、减少遮挡邻卡分数：tip={tip:?} card={source_card:?}"
+    );
+    assert!(
+        tip.top() >= source_card.top() - px(1.0) && tip.bottom() <= source_card.bottom() + px(1.0),
+        "[{ui_lang}] 评分浮层必须收在源卡上下边界内：tip={tip:?} card={source_card:?}"
     );
     let detail = cx.update(|cx| app.read(cx).score_tip.text.clone());
     assert!(

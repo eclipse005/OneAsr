@@ -3185,60 +3185,57 @@ mod tests {
     #[test]
     fn auto_page_all_start_saves_ready_script_only_after_precheck() {
         let dir = crate::app::task::TaskTestDir::new();
-        let settings = qwen_settings();
-        let store = HotwordStore::default();
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let mut settings = settings;
-        settings.output_srt = true;
-        let asr_id = oneasr_core::ModelId::Qwen3Asr06B;
-        let align_id = settings.timeline_aligner();
-        settings.set_model_dir(
-            asr_id,
-            oneasr_core::model::testing::install_catalog_dir(asr_id, &dir.0),
-        );
-        settings.set_model_dir(
-            align_id,
-            oneasr_core::model::testing::install_catalog_dir(align_id, &dir.0),
-        );
+        oneasr_core::paths::run_with_scoped_data_root(Some(dir.0.clone()), || {
+            // auto_row 通过 script_task 挂了文稿，启动门禁固定校验 TRANSCRIPT_ALIGNER（CTC），
+            // 在作用域数据根下显式安装 CTC，不依赖本机 models/。
+            let settings = alignment_settings(&dir.0);
+            let store = HotwordStore::default();
+            let (tx, _rx) = std::sync::mpsc::channel();
 
-        let (mut auto_row, script_path) = script_task(&dir.0, "auto.wav", "auto.txt", "auto orig");
-        auto_row.page = crate::app::task::TaskPageKind::Auto;
-        let mut queue = QueueState::default();
-        queue.tasks = vec![auto_row];
-        let mut runner = RunnerState::default();
-        runner.running_id = Some("other-running".into());
+            let (mut auto_row, script_path) =
+                script_task(&dir.0, "auto.wav", "auto.txt", "auto orig");
+            auto_row.page = crate::app::task::TaskPageKind::Auto;
+            let mut queue = QueueState::default();
+            queue.tasks = vec![auto_row];
+            let mut runner = RunnerState::default();
+            runner.running_id = Some("other-running".into());
 
-        // Auto 行挂的脏文稿：源文件缺失时全部开始同样不写回。
-        std::fs::remove_file(&queue.find_task("auto.wav").unwrap().path).unwrap();
-        let fx_block = runner.start_all_for(
-            &mut queue,
-            &settings,
-            &store,
-            &tx,
-            Some(crate::app::task::TaskPageKind::Auto),
-        );
-        assert!(fx_block.notice.is_some());
-        assert_eq!(std::fs::read_to_string(&script_path).unwrap(), "auto orig");
-        assert_eq!(
-            queue.find_task("auto.wav").unwrap().status,
-            TaskStatus::Pending
-        );
+            // Auto 行挂的脏文稿：源文件缺失时全部开始同样不写回。
+            std::fs::remove_file(&queue.find_task("auto.wav").unwrap().path).unwrap();
+            let fx_block = runner.start_all_for(
+                &mut queue,
+                &settings,
+                &store,
+                &tx,
+                Some(crate::app::task::TaskPageKind::Auto),
+            );
+            assert!(fx_block.notice.is_some());
+            assert_eq!(std::fs::read_to_string(&script_path).unwrap(), "auto orig");
+            assert_eq!(
+                queue.find_task("auto.wav").unwrap().status,
+                TaskStatus::Pending
+            );
 
-        // 源文件恢复后，Auto 全部开始与单行/多选一致：先保存可回写脏文稿再排队。
-        std::fs::write(dir.0.join("auto.wav"), b"media restored").unwrap();
-        let fx_ok = runner.start_all_for(
-            &mut queue,
-            &settings,
-            &store,
-            &tx,
-            Some(crate::app::task::TaskPageKind::Auto),
-        );
-        assert!(fx_ok.notice.is_none());
-        assert_eq!(
-            queue.find_task("auto.wav").unwrap().status,
-            TaskStatus::Queued
-        );
-        assert_eq!(std::fs::read_to_string(&script_path).unwrap(), "edited");
+            // 源文件恢复后，Auto 全部开始与单行/多选一致：先保存可回写脏文稿再排队。
+            std::fs::write(dir.0.join("auto.wav"), b"media restored").unwrap();
+            let fx_ok = runner.start_all_for(
+                &mut queue,
+                &settings,
+                &store,
+                &tx,
+                Some(crate::app::task::TaskPageKind::Auto),
+            );
+            assert!(
+                fx_ok.notice.is_none(),
+                "文件恢复后 Auto 全部开始应放行：{:?}",
+                fx_ok.notice
+            );
+            assert_eq!(
+                queue.find_task("auto.wav").unwrap().status,
+                TaskStatus::Queued
+            );
+            assert_eq!(std::fs::read_to_string(&script_path).unwrap(), "edited");
+        });
     }
 
     #[test]
