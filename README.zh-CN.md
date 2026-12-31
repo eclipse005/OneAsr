@@ -2,7 +2,7 @@
 
 <h1>OneAsr</h1>
 
-<p><strong>本地 · 离线 · 批量音视频 → SRT / ASS / TXT 字幕</strong></p>
+<p><strong>本地 · 离线 · 批量音视频 → SRT / ASS / VTT / LRC / TXT 字幕</strong></p>
 <p>Windows / Linux / macOS 原生 Rust 桌面应用 · 基于 Cohere Transcribe 2.0、Qwen3-ASR 与 Fluid Speech Pro · 数据全程不上传云端</p>
 
 <p>
@@ -39,18 +39,18 @@
 
 | 模式 | 输入 | 处理管线 | 输出 |
 | :--- | :--- | :--- | :--- |
-| **自动转写** | 音视频文件 | VAD 分段 → ASR 转写（`Cohere Transcribe 2.0` / `Qwen3-ASR` / `Fluid Speech Pro` / `SenseVoice`）→ 词级时间轴（Fluid 与 Cohere 自带，或外挂时间轴模型）→ 智能断句 | `SRT` / `ASS` / `VTT` / `TXT` |
-| **文稿匹配** | 音视频 + 校对好的 `.txt` / `.srt` / `.vtt` / `.ass` | CTC 强制打轴（跳过语音识别） | `SRT` / `ASS` / `VTT` |
+| **自动转写** | 音视频文件 | VAD 分段 → ASR 转写（`Cohere Transcribe 2.0` / `Qwen3-ASR` / `Fluid Speech Pro` / `SenseVoice`）→ 词级时间轴（Fluid 与 Cohere 自带，或外挂时间轴模型）→ 智能断句 | `SRT` / `ASS` / `VTT` / `LRC` / `TXT` |
+| **文稿匹配** | 音视频 + 校对好的 `.txt` / `.srt` / `.vtt` / `.ass` | CTC 强制打轴（跳过语音识别） | `SRT` / `ASS` / `VTT` / `LRC` |
 
 ## 下载安装
 
-当前版本：**[v2.3.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.3.0)**
+当前版本：**[v2.4.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.4.0)**
 
 | 平台 | 桌面端 | 命令行（CLI） |
 | :--- | :--- | :--- |
-| **Windows (x64)** | [安装包 (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_windows_setup.exe) · [便携包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_windows_portable.zip) | [CLI 压缩包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_windows_cli.zip) |
-| **Linux (x64)** | [安装包 (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_linux_x64.deb) · [便携包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_linux_x64.tar.gz) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_linux_x64_cli.tar.gz) |
-| **macOS (Apple Silicon)** | [磁盘映像 (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_macos.dmg) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_macos_cli.tar.gz) |
+| **Windows (x64)** | [安装包 (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_windows_setup.exe) · [便携包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_windows_portable.zip) | [CLI 压缩包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_windows_cli.zip) |
+| **Linux (x64)** | [安装包 (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_linux_x64.deb) · [便携包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_linux_x64.tar.gz) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_linux_x64_cli.tar.gz) |
+| **macOS (Apple Silicon)** | [磁盘映像 (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_macos.dmg) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_macos_cli.tar.gz) |
 
 > [!NOTE]
 > 桌面程序与命令行已**分开打包**：安装包和便携包仅包含 GUI；需要脚本批处理时请单独下载对应平台的 CLI 压缩包。
@@ -61,7 +61,7 @@
 2. **下载模型**：在**模型**页（或首启引导）下载 **ASR 模型**（**默认 `Cohere Transcribe 2.0 Nano`**，自带词级时间轴，无需外挂时间轴模型；也可选 `Cohere Transcribe 2.0` 标准版/量化版、中文与综合场景的 `Qwen3-ASR 0.6B`，或欧洲语的 `Fluid Speech Pro`），按需下载**时间轴模型**（纯 TXT 输出或 Fluid / Cohere 开启自带时间轴时无需下载）。
 3. **开始转写**：选好源语言 → 拖入音视频文件 → 点击**开始**。
 4. **获取字幕**：在输出目录直接获取同名 `.srt` 字幕。
-5. **已有文稿直接打轴** *(可选)*：在**文稿匹配**页添加媒体和校对好的 `.txt` / `.srt` / `.vtt` / `.ass` 再点开始——跳过识别，直接为文稿打轴。请先在设置中勾选 SRT、ASS 或 VTT。
+5. **已有文稿直接打轴** *(可选)*：在**文稿匹配**页添加媒体和校对好的 `.txt` / `.srt` / `.vtt` / `.ass` 再点开始——跳过识别，直接为文稿打轴。请先在设置中勾选 SRT、ASS、VTT 或 LRC。
 
 ## 界面预览
 
@@ -109,7 +109,7 @@
 - **独立字幕编辑器**：视频同步逐字高亮与音频波形时间轴，支持拖动/修边字幕块、文字与全局样式编辑（内置 5 个 SIL OFL 字体家族，提供纪录片、短视频等 12 套随画幅自动适配的场景预设，支持自定义预设）、实时预览与硬字幕压制。
 - **字幕校对与快捷键**：在列表和时间轴同步多选、连续试听选段，拖动分隔线调整波形高度。按 F1 查看手势或自定义快捷键。
 - **文稿匹配**：挂入校对好的文稿跳过识别，保留原文措辞并生成真实时间轴。
-- **多格式与卡拉 OK 输出**：自由组合 `SRT` / `ASS`（支持中日韩逐字、西文逐词高亮）/ `VTT` / `TXT` 与可选 `JSON` 时间轴。`TXT` 与字幕是同一份文本，一句一行（转写任务）；文稿匹配时就是你给的原稿，一字不改。
+- **多格式与卡拉 OK 输出**：自由组合 `SRT` / `ASS`（支持中日韩逐字、西文逐词高亮）/ `VTT` / `LRC`（标准 `[mm:ss.xx]` 歌词，含 `[by:OneAsr]` 与已知时长 `[length:mm:ss]`）/ `TXT` 与可选 `JSON` 时间轴。`TXT` 与字幕是同一份文本，一句一行（转写任务）；文稿匹配时就是你给的原稿，一字不改。
 - **纯转录模式**：仅勾选 `TXT` 时任务只执行到转写为止，按句末标点断行，完全无需下载时间轴模型。
 - **VAD 精修（可选，默认关）**：把长静音挡在识别/打轴窗口外，丢弃静音段的误识别词，并在长停顿处强制断句。在设置页或 `--vad-refine` 开启。
 
@@ -148,7 +148,7 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 
 | 子命令 / 常用参数 | 说明 |
 | :--- | :--- |
-| `transcribe` | 执行转写与打轴（支持 `--asr 0.6b\|1.7b\|0.6b-int8\|1.7b-int8\|fluid\|cohere\|cohere-int8\|cohere-nano\|cohere-nano-int8\|sensevoice`、`--txt`、`--vtt`、`--ass`、`--output-json`、`--timeline`、`--clean-mode`、`--no-native-timestamps`） |
+| `transcribe` | 执行转写与打轴（支持 `--asr 0.6b\|1.7b\|0.6b-int8\|1.7b-int8\|fluid\|cohere\|cohere-int8\|cohere-nano\|cohere-nano-int8\|sensevoice`、`--txt`、`--vtt`、`--ass`、`--lrc`、`--output-json`、`--timeline`、`--clean-mode`、`--no-native-timestamps`） |
 | `align --audio <媒体> --text <文稿>` | 挂入已有 `.txt` / `.srt` / `.vtt` / `.ass` 直接打轴，跳过语音识别（固定使用 CTC 时间轴模型） |
 | `render --timeline <timeline.json>` | 基于已保存的时间轴免加载模型重新渲染其他字幕预设 |
 | `transcript inspect\|split\|polish` | 打轴前查看文稿统计、智能断句或文本美化 |

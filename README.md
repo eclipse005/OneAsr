@@ -2,7 +2,7 @@
 
 <h1>OneAsr</h1>
 
-<p><strong>Local · Offline · Batch Audio/Video → SRT / ASS / TXT Subtitles</strong></p>
+<p><strong>Local · Offline · Batch Audio/Video → SRT / ASS / VTT / LRC / TXT Subtitles</strong></p>
 <p>Native Rust desktop app for Windows, Linux &amp; macOS · Powered by Cohere Transcribe 2.0, Qwen3-ASR &amp; Fluid Speech Pro · Nothing leaves your machine</p>
 
 <p>
@@ -39,18 +39,18 @@ Everything runs locally on your machine — no cloud uploads, no accounts.
 
 | Mode | Input | Pipeline | Output |
 | :--- | :--- | :--- | :--- |
-| **Transcribe** | Audio / Video | VAD → ASR (`Cohere Transcribe 2.0` / `Qwen3-ASR` / `Fluid Speech Pro` / `SenseVoice`) → word-level alignment (built-in on Fluid and Cohere, or external aligner) → smart segmentation | `SRT` / `ASS` / `VTT` / `TXT` |
-| **Script matching** | Audio / Video + verified `.txt` / `.srt` / `.vtt` / `.ass` | CTC forced alignment (recognition skipped) | `SRT` / `ASS` / `VTT` |
+| **Transcribe** | Audio / Video | VAD → ASR (`Cohere Transcribe 2.0` / `Qwen3-ASR` / `Fluid Speech Pro` / `SenseVoice`) → word-level alignment (built-in on Fluid and Cohere, or external aligner) → smart segmentation | `SRT` / `ASS` / `VTT` / `LRC` / `TXT` |
+| **Script matching** | Audio / Video + verified `.txt` / `.srt` / `.vtt` / `.ass` | CTC forced alignment (recognition skipped) | `SRT` / `ASS` / `VTT` / `LRC` |
 
 ## Download
 
-Current release: **[v2.3.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.3.0)**
+Current release: **[v2.4.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.4.0)**
 
 | Platform | Desktop App | Command Line |
 | :--- | :--- | :--- |
-| **Windows (x64)** | [Installer (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_windows_setup.exe) · [Portable (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_windows_portable.zip) | [CLI (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_windows_cli.zip) |
-| **Linux (x64)** | [Debian Package (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_linux_x64.deb) · [Portable (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_linux_x64.tar.gz) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_linux_x64_cli.tar.gz) |
-| **macOS (Apple Silicon)** | [Disk Image (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_macos.dmg) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.3.0/OneAsr_2.3.0_macos_cli.tar.gz) |
+| **Windows (x64)** | [Installer (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_windows_setup.exe) · [Portable (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_windows_portable.zip) | [CLI (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_windows_cli.zip) |
+| **Linux (x64)** | [Debian Package (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_linux_x64.deb) · [Portable (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_linux_x64.tar.gz) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_linux_x64_cli.tar.gz) |
+| **macOS (Apple Silicon)** | [Disk Image (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_macos.dmg) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_macos_cli.tar.gz) |
 
 > [!NOTE]
 > The desktop app and CLI are **separate downloads**. Installers and portable packages contain only the GUI; download the CLI archive separately if you need command-line automation.
@@ -61,7 +61,7 @@ Current release: **[v2.3.0](https://github.com/eclipse005/OneAsr/releases/tag/v2
 2. **Download models** from the **Models** screen (or first-run setup): pick an **ASR** model — **`Cohere Transcribe 2.0 Nano` is the default** (built-in word timestamps, no external aligner needed), or `Cohere Transcribe 2.0` (`2B` Standard/Quantized), `Qwen3-ASR 0.6B` for CJK/general, or `Fluid Speech Pro` for 25 European languages — and an **aligner** when needed (skipped for TXT-only runs or Fluid / Cohere native timestamps).
 3. **Transcribe**: choose the source language, drop in your audio/video files, and click **Start**.
 4. **Collect subtitles**: grab the generated `.srt` next to your media file (or in your configured output folder).
-5. **Match an existing script** *(optional)*: on the **Script matching** page, add your media together with a verified `.txt` / `.srt` / `.vtt` / `.ass` and click **Start** — OneAsr skips recognition and times each line. Enable SRT, ASS or VTT in Settings first.
+5. **Match an existing script** *(optional)*: on the **Script matching** page, add your media together with a verified `.txt` / `.srt` / `.vtt` / `.ass` and click **Start** — OneAsr skips recognition and times each line. Enable SRT, ASS, VTT or LRC in Settings first.
 
 ## Screenshots
 
@@ -109,7 +109,7 @@ Four main views at default window size:
 - **Subtitle editor**: view the video with synced word-level highlighting and an audio waveform timeline, drag/trim cues, edit text and global style (five bundled OFL font families, 12 presets that adapt to the video aspect ratio, and custom presets), preview and burn subtitles into video.
 - **Review and shortcuts**: select multiple cues across the list and timeline, play the selection, and drag the divider to resize the waveform. Press F1 to explore gestures or customize shortcuts.
 - **Script matching**: attach a verified script to skip ASR and stamp real timestamps directly onto your text (CTC aligner is required).
-- **Flexible exports**: any combination of `SRT`, `ASS` (with character/word-level karaoke highlighting), `VTT`, `TXT`, and optional `JSON` timelines. `TXT` carries the same text as the subtitles, one sentence per line (transcription tasks); with transcript matching it is your manuscript, verbatim.
+- **Flexible exports**: any combination of `SRT`, `ASS` (with character/word-level karaoke highlighting), `VTT`, `LRC` (standard `[mm:ss.xx]` lyrics with `[by:OneAsr]` and `[length:mm:ss]` when duration is known), `TXT`, and optional `JSON` timelines. `TXT` carries the same text as the subtitles, one sentence per line (transcription tasks); with transcript matching it is your manuscript, verbatim.
 - **Transcribe-only mode**: selecting `TXT` alone skips alignment completely — no aligner download required.
 - **Optional VAD refinement**: keeps long pauses out of the ASR/aligner window, drops words hallucinated in silence, and starts a new cue at long gaps. Off by default, toggle it in Settings or `--vad-refine`.
 
@@ -148,7 +148,7 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 
 | Command / Flag | Description |
 | :--- | :--- |
-| `transcribe` | Run ASR + alignment (`--asr 0.6b\|1.7b\|0.6b-int8\|1.7b-int8\|fluid\|cohere\|cohere-int8\|cohere-nano\|cohere-nano-int8\|sensevoice`, `--txt`, `--vtt`, `--ass`, `--output-json`, `--timeline`, `--clean-mode`, `--no-native-timestamps`) |
+| `transcribe` | Run ASR + alignment (`--asr 0.6b\|1.7b\|0.6b-int8\|1.7b-int8\|fluid\|cohere\|cohere-int8\|cohere-nano\|cohere-nano-int8\|sensevoice`, `--txt`, `--vtt`, `--ass`, `--lrc`, `--output-json`, `--timeline`, `--clean-mode`, `--no-native-timestamps`) |
 | `align --audio <media> --text <transcript>` | Align an existing `.txt` / `.srt` / `.vtt` / `.ass` directly without running ASR (uses the CTC aligner) |
 | `render --timeline <file.timeline.json>` | Re-render a saved timeline into another preset without loading models |
 | `transcript inspect\|split\|polish` | Inspect, re-segment, or clean up a transcript before alignment |
