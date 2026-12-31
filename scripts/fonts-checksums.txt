@@ -17,37 +17,36 @@
 # <!-- hash-section -->
 
 # font noto-sans-sc-regular
-# url https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf
+# url https://modelscope.cn/models/eclipse005/cuda-runtime-12.8/resolve/06af611407eab63586743b76840122e25110ccea/fonts/NotoSansSC-Regular.otf
 # file NotoSansSC-Regular.otf
 faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9  NotoSansSC-Regular.otf
 
 # font noto-sans-sc
-# url https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/SubsetOTF/SC/NotoSansSC-Bold.otf
+# url https://modelscope.cn/models/eclipse005/cuda-runtime-12.8/resolve/06af611407eab63586743b76840122e25110ccea/fonts/NotoSansSC-Bold.otf
 # file NotoSansSC-Bold.otf
 c6cb5a93abaa9edc8ee7463b7ebb7f42d618d40e6ed2f7a5371c97b0b64767c0  NotoSansSC-Bold.otf
 
 # font smiley-sans
-# url https://github.com/atelier-anchor/smiley-sans/releases/download/v2.0.1/smiley-sans-v2.0.1.zip
+# url https://modelscope.cn/models/eclipse005/cuda-runtime-12.8/resolve/06af611407eab63586743b76840122e25110ccea/fonts/SmileySans-Oblique.ttf
 # file SmileySans-Oblique.ttf
-299c0be6c960ae37361762eca76f7d0cd516615435bb96c0d4b98a1e70178a07  smiley-sans-v2.0.1.zip
-# extract SmileySans-Oblique.ttf b447d7e781f08bc95c4c9f23ba71ed2b8ebb639aa7184485c71c4ca5afcd25c4
+b447d7e781f08bc95c4c9f23ba71ed2b8ebb639aa7184485c71c4ca5afcd25c4  SmileySans-Oblique.ttf
 
 # font lxgw-wenkai
-# url https://github.com/lxgw/LxgwWenKai-Lite/releases/download/v1.530/LXGWWenKaiLite-Medium.ttf
+# url https://modelscope.cn/models/eclipse005/cuda-runtime-12.8/resolve/06af611407eab63586743b76840122e25110ccea/fonts/LXGWWenKaiLite-Medium.ttf
 # file LXGWWenKaiLite-Medium.ttf
 9282063131640c9558a102560cf6d6f8ecc4bb441e74f2bcff032ce4786238d0  LXGWWenKaiLite-Medium.ttf
 
 # font noto-serif-sc-regular
-# url https://raw.githubusercontent.com/notofonts/noto-cjk/Serif2.003/Serif/SubsetOTF/SC/NotoSerifSC-Regular.otf
+# url https://modelscope.cn/models/eclipse005/cuda-runtime-12.8/resolve/06af611407eab63586743b76840122e25110ccea/fonts/NotoSerifSC-Regular.otf
 # file NotoSerifSC-Regular.otf
 e8f396decc1f0963a016a989c3d8852e863d1350996f573860a80767c83a1cd3  NotoSerifSC-Regular.otf
 
 # font noto-serif-sc
-# url https://raw.githubusercontent.com/notofonts/noto-cjk/Serif2.003/Serif/SubsetOTF/SC/NotoSerifSC-Bold.otf
+# url https://modelscope.cn/models/eclipse005/cuda-runtime-12.8/resolve/06af611407eab63586743b76840122e25110ccea/fonts/NotoSerifSC-Bold.otf
 # file NotoSerifSC-Bold.otf
 24693d48bdb9152f0a06b02af625638a1097abd6de4010ebba027f6e82710527  NotoSerifSC-Bold.otf
 
 # font montserrat
-# url https://raw.githubusercontent.com/JulietaUla/Montserrat/555facfb2a18c72c3c0380f0d9c0f060453a9058/fonts/ttf/Montserrat-Bold.ttf
+# url https://modelscope.cn/models/eclipse005/cuda-runtime-12.8/resolve/06af611407eab63586743b76840122e25110ccea/fonts/Montserrat-Bold.ttf
 # file Montserrat-Bold.ttf
 bc6e854971cea46b463be6f9eef4d9cd52f51cfc1fc0dd90c9d3e6483dc0ec61  Montserrat-Bold.ttf

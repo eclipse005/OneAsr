@@ -284,10 +284,7 @@ EOF
 extract_ffmpeg "$ARCHIVE" "$STAGE/bin/ffmpeg"
 chmod +x "$STAGE/bin/ffmpeg"
 copy_ffmpeg_license "$STAGE" "$ASSET"
-python3 "$ROOT/scripts/verify-fonts-manifest.py" \
-  --install "$STAGE/fonts" \
-  --cache "$ROOT/dist/fonts-cache" \
-  --licenses-dir "$STAGE/licenses"
+mkdir -p "$STAGE/fonts"
 
 LINUX_LAYOUT=""
 LINUX_ICON_NOTE=""
@@ -344,8 +341,8 @@ Layout
 ------
   oneasr        main app
   bin/ffmpeg    media convert
-  fonts/        built-in subtitle fonts (SIL OFL 1.1); drop extra .ttf/.otf files here
-  licenses/     FFmpeg GPL text, font OFL notices, source note (FFMPEG-SOURCE.txt)
+  fonts/        optional subtitle fonts (download in Subtitle Style, or drop .ttf/.otf here)
+  licenses/     FFmpeg GPL text and source note (FFMPEG-SOURCE.txt)
   models/       ASR / Aligner weights (download in Settings)
   output/       exported *.srt
   runs/         intermediate work files (safe to delete)
@@ -464,7 +461,6 @@ if [[ "$OS" == "macos" ]]; then
   cp -R "$STAGE/fonts/." "$APP/Contents/MacOS/fonts/"
   cp "$STAGE/README.txt" "$APP/Contents/Resources/README.txt"
   cp "$STAGE/licenses/FFMPEG-GPLv2.txt" "$STAGE/licenses/FFMPEG-SOURCE.txt" \
-    "$STAGE/licenses/FONTS-OFL-1.1.txt" "$STAGE/licenses/FONTS-NOTICE.txt" \
     "$APP/Contents/Resources/licenses/"
   chmod +x "$APP/Contents/MacOS/oneasr" \
     "$APP/Contents/MacOS/bin/ffmpeg"

@@ -3332,6 +3332,77 @@ fn font_hint(ink: &crate::design::Ink) -> AnyElement {
         .into_any_element()
 }
 
+struct FontStatusSlotArgs {
+    font_id: &'static str,
+    visual: crate::ui::motion::font_status::FontBadgeVisual,
+    tip: String,
+    checked: bool,
+    target: StyleEditTarget,
+}
+
+fn builtin_font_status_slot(
+    app_entity: Entity<OneAsrApp>,
+    args: FontStatusSlotArgs,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let FontStatusSlotArgs {
+        font_id,
+        visual,
+        tip,
+        checked,
+        target,
+    } = args;
+    let is_downloading = matches!(
+        visual,
+        crate::ui::motion::font_status::FontBadgeVisual::Downloading { .. }
+    );
+    let is_missing_or_failed = matches!(
+        visual,
+        crate::ui::motion::font_status::FontBadgeVisual::Missing
+            | crate::ui::motion::font_status::FontBadgeVisual::Failed
+    );
+    let ink = ink(cx);
+    let badge = crate::ui::motion::font_status::render_font_status_badge(
+        font_id, visual, checked, &ink, window, cx,
+    );
+    let tip_shared: SharedString = tip.into();
+    let app_click = app_entity.clone();
+    div()
+        .id(ElementId::Name(format!("font-dl-badge-{font_id}").into()))
+        .test_support()
+        .flex_none()
+        .rounded(px(radius::CONTROL))
+        .hover(move |s| {
+            if is_downloading || is_missing_or_failed {
+                s.bg(ink.hover)
+            } else {
+                s
+            }
+        })
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip_shared.clone()).build(window, cx)
+        })
+        .when(is_downloading || is_missing_or_failed, |el| {
+            el.role(Role::Button)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    app_click.update(cx, |this, cx| {
+                        if is_downloading {
+                            this.cancel_builtin_font_download(font_id, cx);
+                        } else {
+                            this.start_builtin_font_download(font_id, Some(target), cx);
+                        }
+                    });
+                })
+        })
+        .child(badge)
+        .into_any_element()
+}
+
 fn font_menu_button(target: StyleEditTarget, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let open_label = t(L::SE_OPEN_FONTS);
@@ -3348,7 +3419,7 @@ fn font_menu_button(target: StyleEditTarget, cx: &mut Context<OneAsrApp>) -> Any
     crate::ui::dropdown_button(&ink, button)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
             // 下拉真正展开时才读取草稿、筛选并构建菜单项；关闭态渲染零开销。
-            let (raw_groups, app_click) = {
+            let (raw_groups, badge_snapshot) = {
                 let app = app_entity.read(cx);
                 let (current, draft_input) = match target {
                     StyleEditTarget::Document => {
@@ -3379,9 +3450,10 @@ fn font_menu_button(target: StyleEditTarget, cx: &mut Context<OneAsrApp>) -> Any
                     .to_ascii_lowercase();
                 (
                     app.font_groups_for_style(&needle, &current),
-                    app_entity.clone(),
+                    app.font_badge_snapshot(),
                 )
             };
+            cx.set_global(crate::app::subtitle_style::FontBadgeGlobal(badge_snapshot));
             let mut menu = menu.max_h(px(360.)).min_w(px(250.));
             let mut any = false;
             for group in raw_groups {
@@ -3394,22 +3466,123 @@ fn font_menu_button(target: StyleEditTarget, cx: &mut Context<OneAsrApp>) -> Any
                 any = true;
                 menu = menu.item(OneAsrMenuItem::new(group.title).disabled(true));
                 for entry in group.items {
-                    let app_click = app_click.clone();
+                    let app_click = app_entity.clone();
                     let family = entry.family;
                     let mut item = OneAsrMenuItem::new(entry.label);
                     if let Some((preview_family, languages)) = entry.preview {
                         item = item.font_preview(preview_family.into(), languages.into());
+                    } else if let Some((_, languages, _)) = entry.builtin {
+                        item = item.font_meta(languages.into());
                     }
-                    menu = menu.item(item.checked(entry.checked).on_click(move |_, window, cx| {
-                        app_click.update(cx, |this, cx| match target {
-                            StyleEditTarget::Document => {
-                                this.set_style_font(family.clone(), window, cx);
-                            }
-                            StyleEditTarget::DefaultPreset => {
-                                this.set_default_style_font(family.clone(), window, cx);
-                            }
-                        });
-                    }));
+                    if let Some((font_id, _, initial_installed)) = entry.builtin {
+                        let initial_checked = entry.checked;
+                        let app_badge = app_entity.clone();
+                        let is_live_checked = move |cx: &App| {
+                            cx.try_global::<crate::app::subtitle_style::FontBadgeGlobal>()
+                                .and_then(|g| {
+                                    let spec = oneasr_core::subtitle::fonts::builtin_by_id(font_id)?;
+                                    let current = match target {
+                                        StyleEditTarget::Document => &g.0.active_doc_font,
+                                        StyleEditTarget::DefaultPreset => &g.0.active_default_font,
+                                    };
+                                    Some(
+                                        current.eq_ignore_ascii_case(spec.ass_family)
+                                            || current
+                                                .eq_ignore_ascii_case(spec.typographic_family),
+                                    )
+                                })
+                                .unwrap_or(initial_checked)
+                        };
+                        let check_for_trailing = is_live_checked;
+                        let check_for_row = is_live_checked;
+                        item = item
+                            .keep_open(!initial_installed)
+                            .live_checked(check_for_row)
+                            .live_preview_family(move |cx| {
+                                cx.try_global::<crate::app::subtitle_style::FontBadgeGlobal>()
+                                    .and_then(|g| g.0.badges.get(font_id))
+                                    .and_then(|(_, _, fam)| fam.as_deref())
+                                    .map(|s| SharedString::from(s.to_owned()))
+                            })
+                            .trailing(move |window, cx| {
+                                let checked_now = check_for_trailing(cx);
+                                let (visual, tip) = cx
+                                    .try_global::<crate::app::subtitle_style::FontBadgeGlobal>()
+                                    .and_then(|g| {
+                                        g.0.badges
+                                            .get(font_id)
+                                            .map(|(v, t, _)| (*v, t.clone()))
+                                    })
+                                    .unwrap_or_else(|| {
+                                        (
+                                            if initial_installed {
+                                                crate::ui::motion::font_status::FontBadgeVisual::Ready
+                                            } else {
+                                                crate::ui::motion::font_status::FontBadgeVisual::Missing
+                                            },
+                                            String::new(),
+                                        )
+                                    });
+                                builtin_font_status_slot(
+                                    app_badge.clone(),
+                                    FontStatusSlotArgs {
+                                        font_id,
+                                        visual,
+                                        tip,
+                                        checked: checked_now,
+                                        target,
+                                    },
+                                    window,
+                                    cx,
+                                )
+                            });
+                        let app_row = app_click.clone();
+                        menu = menu.item(item.checked(initial_checked).on_click(move |_, window, cx| {
+                            app_row.update(cx, |this, cx| {
+                                let installed_now = this.builtin_font_is_installed(font_id);
+                                if installed_now {
+                                    match target {
+                                        StyleEditTarget::Document => {
+                                            this.set_style_font(family.clone(), window, cx);
+                                        }
+                                        StyleEditTarget::DefaultPreset => {
+                                            this.set_default_style_font(family.clone(), window, cx);
+                                        }
+                                    }
+                                    if !initial_installed {
+                                        crate::ui::menu::close_all(cx);
+                                    }
+                                } else {
+                                    let is_dl = matches!(
+                                        this.font_badge_visual(font_id, false),
+                                        crate::ui::motion::font_status::FontBadgeVisual::Downloading { .. }
+                                    );
+                                    if is_dl {
+                                        this.cancel_builtin_font_download(font_id, cx);
+                                    } else {
+                                        this.start_builtin_font_download(
+                                            font_id,
+                                            Some(target),
+                                            cx,
+                                        );
+                                    }
+                                }
+                            });
+                        }));
+                    } else {
+                        menu = menu.item(item.checked(entry.checked).on_click(
+                            move |_, window, cx| {
+                                app_click.update(cx, |this, cx| match target {
+                                    StyleEditTarget::Document => {
+                                        this.set_style_font(family.clone(), window, cx);
+                                    }
+                                    StyleEditTarget::DefaultPreset => {
+                                        this.set_default_style_font(family.clone(), window, cx);
+                                    }
+                                });
+                            },
+                        ));
+                    }
                 }
             }
             if !any {
@@ -3475,7 +3648,7 @@ fn font_suggest_popup(
         );
         total_h += size::CONTROL_FIELD;
         for entry in &group.items {
-            let h = if entry.preview.is_some() {
+            let h = if entry.preview.is_some() || entry.builtin.is_some() {
                 46.0
             } else {
                 size::CONTROL_FIELD
@@ -3485,14 +3658,20 @@ fn font_suggest_popup(
                 selected_geom = Some((total_h, h));
             }
             let family_click = entry.family.clone();
+            let builtin_meta = entry.builtin;
             let mut row = div()
                 .id(("se-font-suggest-row", ix))
                 .test_support()
                 .role(Role::MenuItem)
                 .aria_label(entry.label.clone())
-                .when_some(entry.preview.as_ref(), |r, (_, langs)| {
-                    r.aria_description((*langs).to_owned())
-                })
+                .when_some(
+                    entry
+                        .preview
+                        .as_ref()
+                        .map(|(_, langs)| *langs)
+                        .or_else(|| entry.builtin.map(|(_, langs, _)| langs)),
+                    |r, langs| r.aria_description(langs.to_owned()),
+                )
                 .when(entry.checked, |r| r.aria_toggled(accesskit::Toggled::True))
                 .flex_none()
                 .flex()
@@ -3502,6 +3681,10 @@ fn font_suggest_popup(
                 .gap(px(space::S2))
                 .text_size(px(fs::BODY))
                 .text_color(ink.fg)
+                .when(entry.checked && entry.builtin.is_some(), |r| {
+                    r.rounded(px(radius::CONTROL))
+                        .bg(ink.accent_soft.alpha(0.55))
+                })
                 // 菜单建议项用默认箭头光标；键盘由字体输入框 ↑/↓ 与 Enter 驱动。
                 .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
                     if this.subtitle_style.font_suggest.selected != Some(ix) {
@@ -3512,8 +3695,26 @@ fn font_suggest_popup(
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                        // 必须抢在输入框 Blur 重置草稿之前应用选中字体。
+                        // 必须抢在输入框 Blur 重置草稿之前处理点击。
                         cx.stop_propagation();
+                        if let Some((font_id, _, _)) = builtin_meta
+                            && !this.builtin_font_is_installed(font_id)
+                        {
+                            let is_dl = matches!(
+                                this.font_badge_visual(font_id, false),
+                                crate::ui::motion::font_status::FontBadgeVisual::Downloading { .. }
+                            );
+                            if is_dl {
+                                this.cancel_builtin_font_download(font_id, cx);
+                            } else {
+                                this.start_builtin_font_download(
+                                    font_id,
+                                    Some(StyleEditTarget::Document),
+                                    cx,
+                                );
+                            }
+                            return;
+                        }
                         this.set_style_font(family_click.clone(), window, cx);
                     }),
                 );
@@ -3541,10 +3742,50 @@ fn font_suggest_popup(
                                 .child((*languages).to_owned()),
                         ),
                 );
+            } else if let Some((_, languages, _)) = entry.builtin {
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(fs::BODY + 1.))
+                                .line_height(px(19.))
+                                .child(entry.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(fs::META - 1.))
+                                .line_height(px(15.))
+                                .text_color(ink.muted)
+                                .child(languages.to_owned()),
+                        ),
+                );
             } else {
                 row = row.child(div().flex_1().truncate().child(entry.label.clone()));
             }
-            if entry.checked {
+            if let Some((font_id, _, _)) = entry.builtin {
+                let installed = app.builtin_font_is_installed(font_id);
+                let visual = app.font_badge_visual(font_id, installed);
+                let tip = app.font_badge_tooltip(font_id, installed);
+                let app_badge = cx.entity();
+                row = row.child(builtin_font_status_slot(
+                    app_badge,
+                    FontStatusSlotArgs {
+                        font_id,
+                        visual,
+                        tip,
+                        checked: entry.checked,
+                        target: StyleEditTarget::Document,
+                    },
+                    window,
+                    cx,
+                ));
+            } else if entry.checked {
                 row = row.child(Icon::new(IconName::Check).size(px(14.)));
             }
             items_ui.push(row.into_any_element());
@@ -4073,48 +4314,141 @@ fn alignment_grid(
 
 fn sample_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let style = &app.style_state().style;
+    let backdrop = app.style_state().preview_backdrop;
     sample_preview_card(
         style,
         sample_text_at(app),
         app.preview_font_family(&style.font_name),
+        backdrop,
         "se",
         cx,
     )
 }
 
 pub(crate) fn default_style_sample_card(
+    app: &OneAsrApp,
     style: &oneasr_core::subtitle::styled::AssStyle,
     preview_family: &str,
     sample_text: &str,
-    cx: &App,
+    cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     sample_preview_card(
         style,
         sample_text.to_owned(),
         preview_family.to_owned(),
+        app.style_state().preview_backdrop,
         "ds",
         cx,
     )
+}
+
+fn preview_backdrop_image(
+    backdrop: crate::app::subtitle_style::PreviewBackdrop,
+) -> std::sync::Arc<Image> {
+    use crate::app::subtitle_style::PreviewBackdrop;
+    static IMAGES: std::sync::OnceLock<[std::sync::Arc<Image>; 3]> = std::sync::OnceLock::new();
+    let cache = IMAGES.get_or_init(|| {
+        [
+            std::sync::Arc::new(Image::from_bytes(
+                ImageFormat::Jpeg,
+                include_bytes!("../../assets/preview/bright.jpg").to_vec(),
+            )),
+            std::sync::Arc::new(Image::from_bytes(
+                ImageFormat::Jpeg,
+                include_bytes!("../../assets/preview/dark.jpg").to_vec(),
+            )),
+            std::sync::Arc::new(Image::from_bytes(
+                ImageFormat::Jpeg,
+                include_bytes!("../../assets/preview/outdoor.jpg").to_vec(),
+            )),
+        ]
+    });
+    match backdrop {
+        PreviewBackdrop::Bright => cache[0].clone(),
+        PreviewBackdrop::Dark => cache[1].clone(),
+        PreviewBackdrop::Outdoor => cache[2].clone(),
+    }
+}
+
+fn preview_backdrop_switcher(
+    active: crate::app::subtitle_style::PreviewBackdrop,
+    prefix: &str,
+    ink: &crate::design::Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    use crate::app::subtitle_style::PreviewBackdrop;
+    let mut row = div()
+        .id(ElementId::Name(format!("{prefix}-bg-switcher").into()))
+        .test_support()
+        .role(Role::RadioGroup)
+        .flex_none()
+        .flex()
+        .items_center()
+        .p(px(2.))
+        .gap(px(1.))
+        .rounded(px(radius::CONTROL))
+        .bg(ink.raised)
+        .border_1()
+        .border_color(ink.border.alpha(0.7));
+    for item in PreviewBackdrop::ALL {
+        let selected = item == active;
+        let label = match item {
+            PreviewBackdrop::Bright => t(L::SE_PREVIEW_BRIGHT),
+            PreviewBackdrop::Dark => t(L::SE_PREVIEW_DARK),
+            PreviewBackdrop::Outdoor => t(L::SE_PREVIEW_OUTDOOR),
+        };
+        row = row.child(
+            div()
+                .id(ElementId::Name(format!("{prefix}-bg-{}", item.id()).into()))
+                .test_support()
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .aria_toggled(if selected {
+                    accesskit::Toggled::True
+                } else {
+                    accesskit::Toggled::False
+                })
+                .px(px(6.))
+                .py(px(1.5))
+                .rounded(px((radius::CONTROL - 2.0).max(2.0)))
+                .text_size(px(10.5))
+                .line_height(px(14.))
+                .font_weight(if selected {
+                    FontWeight(600.0)
+                } else {
+                    FontWeight(400.0)
+                })
+                .text_color(if selected { ink.fg } else { ink.muted })
+                .when(selected, |d| d.bg(ink.surface).shadow_xs())
+                .when(!selected, |d| d.hover(|s| s.text_color(ink.fg)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_preview_backdrop(item, cx);
+                }))
+                .child(label),
+        );
+    }
+    row.into_any_element()
 }
 
 fn sample_preview_card(
     style: &oneasr_core::subtitle::styled::AssStyle,
     sample_text: String,
     preview_family: String,
+    backdrop: crate::app::subtitle_style::PreviewBackdrop,
     prefix: &str,
-    cx: &App,
+    cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let ink = ink(cx);
-    // 样例按面板尺度缩：字号/内边距/圆角同 AssStyle 的四分之一，
-    // 盒子宽高由 GPUI 布局量文本真实测得（不是拿字符数冒充）。
-    let metrics = super::subtitle_overlay::scaled_metrics(style, 0.25);
+    // 16:9 实景底图舞台，按面板可读尺度缩放（比旧 0.25×/88px 黑块更接近真实观感与字形对比）。
+    let metrics = super::subtitle_overlay::scaled_metrics(style, 0.30);
     let text_el =
         super::subtitle_overlay::styled_text_layers(style, &sample_text, metrics, &preview_family)
             .child(div().relative().child(sample_text));
     let sample_box = div()
         .id(ElementId::Name(format!("{prefix}-sample-box").into()))
         .test_support()
-        .max_w(px(252.0))
+        .max_w(px(268.0))
         .when(style.background_visible(), |el| {
             el.px(px(metrics.padding_x))
                 .py(px(metrics.padding_y))
@@ -4123,37 +4457,50 @@ fn sample_preview_card(
         })
         .child(text_el);
 
-    // 舞台给足高度，纵向（上/中/下）走主轴，横向（左/中/右）走交叉轴。
-    // 默认底中才会真的落在卡片底部，而不是贴着被内容撑开的那一行。
     let vertical = style.alignment.vertical();
     let horizontal = style.alignment.horizontal();
     let stage = div()
         .id(ElementId::Name(format!("{prefix}-sample-stage").into()))
         .test_support()
+        .relative()
         .w_full()
-        .h(px(88.))
-        .p(px(space::S2))
+        .h(px(162.))
         .rounded(px(radius::CONTROL))
-        .bg(black().alpha(0.90))
         .border_1()
         .border_color(ink.border.alpha(0.65))
         .overflow_hidden()
-        .flex()
-        .flex_col()
-        .when(vertical == 0, |this| this.justify_start())
-        .when(vertical == 1, |this| this.justify_center())
-        .when(vertical == 2, |this| this.justify_end())
-        .when(horizontal == 0, |this| this.items_start())
-        .when(horizontal == 1, |this| this.items_center())
-        .when(horizontal == 2, |this| this.items_end())
-        .child(sample_box)
+        .child(
+            img(ImageSource::Image(preview_backdrop_image(backdrop)))
+                .object_fit(ObjectFit::Cover)
+                .id(ElementId::Name(format!("{prefix}-sample-bg-img").into()))
+                .test_support()
+                .absolute()
+                .inset_0()
+                .size_full(),
+        )
+        .child(
+            div()
+                .relative()
+                .size_full()
+                .p(px(space::S2))
+                .flex()
+                .flex_col()
+                .when(vertical == 0, |this| this.justify_start())
+                .when(vertical == 1, |this| this.justify_center())
+                .when(vertical == 2, |this| this.justify_end())
+                .when(horizontal == 0, |this| this.items_start())
+                .when(horizontal == 1, |this| this.items_center())
+                .when(horizontal == 2, |this| this.items_end())
+                .child(sample_box),
+        )
         .into_any_element();
 
+    let switcher = preview_backdrop_switcher(backdrop, prefix, &ink, cx);
     section_card(
         ElementId::Name(format!("{prefix}-sample-card").into()),
         IconName::Eye,
         t(L::SE_SAMPLE),
-        None,
+        Some(switcher),
         &ink,
         vec![stage],
     )

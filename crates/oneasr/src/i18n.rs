@@ -746,6 +746,12 @@ pub mod L {
     pub const SE_BURN_NO_CUES: Str = Str::new("字幕还没有可用的条目", "No cues to export yet");
     pub const SE_EXPORT_STYLED: Str = Str::new("导出 ASS 样式副本…", "Export ASS style copy…");
     pub const SE_OPEN_FONTS: Str = Str::new("浏览全部字体", "Browse all fonts");
+    pub const SE_PREVIEW_BRIGHT: Str = Str::new("亮场", "Bright");
+    pub const SE_PREVIEW_DARK: Str = Str::new("暗场", "Dark");
+    pub const SE_PREVIEW_OUTDOOR: Str = Str::new("混光", "Mixed");
+    pub const SE_FONT_DOWNLOAD_TIP: Str = Str::new("下载此字体", "Download this font");
+    pub const SE_FONT_READY_TIP: Str = Str::new("已就绪", "Ready");
+    pub const SE_FONT_CANCEL_TIP: Str = Str::new("取消下载", "Cancel download");
 
     pub const HISTORY_CLEAR: Str = Str::new("清空选择", "Clear selection");
     pub const HISTORY_BATCH_DELETE: Str = Str::new("删除所选", "Delete selected");
@@ -2099,6 +2105,20 @@ pub fn applied_to_selected_in(lang: UiLang, n: usize) -> String {
 
 pub fn applied_to_selected(n: usize) -> String {
     applied_to_selected_in(ui_lang(), n)
+}
+
+pub fn font_downloading_tip_in(lang: UiLang, percent: u32) -> String {
+    match lang {
+        UiLang::Zh => format!("下载中 {percent}% · 点击取消"),
+        UiLang::En => format!("Downloading {percent}% · Click to cancel"),
+    }
+}
+
+pub fn font_retry_tip_in(lang: UiLang, reason: &str) -> String {
+    match lang {
+        UiLang::Zh => format!("下载失败：{reason} · 点击重试"),
+        UiLang::En => format!("Download failed: {reason} · Click to retry"),
+    }
 }
 
 pub fn selected_count_in(lang: UiLang, n: usize) -> String {

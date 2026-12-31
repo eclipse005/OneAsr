@@ -18,6 +18,9 @@ const MENU_ROW_H: f32 = size::CONTROL_FIELD;
 const MENU_CHROME_Y: f32 = 10.0;
 
 type CancelHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+type TrailingRenderer = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+type LiveCheckedFn = Rc<dyn Fn(&App) -> bool>;
+type LiveFamilyFn = Rc<dyn Fn(&App) -> Option<SharedString>>;
 
 #[derive(Default)]
 pub struct OneAsrMenu {
@@ -31,12 +34,16 @@ pub struct OneAsrMenu {
 #[derive(Default)]
 pub struct OneAsrMenuItem {
     label: SharedString,
-    detail: Option<(SharedString, SharedString)>,
+    detail: Option<(Option<SharedString>, SharedString)>,
     tooltip: Option<SharedString>,
     shortcut: Option<SharedString>,
     chord: Option<crate::keymap::KeyChord>,
     icon: Option<Icon>,
     swatch: Option<oneasr_core::subtitle::styled::AssStyle>,
+    trailing: Option<TrailingRenderer>,
+    live_checked: Option<LiveCheckedFn>,
+    live_preview_family: Option<LiveFamilyFn>,
+    keep_open: bool,
     checked: bool,
     disabled: bool,
     danger: bool,
@@ -77,7 +84,38 @@ impl OneAsrMenuItem {
     }
     /// 字体菜单在名称下显示适用语言，只有名称采用预览字体。
     pub fn font_preview(mut self, family: SharedString, languages: SharedString) -> Self {
-        self.detail = Some((family, languages));
+        self.detail = Some((Some(family), languages));
+        self
+    }
+    /// 未下载内置字体保留同一两行几何与语言说明，但标题用界面默认字体显示。
+    pub fn font_meta(mut self, languages: SharedString) -> Self {
+        self.detail = Some((None, languages));
+        self
+    }
+    /// 右侧动态尾槽（用于内置字体下载图标/圆环进度/就绪对勾，每帧读取最新状态）。
+    pub fn trailing(
+        mut self,
+        render: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.trailing = Some(Rc::new(render));
+        self
+    }
+    /// 点击此项时不自动关闭菜单（如触发字体下载时保留下拉展示圆圈进度）。
+    pub fn keep_open(mut self, keep: bool) -> Self {
+        self.keep_open = keep;
+        self
+    }
+    /// 菜单保持展开期间动态读取选中态（如字体下载完自动应用后高亮迁移）。
+    pub fn live_checked(mut self, check: impl Fn(&App) -> bool + 'static) -> Self {
+        self.live_checked = Some(Rc::new(check));
+        self
+    }
+    /// 菜单保持展开期间动态读取预览字体家族（如字体热注册完成后立即切真字形）。
+    pub fn live_preview_family(
+        mut self,
+        family: impl Fn(&App) -> Option<SharedString> + 'static,
+    ) -> Self {
+        self.live_preview_family = Some(Rc::new(family));
         self
     }
     /// 为菜单项挂上悬停提示与可达说明（若已设 `font_preview`，保留其语言说明作可达描述）。
@@ -350,6 +388,10 @@ impl MenuPane {
                 );
                 continue;
             }
+            let is_checked = item
+                .live_checked
+                .as_ref()
+                .map_or(item.checked, |check| check(cx));
             let mut row = div()
                 .flex_none()
                 .flex()
@@ -380,22 +422,30 @@ impl MenuPane {
                             .child(crate::ui::subtitle_style::preset_swatch(style)),
                     )
                 })
+                .when(is_checked && item.trailing.is_some(), |r| {
+                    r.rounded(px(radius::CONTROL))
+                        .bg(palette.accent_soft.alpha(0.55))
+                })
                 .map(|row| {
                     if let Some((family, languages)) = &item.detail {
+                        let resolved_family = item
+                            .live_preview_family
+                            .as_ref()
+                            .and_then(|resolve| resolve(cx))
+                            .or_else(|| family.clone());
+                        let title = div()
+                            .truncate()
+                            .text_size(px(14.))
+                            .line_height(px(19.))
+                            .when_some(resolved_family, |d, fam| d.font_family(fam))
+                            .child(item.label.clone());
                         row.child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .font_family(family.clone())
-                                        .text_size(px(14.))
-                                        .line_height(px(19.))
-                                        .child(item.label.clone()),
-                                )
+                                .child(title)
                                 .child(
                                     div()
                                         .truncate()
@@ -427,9 +477,11 @@ impl MenuPane {
                         .child(shortcut.clone()),
                 );
             }
-            if item.checked || item.submenu.is_some() {
+            if let Some(trailing) = &item.trailing {
+                row = row.child(trailing(w, cx));
+            } else if is_checked || item.submenu.is_some() {
                 row = row.child(
-                    Icon::new(if item.checked {
+                    Icon::new(if is_checked {
                         IconName::Check
                     } else {
                         IconName::ChevronRight
@@ -458,7 +510,7 @@ impl MenuPane {
                                         .build(window, cx)
                                 })
                         })
-                        .when(item.checked, |r| r.aria_toggled(accesskit::Toggled::True))
+                        .when(is_checked, |r| r.aria_toggled(accesskit::Toggled::True))
                         .when(!item.disabled, |r| {
                             r.on_mouse_move(move |_, w, cx| {
                                 if is_submenu {
@@ -877,7 +929,10 @@ fn activate_root(ix: usize, event: &ClickEvent, w: &mut Window, cx: &mut App) {
         return;
     }
     let handler = item.handler.clone();
-    close(w, cx);
+    let keep_open = item.keep_open;
+    if !keep_open {
+        close(w, cx);
+    }
     if let Some(handler) = handler {
         handler(event, w, cx)
     }
@@ -892,7 +947,10 @@ fn activate_submenu(ix: usize, event: &ClickEvent, w: &mut Window, cx: &mut App)
         return;
     };
     let handler = item.handler.clone();
-    close(w, cx);
+    let keep_open = item.keep_open;
+    if !keep_open {
+        close(w, cx);
+    }
     if let Some(handler) = handler {
         handler(event, w, cx)
     }

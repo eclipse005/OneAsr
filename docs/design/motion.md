@@ -28,7 +28,8 @@
 | `STAGGER_STATS` | 20 ms | 统计项依次进场的间隔 |
 | `STAGGER_FLY` | 60 ms | 相邻热词牌的默认起飞间隔 |
 | `STAGGER_FLY_BUDGET` | 1200 ms | 首末两枚词牌起飞的最大时间差 |
-| `PULSE_PERIOD` | 1200 ms | 均衡器循环周期 |
+| `PULSE_PERIOD` | 1200 ms | 均衡器循环周期与字体下载等待弧旋转周期 |
+| `DUR_FONT_RING_COMPLETE` | 420 ms | 内置字体下载完成后圆环合拢并过渡到对勾 |
 
 ### 2.3 弹簧混合策略
 

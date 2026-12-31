@@ -127,6 +127,7 @@ pub(crate) fn layer(
         .flex_col()
         .gap(px(space::S2))
         .child(crate::ui::subtitle_style::default_style_sample_card(
+            app,
             &draft.style,
             &app.preview_font_family(&draft.style.font_name),
             t(L::DS_SAMPLE_TEXT),

@@ -81,29 +81,81 @@ impl DownloadHandle {
     }
 }
 
-pub fn download_model(
-    handle: &DownloadHandle,
-    mut on_progress: impl FnMut(DownloadProgress),
-) -> DownloadOutcome {
-    let id = handle.model_id;
-    let definition = model_definition(id);
-    let model_dir = handle.model_dir.clone();
-    let cancel = Arc::clone(&handle.cancel);
+pub(crate) struct RemoteAssetFile {
+    pub(crate) file_name: String,
+    pub(crate) url: String,
+    pub(crate) expected_size: u64,
+    pub(crate) sha256: &'static str,
+}
 
-    if let Err(e) = std::fs::create_dir_all(&model_dir) {
-        return DownloadOutcome::Failed {
+impl From<&ModelDownloadFile> for RemoteAssetFile {
+    fn from(file: &ModelDownloadFile) -> Self {
+        Self {
+            file_name: file.file_name.clone(),
+            url: file.url.clone(),
+            expected_size: file.expected_size,
+            sha256: file.sha256,
+        }
+    }
+}
+
+pub(crate) enum AssetDownloadOutcome {
+    Completed,
+    Cancelled,
+    Failed {
+        message: String,
+        downloaded_bytes: u64,
+        total_bytes: u64,
+    },
+}
+
+fn initial_asset_bytes(files: &[RemoteAssetFile], dest_dir: &Path) -> (u64, u64) {
+    let mut downloaded = 0_u64;
+    let mut total = 0_u64;
+    for file in files {
+        let target = dest_dir.join(&file.file_name);
+        let part = dest_dir.join(format!("{}.part", file.file_name.replace('/', "_")));
+        let have = if target.is_file() {
+            match std::fs::metadata(&target) {
+                Ok(meta) if meta.len() == file.expected_size => meta.len(),
+                _ => 0,
+            }
+        } else {
+            let part_len = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+            if part_len > file.expected_size {
+                0
+            } else {
+                part_len
+            }
+        };
+        downloaded = downloaded.saturating_add(have);
+        total = total.saturating_add(file.expected_size);
+    }
+    (downloaded, total)
+}
+
+/// 通用 ModelScope 断点续传 + SHA-256 校验 + 原子落盘下载循环（模型与内置字体共用）。
+pub(crate) fn download_resumable_files(
+    files: &[RemoteAssetFile],
+    dest_dir: &Path,
+    cancel: &AtomicBool,
+    emit_interval_sec: f64,
+    mut on_progress: impl FnMut(u64, u64, u64, &str),
+) -> AssetDownloadOutcome {
+    if let Err(e) = std::fs::create_dir_all(dest_dir) {
+        return AssetDownloadOutcome::Failed {
             message: e.to_string(),
             downloaded_bytes: 0,
             total_bytes: 0,
         };
     }
 
-    let (downloaded_bytes, total_bytes) = initial_bytes(&definition, &model_dir);
+    let (downloaded_bytes, total_bytes) = initial_asset_bytes(files, dest_dir);
 
     let client = match download_client() {
         Ok(c) => c,
         Err(e) => {
-            return DownloadOutcome::Failed {
+            return AssetDownloadOutcome::Failed {
                 message: e,
                 downloaded_bytes,
                 total_bytes,
@@ -113,10 +165,9 @@ pub fn download_model(
 
     let mut ctx = FileDownloadCtx {
         client,
-        cancel: &cancel,
-        model_id: id,
-        model_dir: &model_dir,
+        cancel,
         on_progress: &mut on_progress,
+        emit_interval_sec,
         downloaded_bytes,
         total_bytes,
         last_speed_mark: Instant::now(),
@@ -124,13 +175,13 @@ pub fn download_model(
     };
     ctx.emit(0, "starting");
 
-    for file in &definition.download_files {
+    for file in files {
         if ctx.cancelled() {
-            return ctx.cancelled_outcome();
+            return AssetDownloadOutcome::Cancelled;
         }
 
-        let target = model_dir.join(&file.file_name);
-        let part_path = model_dir.join(format!("{}.part", file.file_name.replace('/', "_")));
+        let target = dest_dir.join(&file.file_name);
+        let part_path = dest_dir.join(format!("{}.part", file.file_name.replace('/', "_")));
 
         if target.is_file() {
             if file_meets_ready_threshold(&target, file.expected_size) {
@@ -142,16 +193,16 @@ pub fn download_model(
         if let Some(parent) = target.parent()
             && let Err(e) = std::fs::create_dir_all(parent)
         {
-            return ctx.failed(e.to_string());
+            return ctx.failed_asset(e.to_string());
         }
 
         let mut attempt = 1_u32;
         loop {
             match download_one_file(&mut ctx, file, &target, &part_path) {
                 Ok(()) => break,
-                Err(FileDownloadError::Cancelled) => return ctx.cancelled_outcome(),
+                Err(FileDownloadError::Cancelled) => return AssetDownloadOutcome::Cancelled,
                 Err(FileDownloadError::Permanent(message)) => {
-                    return ctx.failed(format!("{}: {message}", file.file_name));
+                    return ctx.failed_asset(format!("{}: {message}", file.file_name));
                 }
                 Err(FileDownloadError::Transient(message)) if attempt < MAX_FILE_ATTEMPTS => {
                     trace_download(&format!(
@@ -159,12 +210,12 @@ pub fn download_model(
                         file.file_name
                     ));
                     if !sleep_cancellable(ctx.cancel, retry_backoff(attempt)) {
-                        return ctx.cancelled_outcome();
+                        return AssetDownloadOutcome::Cancelled;
                     }
                     attempt += 1;
                 }
                 Err(FileDownloadError::Transient(message)) => {
-                    return ctx.failed(crate::i18n::dl_file_retries_exhausted(
+                    return ctx.failed_asset(crate::i18n::dl_file_retries_exhausted(
                         &file.file_name,
                         &message,
                         MAX_FILE_ATTEMPTS,
@@ -175,11 +226,10 @@ pub fn download_model(
     }
 
     let (downloaded_bytes, total_bytes) = (ctx.downloaded_bytes, ctx.total_bytes);
-    let bad: Vec<String> = definition
-        .download_files
+    let bad: Vec<String> = files
         .iter()
         .filter_map(|f| {
-            let path = model_dir.join(&f.file_name);
+            let path = dest_dir.join(&f.file_name);
             if file_meets_ready_threshold(&path, f.expected_size) {
                 return None;
             }
@@ -192,23 +242,80 @@ pub fn download_model(
         })
         .collect();
     if !bad.is_empty() {
-        return DownloadOutcome::Failed {
+        return AssetDownloadOutcome::Failed {
             message: crate::i18n::dl_files_missing(&bad.join(", ")),
             downloaded_bytes,
             total_bytes,
         };
     }
 
-    crate::asr::invalidate_model_check(&model_dir);
-    DownloadOutcome::Completed { model_dir }
+    AssetDownloadOutcome::Completed
+}
+
+pub fn download_model(
+    handle: &DownloadHandle,
+    mut on_progress: impl FnMut(DownloadProgress),
+) -> DownloadOutcome {
+    let id = handle.model_id;
+    let definition = model_definition(id);
+    let model_dir = handle.model_dir.clone();
+    let cancel = Arc::clone(&handle.cancel);
+    let files: Vec<RemoteAssetFile> = definition
+        .download_files
+        .iter()
+        .map(RemoteAssetFile::from)
+        .collect();
+
+    let (init_downloaded, init_total) = initial_bytes(&definition, &model_dir);
+    let mut last_downloaded = init_downloaded;
+    let mut last_total = init_total;
+
+    let outcome = download_resumable_files(
+        &files,
+        &model_dir,
+        &cancel,
+        0.35,
+        |downloaded_bytes, total_bytes, speed_bytes_per_sec, message| {
+            last_downloaded = downloaded_bytes;
+            last_total = total_bytes;
+            on_progress(DownloadProgress {
+                state: DownloadState::Downloading,
+                model_id: id,
+                model_dir: model_dir.clone(),
+                downloaded_bytes,
+                total_bytes,
+                speed_bytes_per_sec,
+                message: message.to_string(),
+            });
+        },
+    );
+
+    match outcome {
+        AssetDownloadOutcome::Completed => {
+            crate::asr::invalidate_model_check(&model_dir);
+            DownloadOutcome::Completed { model_dir }
+        }
+        AssetDownloadOutcome::Cancelled => DownloadOutcome::Cancelled {
+            downloaded_bytes: last_downloaded,
+            total_bytes: last_total,
+        },
+        AssetDownloadOutcome::Failed {
+            message,
+            downloaded_bytes,
+            total_bytes,
+        } => DownloadOutcome::Failed {
+            message,
+            downloaded_bytes,
+            total_bytes,
+        },
+    }
 }
 
 pub(super) struct FileDownloadCtx<'a> {
     client: &'a reqwest::blocking::Client,
     cancel: &'a AtomicBool,
-    model_id: ModelId,
-    model_dir: &'a Path,
-    on_progress: &'a mut dyn FnMut(DownloadProgress),
+    on_progress: &'a mut dyn FnMut(u64, u64, u64, &str),
+    emit_interval_sec: f64,
     downloaded_bytes: u64,
     total_bytes: u64,
     last_speed_mark: Instant,
@@ -220,15 +327,8 @@ impl FileDownloadCtx<'_> {
         self.cancel.load(Ordering::Relaxed)
     }
 
-    fn cancelled_outcome(&self) -> DownloadOutcome {
-        DownloadOutcome::Cancelled {
-            downloaded_bytes: self.downloaded_bytes,
-            total_bytes: self.total_bytes,
-        }
-    }
-
-    fn failed(&self, message: impl Into<String>) -> DownloadOutcome {
-        DownloadOutcome::Failed {
+    fn failed_asset(&self, message: impl Into<String>) -> AssetDownloadOutcome {
+        AssetDownloadOutcome::Failed {
             message: message.into(),
             downloaded_bytes: self.downloaded_bytes,
             total_bytes: self.total_bytes,
@@ -236,15 +336,7 @@ impl FileDownloadCtx<'_> {
     }
 
     fn emit(&mut self, speed: u64, message: &str) {
-        (self.on_progress)(DownloadProgress {
-            state: DownloadState::Downloading,
-            model_id: self.model_id,
-            model_dir: self.model_dir.to_path_buf(),
-            downloaded_bytes: self.downloaded_bytes,
-            total_bytes: self.total_bytes,
-            speed_bytes_per_sec: speed,
-            message: message.to_string(),
-        });
+        (self.on_progress)(self.downloaded_bytes, self.total_bytes, speed, message);
     }
 
     fn add_written(&mut self, n: u64, file_name: &str) {
@@ -254,7 +346,7 @@ impl FileDownloadCtx<'_> {
             self.total_bytes = self.downloaded_bytes;
         }
         let elapsed = self.last_speed_mark.elapsed().as_secs_f64();
-        if elapsed >= 0.35 {
+        if elapsed >= self.emit_interval_sec {
             let speed = ((self.downloaded_bytes.saturating_sub(self.last_speed_bytes) as f64)
                 / elapsed)
                 .round() as u64;
@@ -269,7 +361,7 @@ impl FileDownloadCtx<'_> {
         self.last_speed_bytes = self.last_speed_bytes.saturating_sub(n);
     }
 
-    fn reconcile_total(&mut self, file: &ModelDownloadFile, remote_total: u64) {
+    fn reconcile_total(&mut self, file: &RemoteAssetFile, remote_total: u64) {
         let other = self.total_bytes.saturating_sub(file.expected_size);
         self.total_bytes = other.saturating_add(remote_total.max(file.expected_size));
     }
@@ -290,7 +382,7 @@ pub(super) const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn download_one_file(
     ctx: &mut FileDownloadCtx<'_>,
-    file: &ModelDownloadFile,
+    file: &RemoteAssetFile,
     target: &Path,
     part_path: &Path,
 ) -> Result<(), FileDownloadError> {

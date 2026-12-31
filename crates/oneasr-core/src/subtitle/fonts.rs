@@ -7,8 +7,42 @@
 //! [`resolve_preview_family`] 换成 GPUI 真正登记的那个名字。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
-/// 随应用分发的 5 个 SIL OFL 1.1 字体家族。顺序就是字体选择器里的顺序。
+/// 内置字幕字体在 ModelScope 上的钉死来源（与 `scripts/fonts-checksums.txt` 对账）。
+pub const FONTS_MS_BASE_URL: &str = "https://modelscope.cn/models/eclipse005/cuda-runtime-12.8/resolve/06af611407eab63586743b76840122e25110ccea/fonts";
+
+/// 单个按需下载的字体/许可文件规格。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltinFontFile {
+    pub file_name: &'static str,
+    pub expected_size: u64,
+    pub sha256: &'static str,
+}
+
+/// 随按需下载的 SIL OFL 1.1 字体一并补齐的许可文本。
+pub const BUILTIN_FONT_LICENSES: &[BuiltinFontFile] = &[
+    BuiltinFontFile {
+        file_name: "FONTS-NOTICE.txt",
+        expected_size: 2_421,
+        sha256: "48a772d490a835adaa83e4d1f928040ad12ee50a7e0f1da7256a78654838ccea",
+    },
+    BuiltinFontFile {
+        file_name: "FONTS-OFL-1.1.txt",
+        expected_size: 4_665,
+        sha256: "47b0cee6924b3683a02d895656b480bd1159abcc15281fdf36aa8aa861812a0a",
+    },
+];
+
+/// 按需下载单个内置字体家族的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FontDownloadOutcome {
+    Completed,
+    Cancelled,
+    Failed(String),
+}
+
+/// 5 个 SIL OFL 1.1 字幕字体家族。顺序就是字体选择器里的顺序。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinFontSpec {
     pub id: &'static str,
@@ -21,6 +55,8 @@ pub struct BuiltinFontSpec {
     pub en_name: &'static str,
     pub lang_tag_zh: &'static str,
     pub lang_tag_en: &'static str,
+    /// 该家族需下载的全部字重文件（均落在 `fonts/` 目录）。
+    pub files: &'static [BuiltinFontFile],
 }
 
 pub const BUILTIN_FONTS: &[BuiltinFontSpec] = &[
@@ -33,6 +69,18 @@ pub const BUILTIN_FONTS: &[BuiltinFontSpec] = &[
         en_name: "Noto Sans SC",
         lang_tag_zh: "中文 · 英语 · 日语 · 俄语",
         lang_tag_en: "ZH · EN · JA · RU",
+        files: &[
+            BuiltinFontFile {
+                file_name: "NotoSansSC-Regular.otf",
+                expected_size: 8_331_336,
+                sha256: "faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9",
+            },
+            BuiltinFontFile {
+                file_name: "NotoSansSC-Bold.otf",
+                expected_size: 8_543_168,
+                sha256: "c6cb5a93abaa9edc8ee7463b7ebb7f42d618d40e6ed2f7a5371c97b0b64767c0",
+            },
+        ],
     },
     BuiltinFontSpec {
         id: "smiley-sans",
@@ -43,6 +91,11 @@ pub const BUILTIN_FONTS: &[BuiltinFontSpec] = &[
         en_name: "Smiley Sans",
         lang_tag_zh: "简中 · 英语 · 俄语 · 日文假名",
         lang_tag_en: "ZH (Hans) · EN · RU · Kana",
+        files: &[BuiltinFontFile {
+            file_name: "SmileySans-Oblique.ttf",
+            expected_size: 2_629_764,
+            sha256: "b447d7e781f08bc95c4c9f23ba71ed2b8ebb639aa7184485c71c4ca5afcd25c4",
+        }],
     },
     BuiltinFontSpec {
         id: "lxgw-wenkai",
@@ -53,6 +106,11 @@ pub const BUILTIN_FONTS: &[BuiltinFontSpec] = &[
         en_name: "LXGW WenKai",
         lang_tag_zh: "简繁中文 · 日语 · 英语 · 俄语",
         lang_tag_en: "ZH (Hans/Hant) · JA · EN · RU",
+        files: &[BuiltinFontFile {
+            file_name: "LXGWWenKaiLite-Medium.ttf",
+            expected_size: 13_801_408,
+            sha256: "9282063131640c9558a102560cf6d6f8ecc4bb441e74f2bcff032ce4786238d0",
+        }],
     },
     BuiltinFontSpec {
         id: "noto-serif-sc",
@@ -63,6 +121,18 @@ pub const BUILTIN_FONTS: &[BuiltinFontSpec] = &[
         en_name: "Noto Serif SC",
         lang_tag_zh: "中文 · 英语 · 日语 · 俄语",
         lang_tag_en: "ZH · EN · JA · RU",
+        files: &[
+            BuiltinFontFile {
+                file_name: "NotoSerifSC-Regular.otf",
+                expected_size: 11_625_800,
+                sha256: "e8f396decc1f0963a016a989c3d8852e863d1350996f573860a80767c83a1cd3",
+            },
+            BuiltinFontFile {
+                file_name: "NotoSerifSC-Bold.otf",
+                expected_size: 12_094_336,
+                sha256: "24693d48bdb9152f0a06b02af625638a1097abd6de4010ebba027f6e82710527",
+            },
+        ],
     },
     BuiltinFontSpec {
         id: "montserrat",
@@ -73,11 +143,89 @@ pub const BUILTIN_FONTS: &[BuiltinFontSpec] = &[
         en_name: "Montserrat",
         lang_tag_zh: "英语 · 欧洲拉丁文字 · 俄语",
         lang_tag_en: "EN · Latin · RU",
+        files: &[BuiltinFontFile {
+            file_name: "Montserrat-Bold.ttf",
+            expected_size: 454_864,
+            sha256: "bc6e854971cea46b463be6f9eef4d9cd52f51cfc1fc0dd90c9d3e6483dc0ec61",
+        }],
     },
 ];
 
 pub fn builtin_by_id(id: &str) -> Option<&'static BuiltinFontSpec> {
     BUILTIN_FONTS.iter().find(|spec| spec.id == id)
+}
+
+/// 判断内置字体家族所需的全部字重文件是否都已就绪（按精确字节大小快判，不在渲染路径读整文件）。
+pub fn builtin_font_installed(spec: &BuiltinFontSpec, fonts_dir: &Path) -> bool {
+    spec.files.iter().all(|file| {
+        std::fs::metadata(fonts_dir.join(file.file_name))
+            .is_ok_and(|meta| meta.is_file() && meta.len() == file.expected_size)
+    })
+}
+
+/// 按需下载指定内置字体家族到 `fonts_dir`（复用模型的 ModelScope 断点续传与 SHA-256 校验）。
+/// 若提供 `licenses_dir` 且缺少 SIL OFL 许可文本，会顺带补齐（失败不影响已校验的字体本身）。
+pub fn download_builtin_font(
+    id: &str,
+    fonts_dir: &Path,
+    licenses_dir: Option<&Path>,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(u64, u64),
+) -> FontDownloadOutcome {
+    let Some(spec) = builtin_by_id(id) else {
+        return FontDownloadOutcome::Failed(format!("unknown builtin font: {id}"));
+    };
+    let files: Vec<crate::model::download::RemoteAssetFile> = spec
+        .files
+        .iter()
+        .map(|f| crate::model::download::RemoteAssetFile {
+            file_name: f.file_name.to_owned(),
+            url: format!("{FONTS_MS_BASE_URL}/{}", f.file_name),
+            expected_size: f.expected_size,
+            sha256: f.sha256,
+        })
+        .collect();
+    let outcome = crate::model::download::download_resumable_files(
+        &files,
+        fonts_dir,
+        cancel,
+        0.06,
+        |downloaded, total, _, _| on_progress(downloaded, total),
+    );
+    match outcome {
+        crate::model::download::AssetDownloadOutcome::Completed => {
+            if let Some(dir) = licenses_dir {
+                let missing_licenses: Vec<crate::model::download::RemoteAssetFile> =
+                    BUILTIN_FONT_LICENSES
+                        .iter()
+                        .filter(|f| {
+                            !std::fs::metadata(dir.join(f.file_name))
+                                .is_ok_and(|m| m.is_file() && m.len() == f.expected_size)
+                        })
+                        .map(|f| crate::model::download::RemoteAssetFile {
+                            file_name: f.file_name.to_owned(),
+                            url: format!("{FONTS_MS_BASE_URL}/{}", f.file_name),
+                            expected_size: f.expected_size,
+                            sha256: f.sha256,
+                        })
+                        .collect();
+                if !missing_licenses.is_empty() {
+                    let _ = crate::model::download::download_resumable_files(
+                        &missing_licenses,
+                        dir,
+                        cancel,
+                        0.5,
+                        |_, _, _, _| {},
+                    );
+                }
+            }
+            FontDownloadOutcome::Completed
+        }
+        crate::model::download::AssetDownloadOutcome::Cancelled => FontDownloadOutcome::Cancelled,
+        crate::model::download::AssetDownloadOutcome::Failed { message, .. } => {
+            FontDownloadOutcome::Failed(message)
+        }
+    }
 }
 
 fn builtin_by_file_name(file_name: &str) -> Option<&'static BuiltinFontSpec> {
@@ -887,6 +1035,82 @@ mod tests {
             family_reads.get(),
             2,
             "二次扫描 Regular 也必须命中缓存不再重读"
+        );
+    }
+
+    #[test]
+    fn builtin_font_installed_requires_all_weights_and_exact_size() {
+        let dir = temp_dir("installed");
+        let spec = builtin_by_id("montserrat").expect("montserrat spec");
+        assert!(!builtin_font_installed(spec, &dir));
+        let path = dir.join(spec.files[0].file_name);
+        std::fs::write(&path, b"short").unwrap();
+        assert!(
+            !builtin_font_installed(spec, &dir),
+            "大小不符不得判为已安装"
+        );
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(spec.files[0].expected_size)
+            .unwrap();
+        assert!(builtin_font_installed(spec, &dir));
+
+        let noto = builtin_by_id("noto-sans-sc").expect("noto spec");
+        std::fs::File::create(dir.join(noto.files[0].file_name))
+            .unwrap()
+            .set_len(noto.files[0].expected_size)
+            .unwrap();
+        assert!(
+            !builtin_font_installed(noto, &dir),
+            "双字重缺一不得判为已安装"
+        );
+        std::fs::File::create(dir.join(noto.files[1].file_name))
+            .unwrap()
+            .set_len(noto.files[1].expected_size)
+            .unwrap();
+        assert!(builtin_font_installed(noto, &dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builtin_fonts_match_manifest_checksums() {
+        let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("scripts")
+            .join("fonts-checksums.txt");
+        let text = std::fs::read_to_string(&manifest_path).expect("read fonts-checksums.txt");
+        let mut manifest_entries = std::collections::BTreeMap::new();
+        let mut cur_url = String::new();
+        let mut cur_file = String::new();
+        for raw in text.lines() {
+            let line = raw.trim();
+            if let Some(rest) = line.strip_prefix("# url ") {
+                cur_url = rest.trim().to_string();
+            } else if let Some(rest) = line.strip_prefix("# file ") {
+                cur_file = rest.trim().to_string();
+            } else if !line.is_empty() && !line.starts_with('#') {
+                let mut parts = line.split_whitespace();
+                let sha = parts.next().expect("sha").to_ascii_lowercase();
+                let _dl = parts.next().expect("name");
+                manifest_entries.insert(cur_file.clone(), (cur_url.clone(), sha));
+            }
+        }
+        let mut seen = 0usize;
+        for spec in BUILTIN_FONTS {
+            for file in spec.files {
+                let (url, sha) = manifest_entries
+                    .get(file.file_name)
+                    .unwrap_or_else(|| panic!("manifest missing {}", file.file_name));
+                assert_eq!(url, &format!("{FONTS_MS_BASE_URL}/{}", file.file_name));
+                assert_eq!(sha, file.sha256);
+                seen += 1;
+            }
+        }
+        assert_eq!(
+            seen,
+            manifest_entries.len(),
+            "BUILTIN_FONTS 与 scripts/fonts-checksums.txt 条目数必须一致"
         );
     }
 }

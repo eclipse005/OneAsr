@@ -1459,9 +1459,15 @@ fn builtin_font_menu_sets_ass_family(cx: &mut TestAppContext) {
         window.click("se-font-menu", cx);
         window.render_frame(cx);
         let menu = window.within("popup-menu");
+        // 所有 5 个内置字体家族常驻列表：未安装的「思源黑体」保留下载槽，已安装的「得意黑」在第二行。
+        menu.try_find_by_label("思源黑体")
+            .expect("未下载内置字体仍应可见");
+        menu.find("font-dl-badge-noto-sans-sc");
         let row = menu.try_find_by_label("得意黑").expect("内置字体");
         assert_eq!(row.description(), Some("简中 · 英语 · 俄语 · 日文假名"));
+        menu.find("font-dl-badge-smiley-sans");
         window.press("home", cx);
+        window.press("down", cx);
         window.press("enter", cx);
     })
     .unwrap();
@@ -1479,6 +1485,86 @@ fn builtin_font_menu_sets_ass_family(cx: &mut TestAppContext) {
             .font_input()
             .clone();
         assert_eq!(input.read(cx).value().as_ref(), "Smiley Sans Oblique");
+    });
+}
+
+#[gpui_kit::test]
+fn font_download_state_tracks_progress_completion_cancel_and_manual_override(
+    cx: &mut TestAppContext,
+) {
+    use oneasr_core::subtitle::fonts::FontDownloadOutcome;
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            // 1. 进入下载中 → 进度更新 → 完成过渡保留起始比例并置待热重载。
+            app.subtitle_style.font_downloads.insert(
+                "noto-sans-sc",
+                crate::app::subtitle_style::FontDownloadEntry {
+                    phase: crate::app::subtitle_style::FontDownloadPhase::Downloading {
+                        downloaded: 0,
+                        total: 0,
+                        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    },
+                    last_ratio: 0.0,
+                },
+            );
+            app.subtitle_style.pending_font_apply.push((
+                crate::app::subtitle_style::StyleEditTarget::Document,
+                "noto-sans-sc",
+            ));
+            app.on_font_download_progress("noto-sans-sc", 50, 100, cx);
+            assert!(matches!(
+                app.font_badge_visual("noto-sans-sc", false),
+                crate::ui::motion::font_status::FontBadgeVisual::Downloading {
+                    ratio,
+                    indeterminate: false
+                } if (ratio - 0.5).abs() < 1e-4
+            ));
+            app.on_font_download_done("noto-sans-sc", FontDownloadOutcome::Completed, cx);
+            assert!(app.subtitle_style.pending_font_reload);
+            assert!(matches!(
+                app.font_badge_visual("noto-sans-sc", true),
+                crate::ui::motion::font_status::FontBadgeVisual::Completing { start_ratio, .. }
+                    if (start_ratio - 0.5).abs() < 1e-4
+            ));
+
+            // 2. 取消后忽略迟到的 Failed 回报，并清除 pending_font_apply。
+            app.subtitle_style.font_downloads.insert(
+                "smiley-sans",
+                crate::app::subtitle_style::FontDownloadEntry {
+                    phase: crate::app::subtitle_style::FontDownloadPhase::Downloading {
+                        downloaded: 10,
+                        total: 100,
+                        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    },
+                    last_ratio: 0.1,
+                },
+            );
+            app.subtitle_style.pending_font_apply.push((
+                crate::app::subtitle_style::StyleEditTarget::Document,
+                "smiley-sans",
+            ));
+            app.cancel_builtin_font_download("smiley-sans", cx);
+            assert!(matches!(
+                app.font_badge_visual("smiley-sans", false),
+                crate::ui::motion::font_status::FontBadgeVisual::Missing
+            ));
+            app.on_font_download_done(
+                "smiley-sans",
+                FontDownloadOutcome::Failed("late error".into()),
+                cx,
+            );
+            assert!(matches!(
+                app.font_badge_visual("smiley-sans", false),
+                crate::ui::motion::font_status::FontBadgeVisual::Missing
+            ));
+            assert!(
+                app.subtitle_style
+                    .pending_font_apply
+                    .iter()
+                    .all(|(_, id)| *id != "smiley-sans")
+            );
+        });
     });
 }
 
@@ -3544,6 +3630,65 @@ fn default_style_modal_without_doc_isolates_settings_draft(cx: &mut TestAppConte
         std::fs::read(&settings_file).unwrap(),
         settings_bytes_before
     );
+}
+
+#[gpui_kit::test]
+fn preview_backdrop_switcher_updates_stage_and_aria(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::PreviewBackdrop;
+    use gpui_kit::test::TestWindowExt as _;
+
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let _guard = RemoveTempRoot(dir.clone());
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::Settings;
+            app.set_ui_language("zh", cx);
+        });
+    });
+
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    render_win(cx, handle);
+    click_win(cx, handle, "settings-edit-style");
+    render_win(cx, handle);
+
+    cx.update_window(handle, |_, w, cx| {
+        assert_eq!(
+            app.read(cx).style_state().preview_backdrop,
+            PreviewBackdrop::Outdoor
+        );
+        w.find("ds-sample-bg-img");
+        assert_eq!(w.find("ds-bg-outdoor").checked(), Some(true));
+        assert_eq!(w.find("ds-bg-bright").checked(), Some(false));
+        assert_eq!(w.find("ds-bg-dark").checked(), Some(false));
+    })
+    .unwrap();
+
+    click_win(cx, handle, "ds-bg-bright");
+    render_win(cx, handle);
+    cx.update_window(handle, |_, w, cx| {
+        assert_eq!(
+            app.read(cx).style_state().preview_backdrop,
+            PreviewBackdrop::Bright
+        );
+        assert_eq!(w.find("ds-bg-bright").checked(), Some(true));
+        assert_eq!(w.find("ds-bg-outdoor").checked(), Some(false));
+    })
+    .unwrap();
+
+    click_win(cx, handle, "ds-bg-dark");
+    render_win(cx, handle);
+    cx.update_window(handle, |_, w, cx| {
+        assert_eq!(
+            app.read(cx).style_state().preview_backdrop,
+            PreviewBackdrop::Dark
+        );
+        assert_eq!(w.find("ds-bg-dark").checked(), Some(true));
+        assert_eq!(w.find("ds-bg-bright").checked(), Some(false));
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

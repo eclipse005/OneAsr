@@ -32,6 +32,9 @@ pub const DELAY_HOVER_CLOSE: Duration = Duration::from_millis(100);
 
 pub const PULSE_PERIOD: Duration = Duration::from_millis(1200);
 
+/// 内置字体下载完成后，圆环合拢并过渡到对勾的时长。
+pub const DUR_FONT_RING_COMPLETE: Duration = Duration::from_millis(420);
+
 /// 官方 spring（gpui-base）版的 SNAPPY：选中块类滑动指标专用手感。
 /// ω=√520 → 周期≈275ms；阻尼比 ζ=28/(2√520)≈0.62，约 9% 过冲——
 /// 滑过去再回弹半步才是弹簧感，ζ=0.79 的旧值基本看不出回弹，体感
@@ -186,6 +189,21 @@ pub fn equalizer_bar_wave(phase: Option<f32>, bar_offset: f32) -> f32 {
     phase.map_or(0.5, |p| {
         0.5 - 0.5 * (std::f32::consts::TAU * (p + bar_offset)).cos()
     })
+}
+
+/// 采样内置字体完成过渡（0.0 = 下载刚结束，1.0 = 对勾落位）；减少动态效果时直接返回 1.0。
+pub fn font_ring_complete_progress(elapsed: Duration, cx: &App) -> f32 {
+    if cx.reduce_motion() {
+        return 1.0;
+    }
+    let sample = Timing::new(DUR_FONT_RING_COMPLETE)
+        .ease(cx.theme().motion_tokens().easing_move.clone())
+        .sample(elapsed);
+    if sample.active {
+        sample.directed_progress.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
 }
 
 pub fn event_fade_alpha(elapsed: Duration, duration: Duration, cx: &App) -> Option<f32> {

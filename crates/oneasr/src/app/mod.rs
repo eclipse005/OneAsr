@@ -241,6 +241,17 @@ pub enum Msg {
         message: String,
     },
 
+    FontDownloadProgress {
+        id: &'static str,
+        downloaded: u64,
+        total: u64,
+    },
+
+    FontDownloadDone {
+        id: &'static str,
+        outcome: oneasr_core::subtitle::fonts::FontDownloadOutcome,
+    },
+
     DirPicked {
         target: DirTarget,
         path: Option<PathBuf>,
@@ -1320,6 +1331,17 @@ impl OneAsrApp {
                         });
                     });
                 }
+                let pending_font_reload = this
+                    .update(cx, |this, _cx| this.subtitle_style.pending_font_reload)
+                    .unwrap_or(false);
+                if pending_font_reload && let Some(handle) = crate::tray::window_handle() {
+                    let app = this.clone();
+                    let _ = handle.update(cx, move |_root, window, cx| {
+                        let _ = app.update(cx, |app, cx| {
+                            app.flush_pending_font_reload(window, cx);
+                        });
+                    });
+                }
             }
         })
         .detach();
@@ -1367,6 +1389,16 @@ impl OneAsrApp {
                 }
                 let fx = self.downloads.on_done(&key, ok, cancelled, message);
                 self.apply_effects(fx, cx);
+            }
+            Msg::FontDownloadProgress {
+                id,
+                downloaded,
+                total,
+            } => {
+                self.on_font_download_progress(id, downloaded, total, cx);
+            }
+            Msg::FontDownloadDone { id, outcome } => {
+                self.on_font_download_done(id, outcome, cx);
             }
             Msg::DirPicked { target, path } => {
                 self.picking = false;

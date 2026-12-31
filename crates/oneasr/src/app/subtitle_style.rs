@@ -350,8 +350,70 @@ pub(crate) struct FontGroupEntry {
     pub(crate) label: String,
     pub(crate) family: String,
     pub(crate) preview: Option<(String, &'static str)>,
+    pub(crate) builtin: Option<(&'static str, &'static str, bool)>,
     pub(crate) checked: bool,
 }
+
+#[derive(Debug, Clone)]
+pub(crate) enum FontDownloadPhase {
+    Downloading {
+        downloaded: u64,
+        total: u64,
+        cancel: Arc<AtomicBool>,
+    },
+    Completing {
+        started_at: Instant,
+        start_ratio: f32,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum PreviewBackdrop {
+    Bright,
+    Dark,
+    #[default]
+    Outdoor,
+}
+
+impl PreviewBackdrop {
+    pub(crate) const ALL: [Self; 3] = [Self::Bright, Self::Dark, Self::Outdoor];
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Bright => "bright",
+            Self::Dark => "dark",
+            Self::Outdoor => "outdoor",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FontDownloadEntry {
+    pub(crate) phase: FontDownloadPhase,
+    pub(crate) last_ratio: f32,
+}
+
+/// 供根层下拉菜单的 `trailing` 闭包无重入读取内置字体实时状态与当前选中字体。
+#[derive(Clone, Default)]
+pub(crate) struct FontBadgeSnapshot {
+    pub(crate) badges: std::collections::HashMap<
+        &'static str,
+        (
+            crate::ui::motion::font_status::FontBadgeVisual,
+            String,
+            Option<String>,
+        ),
+    >,
+    pub(crate) active_doc_font: String,
+    pub(crate) active_default_font: String,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct FontBadgeGlobal(pub(crate) FontBadgeSnapshot);
+impl Global for FontBadgeGlobal {}
 
 pub(crate) struct FontGroup {
     pub(crate) title: &'static str,
@@ -550,6 +612,14 @@ pub(crate) struct SubtitleStyleState {
     pub(crate) loaded_fonts: Vec<oneasr_core::subtitle::fonts::DiscoveredFont>,
     /// libass `fontsdir` 与「打开字体目录」共用这一处。
     pub(crate) fonts_dir: PathBuf,
+    /// 字幕样例预览的底图场景（亮场 / 暗场 / 混光）。
+    pub(crate) preview_backdrop: PreviewBackdrop,
+    /// 内置字体按需下载状态（键为 `BuiltinFontSpec.id`）。
+    pub(crate) font_downloads: std::collections::HashMap<&'static str, FontDownloadEntry>,
+    /// 下载完成后待在带 Window 上下文里热注册并回填的内置字体 id。
+    pub(crate) pending_font_reload: bool,
+    /// 用户点击未下载字体触发下载时记录，待完成自动应用；手动改选其他字体会清除对应目标。
+    pub(crate) pending_font_apply: Vec<(StyleEditTarget, &'static str)>,
     pub(crate) video: Option<LinkedVideo>,
     pub(crate) ffmpeg_path: Option<PathBuf>,
     pub(crate) caps: CapsState,
@@ -635,6 +705,10 @@ impl Default for SubtitleStyleState {
             system_fonts: Vec::new(),
             loaded_fonts: Vec::new(),
             fonts_dir: PathBuf::new(),
+            preview_backdrop: PreviewBackdrop::default(),
+            font_downloads: std::collections::HashMap::new(),
+            pending_font_reload: false,
+            pending_font_apply: Vec::new(),
             video: None,
             ffmpeg_path: None,
             caps: CapsState::Unknown,
@@ -1233,6 +1307,7 @@ impl OneAsrApp {
         self.subtitle_style.fonts_dir = fonts_dir;
         self.subtitle_style.loaded_fonts = loaded;
         self.subtitle_style.system_fonts = window.text_system().all_font_names();
+        self.sync_font_badges(cx);
         cx.notify();
     }
 
@@ -1800,16 +1875,348 @@ impl OneAsrApp {
         true
     }
 
+    pub(crate) fn font_badge_visual(
+        &self,
+        id: &'static str,
+        installed: bool,
+    ) -> crate::ui::motion::font_status::FontBadgeVisual {
+        use crate::ui::motion::font_status::FontBadgeVisual;
+        match self.subtitle_style.font_downloads.get(id).map(|e| &e.phase) {
+            Some(FontDownloadPhase::Downloading {
+                downloaded, total, ..
+            }) => {
+                if *total == 0 {
+                    FontBadgeVisual::Downloading {
+                        ratio: 0.0,
+                        indeterminate: true,
+                    }
+                } else {
+                    FontBadgeVisual::Downloading {
+                        ratio: (*downloaded as f64 / *total as f64).clamp(0.0, 1.0) as f32,
+                        indeterminate: false,
+                    }
+                }
+            }
+            Some(FontDownloadPhase::Completing {
+                started_at,
+                start_ratio,
+            }) => FontBadgeVisual::Completing {
+                started_at: *started_at,
+                start_ratio: *start_ratio,
+            },
+            Some(FontDownloadPhase::Failed { .. }) => FontBadgeVisual::Failed,
+            None if installed => FontBadgeVisual::Ready,
+            None => FontBadgeVisual::Missing,
+        }
+    }
+
+    pub(crate) fn font_badge_tooltip(&self, id: &'static str, installed: bool) -> String {
+        let lang = ui_lang();
+        match self.subtitle_style.font_downloads.get(id).map(|e| &e.phase) {
+            Some(FontDownloadPhase::Downloading {
+                downloaded, total, ..
+            }) => {
+                if *total == 0 {
+                    t(L::SE_FONT_CANCEL_TIP).to_owned()
+                } else {
+                    let pct = ((*downloaded as f64 / *total as f64) * 100.0)
+                        .round()
+                        .clamp(0.0, 100.0) as u32;
+                    crate::i18n::font_downloading_tip_in(lang, pct)
+                }
+            }
+            Some(FontDownloadPhase::Completing { .. }) => t(L::SE_FONT_READY_TIP).to_owned(),
+            Some(FontDownloadPhase::Failed { message }) => {
+                crate::i18n::font_retry_tip_in(lang, message)
+            }
+            None if installed => t(L::SE_FONT_READY_TIP).to_owned(),
+            None => t(L::SE_FONT_DOWNLOAD_TIP).to_owned(),
+        }
+    }
+
+    pub(crate) fn builtin_font_is_installed(&self, id: &'static str) -> bool {
+        let Some(spec) = oneasr_core::subtitle::fonts::builtin_by_id(id) else {
+            return false;
+        };
+        if self
+            .subtitle_style
+            .loaded_fonts
+            .iter()
+            .any(|font| font.builtin_id == Some(id))
+        {
+            return true;
+        }
+        let dir = if self.subtitle_style.fonts_dir.as_os_str().is_empty() {
+            oneasr_core::paths::fonts_dir()
+        } else {
+            self.subtitle_style.fonts_dir.clone()
+        };
+        oneasr_core::subtitle::fonts::builtin_font_installed(spec, &dir)
+    }
+
+    pub(crate) fn set_preview_backdrop(
+        &mut self,
+        backdrop: PreviewBackdrop,
+        cx: &mut Context<Self>,
+    ) {
+        if self.subtitle_style.preview_backdrop == backdrop {
+            return;
+        }
+        self.subtitle_style.preview_backdrop = backdrop;
+        cx.notify();
+    }
+
+    pub(crate) fn font_badge_snapshot(&self) -> FontBadgeSnapshot {
+        let mut badges = std::collections::HashMap::with_capacity(
+            oneasr_core::subtitle::fonts::BUILTIN_FONTS.len(),
+        );
+        for spec in oneasr_core::subtitle::fonts::BUILTIN_FONTS {
+            let installed = self.builtin_font_is_installed(spec.id);
+            let live_preview = installed.then(|| self.preview_font_family(spec.ass_family));
+            badges.insert(
+                spec.id,
+                (
+                    self.font_badge_visual(spec.id, installed),
+                    self.font_badge_tooltip(spec.id, installed),
+                    live_preview,
+                ),
+            );
+        }
+        FontBadgeSnapshot {
+            badges,
+            active_doc_font: self.subtitle_style.style.font_name.clone(),
+            active_default_font: self
+                .default_style_draft
+                .as_ref()
+                .map(|d| d.style.font_name.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn sync_font_badges(&self, cx: &mut App) {
+        cx.set_global(FontBadgeGlobal(self.font_badge_snapshot()));
+    }
+
+    pub(crate) fn start_builtin_font_download(
+        &mut self,
+        id: &'static str,
+        target: Option<StyleEditTarget>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = target {
+            self.subtitle_style
+                .pending_font_apply
+                .retain(|(t, _)| *t != target);
+            self.subtitle_style.pending_font_apply.push((target, id));
+        }
+        if matches!(
+            self.subtitle_style.font_downloads.get(id).map(|e| &e.phase),
+            Some(FontDownloadPhase::Downloading { .. })
+        ) {
+            return;
+        }
+        if self.builtin_font_is_installed(id) {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.subtitle_style.font_downloads.insert(
+            id,
+            FontDownloadEntry {
+                phase: FontDownloadPhase::Downloading {
+                    downloaded: 0,
+                    total: 0,
+                    cancel: Arc::clone(&cancel),
+                },
+                last_ratio: 0.0,
+            },
+        );
+        let data_root = oneasr_core::data_dir();
+        let fonts_dir = if self.subtitle_style.fonts_dir.as_os_str().is_empty() {
+            oneasr_core::paths::resolve_fonts_dir(font_app_root().as_deref(), &data_root)
+        } else {
+            self.subtitle_style.fonts_dir.clone()
+        };
+        self.subtitle_style.fonts_dir = fonts_dir.clone();
+        let licenses_dir = data_root.join("licenses");
+        let tx = self.tx.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let outcome = oneasr_core::subtitle::fonts::download_builtin_font(
+                    id,
+                    &fonts_dir,
+                    Some(&licenses_dir),
+                    &cancel,
+                    |downloaded, total| {
+                        let _ = tx.send(super::Msg::FontDownloadProgress {
+                            id,
+                            downloaded,
+                            total,
+                        });
+                    },
+                );
+                let _ = tx.send(super::Msg::FontDownloadDone { id, outcome });
+            })
+            .detach();
+        self.sync_font_badges(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_builtin_font_download(
+        &mut self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entry) = self.subtitle_style.font_downloads.get(id)
+            && let FontDownloadPhase::Downloading { cancel, .. } = &entry.phase
+        {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.subtitle_style
+            .pending_font_apply
+            .retain(|(_, fid)| *fid != id);
+        self.subtitle_style.font_downloads.remove(id);
+        self.sync_font_badges(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn on_font_download_progress(
+        &mut self,
+        id: &'static str,
+        downloaded: u64,
+        total: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entry) = self.subtitle_style.font_downloads.get_mut(id)
+            && let FontDownloadPhase::Downloading {
+                downloaded: d,
+                total: t,
+                ..
+            } = &mut entry.phase
+        {
+            *d = downloaded;
+            *t = total;
+            if total > 0 {
+                entry.last_ratio = (downloaded as f64 / total as f64).clamp(0.0, 1.0) as f32;
+            }
+            self.sync_font_badges(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn on_font_download_done(
+        &mut self,
+        id: &'static str,
+        outcome: oneasr_core::subtitle::fonts::FontDownloadOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        match outcome {
+            oneasr_core::subtitle::fonts::FontDownloadOutcome::Completed => {
+                let start_ratio = self
+                    .subtitle_style
+                    .font_downloads
+                    .get(id)
+                    .map(|e| e.last_ratio)
+                    .unwrap_or(0.0);
+                if cx.reduce_motion() {
+                    self.subtitle_style.font_downloads.remove(id);
+                } else {
+                    self.subtitle_style.font_downloads.insert(
+                        id,
+                        FontDownloadEntry {
+                            phase: FontDownloadPhase::Completing {
+                                started_at: Instant::now(),
+                                start_ratio,
+                            },
+                            last_ratio: 1.0,
+                        },
+                    );
+                }
+                self.subtitle_style.pending_font_reload = true;
+            }
+            oneasr_core::subtitle::fonts::FontDownloadOutcome::Cancelled => {
+                self.subtitle_style.font_downloads.remove(id);
+                self.subtitle_style
+                    .pending_font_apply
+                    .retain(|(_, fid)| *fid != id);
+            }
+            oneasr_core::subtitle::fonts::FontDownloadOutcome::Failed(message) => {
+                // 若用户主动取消并已移除了下载条目，忽略迟到的失败回报。
+                if matches!(
+                    self.subtitle_style.font_downloads.get(id).map(|e| &e.phase),
+                    Some(FontDownloadPhase::Downloading { .. })
+                ) {
+                    self.subtitle_style.font_downloads.insert(
+                        id,
+                        FontDownloadEntry {
+                            phase: FontDownloadPhase::Failed { message },
+                            last_ratio: 0.0,
+                        },
+                    );
+                }
+                self.subtitle_style
+                    .pending_font_apply
+                    .retain(|(_, fid)| *fid != id);
+            }
+        }
+        self.sync_font_badges(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn flush_pending_font_reload(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.subtitle_style.pending_font_reload {
+            return;
+        }
+        self.subtitle_style.pending_font_reload = false;
+        self.refresh_subtitle_fonts(window, cx);
+        let pending = std::mem::take(&mut self.subtitle_style.pending_font_apply);
+        for (target, id) in pending {
+            let Some(spec) = oneasr_core::subtitle::fonts::builtin_by_id(id) else {
+                continue;
+            };
+            if !self.builtin_font_is_installed(id) {
+                self.subtitle_style.pending_font_apply.push((target, id));
+                continue;
+            }
+            match target {
+                StyleEditTarget::Document => {
+                    self.mutate_style(|style| style.font_name = spec.ass_family.to_owned());
+                    self.sync_style_controls(window, cx);
+                }
+                StyleEditTarget::DefaultPreset => {
+                    self.mutate_default_style(|style| style.font_name = spec.ass_family.to_owned());
+                    if let Some(draft) = self.default_style_draft.as_ref() {
+                        Self::write_style_controls_entities(
+                            &draft.controls,
+                            &draft.style,
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            }
+        }
+        self.sync_font_badges(cx);
+        cx.notify();
+    }
+
     pub(crate) fn set_default_style_font(
         &mut self,
         name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.subtitle_style
+            .pending_font_apply
+            .retain(|(t, _)| *t != StyleEditTarget::DefaultPreset);
         self.mutate_default_style(|style| style.font_name = name);
         if let Some(draft) = self.default_style_draft.as_ref() {
             Self::write_style_controls_entities(&draft.controls, &draft.style, window, cx);
         }
+        self.sync_font_badges(cx);
         cx.notify();
     }
 
@@ -2081,50 +2488,88 @@ impl OneAsrApp {
         }
 
         let mut builtin: Vec<(u8, usize, FontGroupEntry)> = Vec::new();
+        for (ord, spec) in oneasr_core::subtitle::fonts::BUILTIN_FONTS
+            .iter()
+            .enumerate()
+        {
+            taken.insert(spec.ass_family.to_ascii_lowercase());
+            taken.insert(spec.typographic_family.to_ascii_lowercase());
+            let loaded_hit = state
+                .loaded_fonts
+                .iter()
+                .find(|font| font.builtin_id == Some(spec.id));
+            let installed = loaded_hit.is_some()
+                || (!state.fonts_dir.as_os_str().is_empty()
+                    && oneasr_core::subtitle::fonts::builtin_font_installed(
+                        spec,
+                        &state.fonts_dir,
+                    ));
+            let mut parts = vec![
+                spec.ass_family.to_owned(),
+                spec.typographic_family.to_owned(),
+                spec.file_name.to_owned(),
+                spec.en_name.to_owned(),
+                spec.zh_name.to_owned(),
+            ];
+            let languages = if matches!(ui_lang(), UiLang::Zh) {
+                spec.lang_tag_zh
+            } else {
+                spec.lang_tag_en
+            };
+            parts.push(languages.to_owned());
+            if let Some(font) = loaded_hit {
+                parts.extend(font.preview_candidates.iter().cloned());
+            }
+            let Some(score) = font_match_score(needle, &parts) else {
+                continue;
+            };
+            let label = if matches!(ui_lang(), UiLang::Zh) {
+                spec.zh_name.to_owned()
+            } else {
+                spec.en_name.to_owned()
+            };
+            let preview = installed.then(|| (self.preview_font_family(spec.ass_family), languages));
+            let candidates = loaded_hit
+                .map(|f| f.preview_candidates.as_slice())
+                .unwrap_or(&[]);
+            let checked = font_is_current(current, spec.ass_family, candidates)
+                || current.eq_ignore_ascii_case(spec.typographic_family);
+            builtin.push((
+                score,
+                ord,
+                FontGroupEntry {
+                    label,
+                    family: spec.ass_family.to_owned(),
+                    preview,
+                    builtin: Some((spec.id, languages, installed)),
+                    checked,
+                },
+            ));
+        }
+
         let mut custom: Vec<(u8, usize, FontGroupEntry)> = Vec::new();
         for (ord, font) in state.loaded_fonts.iter().enumerate() {
+            if font.builtin_id.is_some() {
+                continue;
+            }
             let mut parts = vec![font.ass_family.clone(), font.file_name.clone()];
             parts.extend(font.preview_candidates.iter().cloned());
-            let mut preview = None;
-            let label = if let Some(spec) = font
-                .builtin_id
-                .and_then(oneasr_core::subtitle::fonts::builtin_by_id)
-            {
-                let friendly = if matches!(ui_lang(), UiLang::Zh) {
-                    spec.zh_name
-                } else {
-                    spec.en_name
-                };
-                let languages = if matches!(ui_lang(), UiLang::Zh) {
-                    spec.lang_tag_zh
-                } else {
-                    spec.lang_tag_en
-                };
-                preview = Some((self.preview_font_family(&font.ass_family), languages));
-                parts.push(languages.to_owned());
-                parts.push(spec.en_name.to_string());
-                parts.push(spec.zh_name.to_string());
-                friendly.to_string()
-            } else {
-                font.preview_candidates
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| font.ass_family.clone())
-            };
+            let label = font
+                .preview_candidates
+                .first()
+                .cloned()
+                .unwrap_or_else(|| font.ass_family.clone());
             let Some(score) = font_match_score(needle, &parts) else {
                 continue;
             };
             let entry = FontGroupEntry {
                 label,
                 family: font.ass_family.clone(),
-                preview,
+                preview: None,
+                builtin: None,
                 checked: font_is_current(current, &font.ass_family, &font.preview_candidates),
             };
-            if font.builtin_id.is_some() {
-                builtin.push((score, ord, entry));
-            } else {
-                custom.push((score, ord, entry));
-            }
+            custom.push((score, ord, entry));
         }
         let mut system: Vec<(u8, usize, FontGroupEntry)> = Vec::new();
         for (ord, name) in state.system_fonts.iter().enumerate() {
@@ -2142,6 +2587,7 @@ impl OneAsrApp {
                     label: name.clone(),
                     family: name.clone(),
                     preview: None,
+                    builtin: None,
                     checked,
                 },
             ));
@@ -2288,12 +2734,16 @@ impl OneAsrApp {
             let groups = self.font_groups_for(&needle);
             font_flat_entries(&groups)
                 .get(ix)
-                .map(|entry| entry.family.clone())
+                .map(|entry| (entry.family.clone(), entry.builtin))
         } else {
             None
         };
+        if let Some((_, Some((font_id, _, false)))) = picked {
+            self.start_builtin_font_download(font_id, Some(StyleEditTarget::Document), cx);
+            return;
+        }
         self.subtitle_style.font_suggest.close();
-        self.set_style_font(picked.unwrap_or(fallback), window, cx);
+        self.set_style_font(picked.map(|(f, _)| f).unwrap_or(fallback), window, cx);
     }
 
     pub(crate) fn set_style_font(
@@ -2302,9 +2752,13 @@ impl OneAsrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.subtitle_style
+            .pending_font_apply
+            .retain(|(t, _)| *t != StyleEditTarget::Document);
         self.subtitle_style.font_suggest.close();
         self.mutate_style(|style| style.font_name = name);
         self.sync_style_controls(window, cx);
+        self.sync_font_badges(cx);
         cx.notify();
     }
 
@@ -4477,6 +4931,7 @@ mod tests {
             label: label.into(),
             family: label.into(),
             preview: None,
+            builtin: None,
             checked: false,
         };
         let groups = [
