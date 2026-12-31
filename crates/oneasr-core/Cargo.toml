@@ -36,13 +36,13 @@ punkt = { git = "https://github.com/eclipse005/rust-punkt.git", rev = "ca9187276
 # 需要重新解析锁文件的时候（新 clone、CI 缓存未命中、`cargo update -p ...`）
 # 取默认分支当时的最新提交 —— 同样一份源码能构建出两套不同的引擎代码，
 # 出了问题也无法复现。rev 钉死在一次提交上，不跟默认分支漂。
-qwen3-asr-wgpu = { git = "https://github.com/eclipse005/qwen3-asr-wgpu.git", rev = "9ffd49c06c8a4accdc9a9b36187d3fda2ff528e0" }
-qwen3-aligner-wgpu = { git = "https://github.com/eclipse005/qwen3-aligner-wgpu.git", rev = "01ccbbc4d6d523ced5caabf2f79b9a79cbd0fe72" }
+qwen3-asr-wgpu = { git = "https://github.com/eclipse005/qwen3-asr-wgpu.git", rev = "70791f5a2ec6d6399cb6d86e5670ed4a65c5c183" }
+qwen3-aligner-wgpu = { git = "https://github.com/eclipse005/qwen3-aligner-wgpu.git", rev = "53cf9b8dc1ef34b182df0d2613b8989d40996815" }
 # CTC 强制对齐（omniASR-CTC-300M-v2），与 Qwen 对齐器并存可选。
 # `AlignOutput::words` 已是成品对齐单元
 # （CJK 逐字、空格语言逐词），上层不再自己做分组。
 ctc-forced-aligner-wgpu = { git = "https://github.com/eclipse005/ctc-forced-aligner-wgpu.git", rev = "427a93397ab4f726191d59288e164caf05678946" }
-fireredvad = { git = "https://github.com/eclipse005/FireRedVad.git", rev = "fd3de43fb44389a757dae7a12fcb66835de53846" }
+fireredvad = { git = "https://github.com/eclipse005/FireRedVad.git", rev = "4bf6fb9ef71399d1a46dedd5ad33454e827df0ae" }
 # 热词的第一趟粗转（SenseVoiceSmall，wgpu）。只服务「先粗转再召回」，不参与
 # 正式转写；钉 rev 不跟默认分支漂。
 sensevoice-small-wgpu = { git = "https://github.com/eclipse005/sensevoice-small-wgpu.git", rev = "6423916d690395948888fe5a8a8b652aac038b85" }
@@ -52,7 +52,7 @@ fluid-speech-pro-wgpu = { git = "https://github.com/eclipse005/fluid-speech-pro-
 # Cohere Transcribe 2.0（nano 450M / 2B）：官方 safetensors 直接读，14 语种 + 自动检测，
 # 自带 10ms 词级时间轴，还能独立做强制对齐。与 Qwen / Fluid 并列的第三种 ASR 架构，
 # 不是它们的替代：由 `AdapterKind::CohereTranscribe` 分派。钉 rev 不跟默认分支漂。
-cohere-transcribe-wgpu = { git = "https://github.com/eclipse005/cohere-transcribe-wgpu.git", rev = "8e6ca0052e56ab3f1625ccd63b76fb0cc742a9bb" }
+cohere-transcribe-wgpu = { git = "https://github.com/eclipse005/cohere-transcribe-wgpu.git", rev = "062e91d4cc581a4ee313987e88c8793e62f01703" }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
 
 [[bin]]

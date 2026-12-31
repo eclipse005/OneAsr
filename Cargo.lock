@@ -797,6 +797,15 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bit-set"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
+dependencies = [
+ "bit-vec 0.8.0",
+]
+
+[[package]]
+name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09ec2f926cc3060f09db9ebc5b52823d85268d24bb917e472c0c4bea35780a7d"
@@ -812,6 +821,12 @@ checksum = "56d87354e4229f54a44f7bf2435906a4656dba36026ab6eaca629a2c436a691c"
 dependencies = [
  "bit-vec 0.10.2",
 ]
+
+[[package]]
+name = "bit-vec"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
 
 [[package]]
 name = "bit-vec"
@@ -1291,7 +1306,7 @@ dependencies = [
 [[package]]
 name = "cohere-transcribe-wgpu"
 version = "0.1.0"
-source = "git+https://github.com/eclipse005/cohere-transcribe-wgpu.git?rev=8e6ca0052e56ab3f1625ccd63b76fb0cc742a9bb#8e6ca0052e56ab3f1625ccd63b76fb0cc742a9bb"
+source = "git+https://github.com/eclipse005/cohere-transcribe-wgpu.git?rev=062e91d4cc581a4ee313987e88c8793e62f01703#062e91d4cc581a4ee313987e88c8793e62f01703"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -1303,7 +1318,6 @@ dependencies = [
  "memmap2",
  "pollster 0.4.0",
  "rayon",
- "rubato",
  "rustfft",
  "safetensors",
  "serde",
@@ -1349,18 +1363,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
 dependencies = [
  "crossbeam-utils",
-]
-
-[[package]]
-name = "console"
-version = "0.16.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd750a4de70c5061be919fd94fc5a79d6edb134ca5c1b18e0826c8de9e4f72f3"
-dependencies = [
- "encode_unicode",
- "libc",
- "unicode-width",
- "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -2059,12 +2061,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "encode_unicode"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34aa73646ffb006b8f5147f3dc182bd4bcb190227ce861fc4a4844bf8e3cb2c0"
-
-[[package]]
 name = "encoding_rs"
 version = "0.8.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2219,9 +2215,6 @@ dependencies = [
 [[package]]
 name = "esaxx-rs"
 version = "0.1.10"
-dependencies = [
- "cc",
-]
 
 [[package]]
 name = "etagere"
@@ -2294,6 +2287,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
+name = "fancy-regex"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e24cb5a94bcae1e5408b0effca5cd7172ea3c5755049c5f3af4cd283a165298"
+dependencies = [
+ "bit-set 0.8.0",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2363,7 +2367,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 [[package]]
 name = "fireredvad"
 version = "1.0.0"
-source = "git+https://github.com/eclipse005/FireRedVad.git?rev=fd3de43fb44389a757dae7a12fcb66835de53846#fd3de43fb44389a757dae7a12fcb66835de53846"
+source = "git+https://github.com/eclipse005/FireRedVad.git?rev=4bf6fb9ef71399d1a46dedd5ad33454e827df0ae#4bf6fb9ef71399d1a46dedd5ad33454e827df0ae"
 dependencies = [
  "anyhow",
  "clap",
@@ -2374,7 +2378,6 @@ dependencies = [
  "num-traits",
  "rayon",
  "realfft",
- "rubato",
  "serde",
  "serde_json",
 ]
@@ -4538,19 +4541,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "indicatif"
-version = "0.18.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9433806cd6b4ec1aba79c021c7e4c58fb4c3b9977c085062e611ac929998fb0c"
-dependencies = [
- "console",
- "portable-atomic",
- "unicode-width",
- "unit-prefix",
- "web-time",
-]
-
-[[package]]
 name = "inotify"
 version = "0.11.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6302,28 +6292,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "onig"
-version = "6.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0cc3cbf698f9438986c11a880c90a6d04b9de27575afd28bbf45b154b6c709e2"
-dependencies = [
- "bitflags 2.13.2",
- "libc",
- "once_cell",
- "onig_sys",
-]
-
-[[package]]
-name = "onig_sys"
-version = "69.9.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e68317604e77e53b85896388e1a803c1d21b74c899ec9e5e1112db90735edd7"
-dependencies = [
- "cc",
- "pkg-config",
-]
-
-[[package]]
 name = "oo7"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7217,12 +7185,11 @@ dependencies = [
 [[package]]
 name = "qwen3-aligner-wgpu"
 version = "0.1.1"
-source = "git+https://github.com/eclipse005/qwen3-aligner-wgpu.git?rev=01ccbbc4d6d523ced5caabf2f79b9a79cbd0fe72#01ccbbc4d6d523ced5caabf2f79b9a79cbd0fe72"
+source = "git+https://github.com/eclipse005/qwen3-aligner-wgpu.git?rev=53cf9b8dc1ef34b182df0d2613b8989d40996815#53cf9b8dc1ef34b182df0d2613b8989d40996815"
 dependencies = [
  "anyhow",
  "bytemuck",
  "bytes",
- "cmake",
  "gemm",
  "half",
  "hound",
@@ -7244,12 +7211,11 @@ dependencies = [
 [[package]]
 name = "qwen3-asr-wgpu"
 version = "0.3.1"
-source = "git+https://github.com/eclipse005/qwen3-asr-wgpu.git?rev=9ffd49c06c8a4accdc9a9b36187d3fda2ff528e0#9ffd49c06c8a4accdc9a9b36187d3fda2ff528e0"
+source = "git+https://github.com/eclipse005/qwen3-asr-wgpu.git?rev=70791f5a2ec6d6399cb6d86e5670ed4a65c5c183#70791f5a2ec6d6399cb6d86e5670ed4a65c5c183"
 dependencies = [
  "anyhow",
  "bytemuck",
  "bytes",
- "cmake",
  "gemm",
  "half",
  "hound",
@@ -7868,18 +7834,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
 dependencies = [
  "memchr",
-]
-
-[[package]]
-name = "rubato"
-version = "0.16.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5258099699851cfd0082aeb645feb9c084d9a5e1f1b8d5372086b989fc5e56a1"
-dependencies = [
- "num-complex",
- "num-integer",
- "num-traits",
- "realfft",
 ]
 
 [[package]]
@@ -9197,13 +9151,12 @@ dependencies = [
  "dary_heap",
  "derive_builder",
  "esaxx-rs",
+ "fancy-regex",
  "getrandom 0.3.4",
- "indicatif",
  "itertools 0.14.0",
  "log",
  "macro_rules_attribute",
  "monostate",
- "onig",
  "paste",
  "rand 0.9.5",
  "rayon",
@@ -9622,12 +9575,6 @@ name = "unicode_categories"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39ec24b3121d976906ece63c9daad25b85969647682eee313cb5779fdd69e14e"
-
-[[package]]
-name = "unit-prefix"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
 
 [[package]]
 name = "untrusted"
