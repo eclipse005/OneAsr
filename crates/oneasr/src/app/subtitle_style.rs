@@ -214,6 +214,7 @@ pub(crate) struct BurnRun {
     pub(crate) phase: BurnPhase,
     pub(crate) encoder: Option<BurnEncoder>,
     pub(crate) samples: Vec<(Instant, f32)>,
+    eta_throttle: crate::ui::motion::rolling::RemainingThrottle,
 }
 
 impl BurnRun {
@@ -226,7 +227,23 @@ impl BurnRun {
             phase: BurnPhase::Encoding,
             encoder: None,
             samples: Vec::new(),
+            eta_throttle: crate::ui::motion::rolling::RemainingThrottle::default(),
         }
+    }
+
+    /// 压制 ETA 的节流视图：检查器进度区与全局底栏共用同一来源状态。
+    pub(crate) fn eta_view(
+        &self,
+        lang: oneasr_core::i18n::UiLang,
+    ) -> crate::ui::motion::rolling::RemainingDecision {
+        let job = format!("burn-{}", self.job_id);
+        self.eta_throttle.update(
+            &job,
+            crate::i18n::burn_stage_key(self.phase),
+            self.eta(),
+            lang,
+            Instant::now(),
+        )
     }
 
     pub(crate) fn apply_progress(&mut self, progress: BurnProgress, now: Instant) {
@@ -3993,11 +4010,26 @@ impl OneAsrApp {
         {
             return;
         }
+        let cancel_requested = self
+            .subtitle_style
+            .burn
+            .as_ref()
+            .is_some_and(|run| run.cancel.load(Ordering::Relaxed));
         self.subtitle_style.burn = None;
         match result {
+            // 只有确认完成且本次未被请求取消的成功收尾才给「打开所在文件夹」；
+            // 取消、失败与迟到的旧 job 回调一律不带打开目录入口。
+            Ok(outcome) if !cancel_requested => {
+                // 优先取发布产出的实际路径（`Manual` 下与请求路径一致），为空时退回请求路径。
+                let actual = if outcome.output_path.as_os_str().is_empty() {
+                    output
+                } else {
+                    outcome.output_path
+                };
+                self.notice = Some(Notice::ok_open_folder(t(L::SE_BURN_DONE), actual));
+            }
             Ok(_) => {
-                let _ = output;
-                self.notice = Some(Notice::ok(t(L::SE_BURN_DONE)));
+                self.notice = Some(Notice::info(t(L::SE_BURN_CANCELLED)));
             }
             Err(msg) if msg == "cancelled" => {
                 self.notice = Some(Notice::info(t(L::SE_BURN_CANCELLED)));
@@ -4007,6 +4039,16 @@ impl OneAsrApp {
                 self.notice = Some(Notice::error(code).with_detail(msg));
             }
         }
+        cx.notify();
+    }
+
+    /// 全局底栏压制进度入口点击：回到字幕编辑页、展开样式检查器并滚到压制进度区。
+    pub(crate) fn jump_to_burn_progress(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_screen(crate::ui::Screen::SubtitleEdit, window, cx);
+        if !self.subtitle_style.inspector_open {
+            self.toggle_style_inspector(window, cx);
+        }
+        self.subtitle_style.scroll.scroll_to_bottom();
         cx.notify();
     }
 

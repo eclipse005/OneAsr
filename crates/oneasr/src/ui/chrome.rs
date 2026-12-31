@@ -13,7 +13,7 @@ use oneasr_core::ModelId;
 
 use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink, motion};
-use crate::i18n::{L, t};
+use crate::i18n::{self, L, t};
 use crate::ui::btn;
 use oneasr_core::i18n::{UiLang, ui_lang};
 
@@ -680,10 +680,9 @@ pub fn status_bar(window: &mut Window, app: &OneAsrApp, cx: &mut Context<OneAsrA
         return subtitle_status_bar(window, app, cx);
     }
     let ink = ink(cx);
-    let compact = matches!(
-        layout::Width::from_px(f32::from(window.viewport_size().width)),
-        layout::Width::Compact
-    );
+    let width_kind = layout::Width::from_px(f32::from(window.viewport_size().width));
+    let compact = matches!(width_kind, layout::Width::Compact);
+    let detail_shows_progress = crate::ui::queue::detail_shows_main_progress(app, width_kind);
     let mut bar = fixed_status_bar().left(engines(app, &ink, compact, window, cx));
 
     let last_message =
@@ -694,41 +693,60 @@ pub fn status_bar(window: &mut Window, app: &OneAsrApp, cx: &mut Context<OneAsrA
         });
 
     let running = app.batch_progress();
+    let job_key = app.progress_job_key();
     let running_progress: Option<AnyElement> = running.map(|(current, total)| {
+        let lang = app.ui_lang();
         let running_text = crate::i18n::status_running(current, total);
-        let fraction = app.progress_fraction().map(|part| {
-            let completed = current.saturating_sub(1);
-            let safe_total = total.max(1) as f32;
-            ((completed as f32 + part) / safe_total).clamp(0.0, 1.0)
-        });
-        let text: AnyElement = match app.remaining_estimate() {
-            Some(remaining) => {
-                let remaining_text = crate::i18n::remaining(remaining);
-                div()
-                    .flex()
-                    .items_center()
-                    .whitespace_nowrap()
-                    .child(format!("{running_text} · "))
-                    .child(crate::ui::motion::rolling::rolling_digits(
-                        "status-remaining",
-                        &remaining_text,
-                        window,
-                        cx,
-                    ))
-                    .into_any_element()
-            }
+        // 底栏展示当前阶段 + 全局批次信息；阶段比例不可测时进度条同样走原生 loading。
+        let stage_label = app
+            .progress()
+            .unwrap_or_else(|| t(L::TASK_RUNNING).to_owned());
+        let base_text = format!("{running_text} · {stage_label}");
+        let decision = app.remaining_display(lang);
+        let eta_el = crate::ui::motion::rolling::remaining_rolling(
+            "status-remaining",
+            &decision,
+            window,
+            cx,
+        );
+        let full_text = decision
+            .text
+            .as_ref()
+            .map(|eta| format!("{base_text} · {eta}"))
+            .unwrap_or_else(|| base_text.clone());
+        let text: AnyElement = match eta_el {
+            Some(el) => div()
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .child(format!("{base_text} · "))
+                .child(el)
+                .into_any_element(),
             None => div()
                 .whitespace_nowrap()
-                .child(running_text.clone())
+                .child(base_text.clone())
                 .into_any_element(),
         };
+        // 底栏条是全局批次口径：阶段可测且有累计比例时给确定批次比例，否则 loading。
+        let fraction = app
+            .main_progress_fraction()
+            .and_then(|_| app.progress_fraction())
+            .map(|part| {
+                let completed = current.saturating_sub(1);
+                let safe_total = total.max(1) as f32;
+                ((completed as f32 + part) / safe_total).clamp(0.0, 1.0)
+            });
+        let bar_w = if detail_shows_progress { 64.0 } else { 96.0 };
         let mut progress = Progress::new("status-run-progress")
-            .w(px(96.))
-            .accessibility_label(running_text.clone());
+            .w(px(bar_w))
+            .accessibility_label(base_text.clone());
+        // 详情已展示该任务主进度时降低底栏重复进度条的视觉权重（不移除运行信息）。
+        progress = progress.opacity(if detail_shows_progress { 0.45 } else { 1.0 });
         progress = match fraction {
             Some(value) => progress.value(crate::design::motion::fraction_percent(value)),
             None => progress.loading(true),
         };
+        let bar_scope = format!("status-run-progress-scope-{job_key}");
         div()
             .id("status-run")
             .test_support()
@@ -738,8 +756,13 @@ pub fn status_bar(window: &mut Window, app: &OneAsrApp, cx: &mut Context<OneAsrA
             .min_w_0()
             .overflow_hidden()
             .role(Role::Status)
-            .aria_label(running_text)
-            .child(progress)
+            .aria_label(full_text)
+            .child(
+                div()
+                    .id(ElementId::Name(bar_scope.into()))
+                    .flex_shrink_0()
+                    .child(progress),
+            )
             .child(
                 div()
                     .min_w_0()
@@ -751,6 +774,8 @@ pub fn status_bar(window: &mut Window, app: &OneAsrApp, cx: &mut Context<OneAsrA
             )
             .into_any_element()
     });
+    let burn_entry = burn_progress_entry(app, window, cx);
+    let has_burn = burn_entry.is_some();
 
     let undo = app.undo_live();
 
@@ -772,6 +797,7 @@ pub fn status_bar(window: &mut Window, app: &OneAsrApp, cx: &mut Context<OneAsrA
             icon: None,
             undo: true,
             go_unsaved: false,
+            open_folder: None,
             anim: "status-undo".to_owned(),
             detail: None,
             text: match state.kind {
@@ -797,8 +823,9 @@ pub fn status_bar(window: &mut Window, app: &OneAsrApp, cx: &mut Context<OneAsrA
             },
             undo: false,
             go_unsaved: notice.action == Some(NoticeAction::GoUnsaved),
+            open_folder: notice.open_folder_path(),
             anim: notice_anim_id(notice),
-            detail: notice.detail.clone(),
+            detail: notice.detail.as_deref().map(str::to_owned),
         })
     };
 
@@ -908,7 +935,7 @@ pub fn status_bar(window: &mut Window, app: &OneAsrApp, cx: &mut Context<OneAsrA
         // 右侧槽不能把左侧引擎芯片饿死：宽度跟着窗口收，最小宽度下
         // （WINDOW_MIN_W = 880）仍给芯片留出可读的一段。
         let viewport_w = f32::from(window.viewport_size().width);
-        let max_w = if running.is_some() && compact {
+        let max_w = if (running.is_some() || has_burn) && compact {
             (viewport_w * 0.24).clamp(160.0, 240.0)
         } else {
             (viewport_w * 0.32).clamp(160.0, 360.0)
@@ -925,6 +952,9 @@ pub fn status_bar(window: &mut Window, app: &OneAsrApp, cx: &mut Context<OneAsrA
 
     if let Some(progress) = running_progress {
         bar = bar.child(progress);
+    }
+    if let Some(entry) = burn_entry {
+        bar = bar.child(entry);
     }
     if !running_only {
         bar = bar.right(
@@ -1020,7 +1050,8 @@ fn subtitle_status_bar(
             NoticeKind::Error => ink.danger,
             NoticeKind::Info => ink.muted,
         };
-        div()
+        let open_folder = notice.open_folder_path();
+        let base = div()
             .id("status-message")
             .test_support()
             .role(Role::Status)
@@ -1028,13 +1059,31 @@ fn subtitle_status_bar(
             .accessibility_id("status-bar")
             .min_w_0()
             .max_w(px(360.))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
             .text_size(px(fs::META))
-            .text_color(tone)
-            .child(notice.message(lang))
-            .into_any_element()
+            .text_color(tone);
+        match open_folder {
+            Some(path) => base
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(notice.message(lang)),
+                )
+                .child(open_folder_button(path, lang, cx))
+                .into_any_element(),
+            None => base
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(notice.message(lang))
+                .into_any_element(),
+        }
     });
     let dirty = app.subtitle_dirty();
     let dirty_only_here = app.only_current_subtitle_dirty();
@@ -1057,10 +1106,87 @@ fn subtitle_status_bar(
             ))
         })
         .when_some(message, |row, msg| row.child(msg));
-    let _ = window;
-    fixed_status_bar()
-        .left(left)
-        .right(right)
+    let mut bar = fixed_status_bar().left(left);
+    if let Some(entry) = burn_progress_entry(app, window, cx) {
+        bar = bar.child(entry);
+    }
+    bar.right(right).into_any_element()
+}
+
+/// 普通底栏与字幕编辑底栏共用的全局压制进度入口：显示压制百分比/ETA，
+/// 点击回到字幕编辑页、展开样式检查器并滚到压制进度区。
+fn burn_progress_entry(
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> Option<AnyElement> {
+    let run = app.style_state().burn.as_ref()?;
+    let ink = ink(cx);
+    let lang = app.ui_lang();
+    let label = i18n::burn_progress_text_in(run.phase, run.progress, lang);
+    let decision = run.eta_view(lang);
+    let eta_el = crate::ui::motion::rolling::remaining_rolling(
+        "status-burn-remaining",
+        &decision,
+        window,
+        cx,
+    );
+    let full_label = decision
+        .text
+        .as_ref()
+        .map(|eta| format!("{label} · {eta}"))
+        .unwrap_or_else(|| label.clone());
+    Some(
+        div()
+            .id("status-burn-progress")
+            .test_support()
+            .role(Role::Button)
+            .aria_label(full_label)
+            .h(px(size::CONTROL_ROW))
+            .px(px(space::S2))
+            .flex_shrink_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(space::S1))
+            .rounded(px(radius::CONTROL))
+            .bg(ink.accent_soft)
+            .text_color(ink.accent_fg)
+            .text_size(px(fs::META))
+            .font_features(crate::design::tabular())
+            .cursor_pointer()
+            .hover(|s| s.bg(ink.hover))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.jump_to_burn_progress(window, cx);
+            }))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(label),
+            )
+            .children(eta_el.map(|el| div().flex_shrink_0().child(el)))
+            .into_any_element(),
+    )
+}
+
+fn open_folder_button(
+    path: std::path::PathBuf,
+    lang: UiLang,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let label = L::TASK_OPEN_DIR.get(lang);
+    btn::ghost("status-notice-open-folder")
+        .xsmall()
+        .flex_shrink_0()
+        .icon(IconName::Folder)
+        .label(label)
+        .accessibility_label(label)
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.open_task_folder(&path, cx);
+        }))
         .into_any_element()
 }
 
@@ -1128,6 +1254,7 @@ struct StatusMessage {
     undo: bool,
     /// 这条提示是不是「有未保存的改动」那一类：是就长成可跳转的胶囊。
     go_unsaved: bool,
+    open_folder: Option<std::path::PathBuf>,
     /// 动画身份：同一条提示换一个身份才重新播入场动画。
     anim: String,
     /// 附带的错误/原因详情：状态栏放不下，挂到 tooltip 与可达名称里。
@@ -1211,6 +1338,9 @@ fn status_message_row(
         });
     }
     row = row.child(text);
+    if !exiting && let Some(path) = message.open_folder.clone() {
+        row = row.child(open_folder_button(path, lang, cx));
+    }
     row
 }
 

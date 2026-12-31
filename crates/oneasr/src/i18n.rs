@@ -142,6 +142,14 @@ pub mod L {
     pub const QUEUE_READY_TITLE: Str = Str::new("开始前检查", "Before you start");
     pub const QUEUE_MODEL_STACK: Str = Str::new("模型组合", "Model stack");
     pub const QUEUE_PROGRESS: Str = Str::new("进度", "Progress");
+    pub const MODEL_LOADING_HINT: Str = Str::new(
+        "正在加载模型，首次加载可能需要一些时间",
+        "Loading model; the first load may take a while",
+    );
+    pub const STAGE_INDETERMINATE_HINT: Str = Str::new(
+        "当前阶段进度暂不可精确测量",
+        "Progress is not measurable yet in this stage",
+    );
     pub const QUEUE_TIME: Str = Str::new("用时", "Time taken");
     pub const QUEUE_HOTWORDS: Str = Str::new("热词组", "Hotword group");
     pub const QUEUE_OUTPUT_FILE: Str = Str::new("输出文件", "Output file");
@@ -1938,30 +1946,35 @@ pub fn status_running(current: usize, total: usize) -> String {
     status_running_in(ui_lang(), current, total)
 }
 
-pub fn remaining_in(lang: UiLang, remaining: std::time::Duration) -> String {
+/// 剩余时间文案：0s（阶段收尾）返回 None，由界面只显示当前阶段，不提前宣布完成；
+/// 1–89s 按秒、>=90s 按分钟四舍五入（90s 恰是 1 与 2 分钟的中点）。
+pub fn remaining_in(lang: UiLang, remaining: std::time::Duration) -> Option<String> {
     let secs = remaining.as_secs();
-    match lang {
-        UiLang::Zh => {
-            if secs < 60 {
-                "剩余不到 1 分钟".to_owned()
-            } else {
-                let mins = (secs + 30) / 60;
-                format!("约 {mins} 分钟")
-            }
-        }
-        UiLang::En => {
-            if secs < 60 {
-                "under 1 min left".to_owned()
-            } else {
-                let mins = (secs + 30) / 60;
-                format!("about {mins} min left")
-            }
-        }
+    if secs == 0 {
+        return None;
     }
+    let text = if secs < 90 {
+        match lang {
+            UiLang::Zh => format!("剩余约 {secs} 秒"),
+            UiLang::En => format!("~{secs}s left"),
+        }
+    } else {
+        let mins = (secs + 30) / 60;
+        match lang {
+            UiLang::Zh => format!("剩余约 {mins} 分钟"),
+            UiLang::En => format!("~{mins} min left"),
+        }
+    };
+    Some(text)
 }
 
-pub fn remaining(remaining: std::time::Duration) -> String {
-    remaining_in(ui_lang(), remaining)
+/// 阶段进度暂不可测时的说明：加载模型阶段给出首载耗时提示，其余阶段说明尚不可测。
+pub(crate) fn indeterminate_hint_in(stage_key: &str, lang: UiLang) -> String {
+    if matches!(stage_key, "loading_asr" | "loading_aligner") {
+        L::MODEL_LOADING_HINT.get(lang).to_owned()
+    } else {
+        L::STAGE_INDETERMINATE_HINT.get(lang).to_owned()
+    }
 }
 
 pub fn update_current(version: &str) -> String {
@@ -2793,6 +2806,34 @@ pub fn se_burn_progress_label(pct: Option<u32>, lang: UiLang) -> String {
     match pct {
         Some(p) => format!("{} · {p}%", L::SE_BURN_RUNNING.get(lang)),
         None => L::SE_BURN_RUNNING.get(lang).to_owned(),
+    }
+}
+
+/// 压制阶段 key：作为 ETA 节流状态机 `(job, stage)` 键的 stage 分量。
+pub(crate) fn burn_stage_key(phase: oneasr_core::subtitle::burn::BurnPhase) -> &'static str {
+    use oneasr_core::subtitle::burn::BurnPhase;
+    match phase {
+        BurnPhase::Encoding => "encoding",
+        BurnPhase::RetryingCpu => "retrying_cpu",
+        BurnPhase::Saving => "saving",
+    }
+}
+
+/// 压制阶段短文案：检查器进度区与全局底栏共用同一口径（百分比封顶 99%，
+/// 回退 CPU / 保存阶段不显示假百分比）。
+pub(crate) fn burn_progress_text_in(
+    phase: oneasr_core::subtitle::burn::BurnPhase,
+    progress: Option<f32>,
+    lang: UiLang,
+) -> String {
+    use oneasr_core::subtitle::burn::BurnPhase;
+    let pct = progress
+        .filter(|_| phase == BurnPhase::Encoding)
+        .map(|f| (f.clamp(0.0, 0.99) * 100.0).floor() as u32);
+    match phase {
+        BurnPhase::RetryingCpu => L::SE_BURN_RETRYING_CPU.get(lang).to_owned(),
+        BurnPhase::Saving => L::SE_BURN_SAVING.get(lang).to_owned(),
+        BurnPhase::Encoding => se_burn_progress_label(pct, lang),
     }
 }
 
@@ -3682,28 +3723,29 @@ mod tests {
     }
 
     #[test]
-    fn remaining_time_formatter_is_bilingual_and_coarse() {
+    fn remaining_time_formatter_boundaries_are_bilingual() {
         use std::time::Duration;
-        assert_eq!(
-            remaining_in(UiLang::Zh, Duration::from_secs(35)),
-            "剩余不到 1 分钟"
-        );
-        assert_eq!(
-            remaining_in(UiLang::En, Duration::from_secs(35)),
-            "under 1 min left"
-        );
-        assert_eq!(
-            remaining_in(UiLang::Zh, Duration::from_secs(96)),
-            "约 2 分钟"
-        );
-        assert_eq!(
-            remaining_in(UiLang::En, Duration::from_secs(96)),
-            "about 2 min left"
-        );
-        assert_eq!(
-            remaining_in(UiLang::En, Duration::from_secs(60)),
-            "about 1 min left"
-        );
+        let cases = [
+            (0, None, None),
+            (1, Some("剩余约 1 秒"), Some("~1s left")),
+            (59, Some("剩余约 59 秒"), Some("~59s left")),
+            (60, Some("剩余约 60 秒"), Some("~60s left")),
+            (89, Some("剩余约 89 秒"), Some("~89s left")),
+            (90, Some("剩余约 2 分钟"), Some("~2 min left")),
+            (150, Some("剩余约 3 分钟"), Some("~3 min left")),
+        ];
+        for (secs, zh, en) in cases {
+            assert_eq!(
+                remaining_in(UiLang::Zh, Duration::from_secs(secs)).as_deref(),
+                zh,
+                "中文 {secs}s"
+            );
+            assert_eq!(
+                remaining_in(UiLang::En, Duration::from_secs(secs)).as_deref(),
+                en,
+                "英文 {secs}s"
+            );
+        }
     }
 
     #[test]

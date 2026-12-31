@@ -79,10 +79,12 @@ pub(crate) enum NoticeKind {
 }
 
 /// 通知自带的跳转动作：提示不只是说说，它还能把人带到该去的地方。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NoticeAction {
     /// 跳到还有未保存改动的那一处（设置 / 热词 / 文稿）。
     GoUnsaved,
+    /// 打开输出文件所在的文件夹（`Box<PathBuf>` 原样保存路径，配合 `detail` 装箱不撑大 `Notice`）。
+    OpenContainingFolder(Box<PathBuf>),
 }
 
 #[derive(Debug, Clone)]
@@ -92,7 +94,8 @@ pub(crate) struct Notice {
     pub(crate) at: Instant,
     sticky: bool,
     pub(crate) channel: Option<&'static str>,
-    pub(crate) detail: Option<String>,
+    /// 装箱使 `Notice` 保持原体积（`Result<_, Notice>` 有 `result_large_err` 门禁）。
+    pub(crate) detail: Option<Box<str>>,
     pub(crate) action: Option<NoticeAction>,
     reason: Option<String>,
 }
@@ -132,6 +135,23 @@ impl Notice {
         Self::build(NoticeKind::Ok, text, true, None)
     }
 
+    /// 带「打开所在文件夹」动作的成功通知：绑定本次成功的实际输出路径。
+    /// sticky 保留入口，避免 3 秒瞬时消退让用户来不及点。
+    pub(crate) fn ok_open_folder(text: impl Into<String>, output: PathBuf) -> Self {
+        let mut notice = Self::build(NoticeKind::Ok, text, true, None);
+        notice.action = Some(NoticeAction::OpenContainingFolder(Box::new(output)));
+        notice
+    }
+
+    /// 打开所在文件夹的目标路径：只有显式带该动作的通知才返回，
+    /// 失败通知即使有 `detail` 错误详情也不会误出打开入口。
+    pub(crate) fn open_folder_path(&self) -> Option<PathBuf> {
+        match &self.action {
+            Some(NoticeAction::OpenContainingFolder(path)) => Some(path.as_ref().clone()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn warn(text: impl Into<String>) -> Self {
         Self::build(NoticeKind::Warn, text, false, None)
     }
@@ -156,7 +176,7 @@ impl Notice {
     }
 
     pub(crate) fn with_detail(mut self, detail: impl Into<String>) -> Self {
-        self.detail = Some(detail.into());
+        self.detail = Some(detail.into().into_boxed_str());
         self
     }
 
@@ -168,7 +188,7 @@ impl Notice {
             at: Instant::now(),
             sticky: false,
             channel: None,
-            detail: Some(reason.clone()),
+            detail: Some(reason.clone().into_boxed_str()),
             action: None,
             reason: Some(reason),
         }
@@ -370,6 +390,9 @@ pub(crate) struct OneAsrApp {
     /// 测试里最近一次要打开的外部地址。生产构建不记这一项，直接拉起浏览器。
     #[cfg(test)]
     pub(crate) last_opened_url: Option<String>,
+    /// 测试里最近一次请求在文件管理器中定位的路径。生产构建直接调系统打开。
+    #[cfg(test)]
+    pub(crate) last_revealed_path: Option<PathBuf>,
     pub(crate) setup: Option<crate::ui::setup::SetupState>,
     pub(crate) picking: bool,
     #[cfg(test)]
@@ -616,6 +639,8 @@ impl OneAsrApp {
             titlebar_logo_pressed: false,
             #[cfg(test)]
             last_opened_url: None,
+            #[cfg(test)]
+            last_revealed_path: None,
             setup: in_setup
                 .then(|| crate::ui::setup::SetupState::from_settings(settings.current())),
             picking: false,
@@ -1109,7 +1134,14 @@ impl OneAsrApp {
                 }
             }
             AppCommand::RevealPath(path) => {
-                if let Err(err) = crate::shell::open_containing_folder(&path) {
+                // 测试里只记目标路径，不拉起系统文件管理器（同 OpenUrl 的处理）。
+                #[cfg(test)]
+                {
+                    self.last_revealed_path = Some(path.clone());
+                }
+                if !cfg!(test)
+                    && let Err(err) = crate::shell::open_containing_folder(&path)
+                {
                     self.notice = Some(Notice::error(err));
                 }
             }
@@ -1932,5 +1964,29 @@ mod tests {
         let shown = startup_blocked_notice(false, false, Err("model missing".into()));
         assert!(shown.as_ref().is_some_and(Notice::is_blocked));
         assert!(startup_blocked_notice(false, false, Ok(())).is_none());
+    }
+
+    #[test]
+    fn open_folder_action_keeps_exact_typed_path_and_small_notice() {
+        assert!(
+            std::mem::size_of::<Notice>() < 128,
+            "Notice 不能涨到触发 result_large_err 的尺寸"
+        );
+        let path = std::path::PathBuf::from("folder").join("actual output.mp4");
+        let notice = Notice::ok_open_folder("done", path.clone());
+        assert_eq!(notice.open_folder_path(), Some(path));
+        // 失败/普通通知即使带 detail 详情也不出打开目录动作。
+        let failed = Notice::error("boom").with_detail("/some/path.mp4");
+        assert_eq!(failed.open_folder_path(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_folder_action_preserves_non_utf8_path_bytes() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let raw = std::ffi::OsStr::from_bytes(b"out-\xff\xfe.mp4");
+        let path = std::path::PathBuf::from("/tmp").join(raw);
+        let notice = Notice::ok_open_folder("done", path.clone());
+        assert_eq!(notice.open_folder_path(), Some(path));
     }
 }

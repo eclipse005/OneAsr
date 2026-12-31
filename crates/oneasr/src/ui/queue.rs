@@ -627,7 +627,7 @@ fn detail_body(
                         .min_w_0()
                         .overflow_hidden()
                         .gap(px(space::S2))
-                        .child(status_tag(task, &status, cx))
+                        .child(status_tag(task, &status, "detail", window, cx))
                         .when(dismissible, |this| {
                             this.child(
                                 btn::icon("queue-detail-close", IconName::X, t(L::CLOSE))
@@ -803,6 +803,24 @@ fn running_detail_task(app: &OneAsrApp) -> Option<&Task> {
         })
 }
 
+/// 详情面板当前是否可见且展示了正在运行任务的主进度：
+/// 此时底栏重复的主进度条只降低视觉权重，不移除批次运行信息。
+pub(crate) fn detail_shows_main_progress(app: &OneAsrApp, width: layout::Width) -> bool {
+    // queue::render 在 Auto 视图无行时走 empty_state / matched_only_empty 早退，不挂详情。
+    if app.screen != crate::ui::Screen::Queue
+        || app.queue_view_indices(TaskPageKind::Auto).is_empty()
+        || app.selected_count_for(TaskPageKind::Auto) >= 2
+    {
+        return false;
+    }
+    match app.selected_task() {
+        // 宽屏详情栏或窄屏 narrow_detail_strip 在选中 Processing 行时都展示主进度。
+        Some(task) => task.status == TaskStatus::Processing,
+        // 未选中时只有宽屏右栏 running_detail_body 展示运行任务进度。
+        None => width.is_wide() && running_detail_task(app).is_some(),
+    }
+}
+
 /// 阶段文案 + ETA 与进度条：选中详情与无选中只读进度共用同一构建。
 fn progress_kv_and_bar(
     app: &OneAsrApp,
@@ -810,48 +828,67 @@ fn progress_kv_and_bar(
     ink: &Ink,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
-) -> (Div, Progress) {
+) -> (Div, AnyElement) {
     let label = app
         .progress()
         .unwrap_or_else(|| t(L::TASK_RUNNING).to_owned());
-    let fraction = app.progress_fraction();
+    // 详情主进度只看当前阶段是否可测：loading_asr 等 within=None 阶段返回 None，
+    // 触发原生 Progress.loading(true)；有比例后传原始目标由 Progress 唯一一次补间。
+    let fraction = app.main_progress_fraction();
     let progress_label = label.clone();
-    let kv = crate::ui::kv_section(
-        t(L::QUEUE_PROGRESS),
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(space::S2))
-            .child(
-                div()
-                    .id("queue-detail-stage-label")
-                    .test_support()
-                    .aria_label(progress_label.clone())
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(fs::BODY))
-                    .text_color(ink.fg)
-                    .child(progress_label),
-            )
-            .children(app.remaining_estimate().map(|remaining| {
-                let text = crate::i18n::remaining(remaining);
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(fs::META))
-                    .text_color(ink.muted)
-                    .font_features(crate::design::tabular())
-                    .child(crate::ui::motion::rolling::rolling_digits(
-                        "queue-detail-remaining",
-                        &text,
-                        window,
-                        cx,
-                    ))
-            })),
-        ink,
+    let lang = app.ui_lang();
+    let decision = app.remaining_display(lang);
+    let eta_el = crate::ui::motion::rolling::remaining_rolling(
+        "queue-detail-remaining",
+        &decision,
+        window,
+        cx,
     );
+    let stage_row = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(space::S2))
+        .child(
+            div()
+                .id("queue-detail-stage-label")
+                .test_support()
+                .aria_label(progress_label.clone())
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(fs::BODY))
+                .text_color(ink.fg)
+                .child(progress_label),
+        )
+        .children(eta_el.map(|el| {
+            div()
+                .flex_shrink_0()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .font_features(crate::design::tabular())
+                .child(el)
+        }));
+    let body = div().flex().flex_col().gap(px(space::S1)).child(stage_row);
+    let body = if fraction.is_none() {
+        let hint = i18n::indeterminate_hint_in(app.progress_stage_key(), lang);
+        body.child(
+            div()
+                .id("queue-detail-loading-hint")
+                .test_support()
+                .aria_label(hint.clone())
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(hint),
+        )
+    } else {
+        body
+    };
+    let kv = crate::ui::kv_section(t(L::QUEUE_PROGRESS), body, ink);
+    let job_scope = format!("queue-detail-progress-scope-{}", app.progress_job_key());
+    // 以运行实例 key 包住 Progress 的 ElementId 作用域：跨 job 时内部补间重建并首帧
+    // 直接落位，同任务内 Progress 自己按主题令牌唯一一次补间（业务层不重复补间）。
     let mut bar = Progress::new(format!("queue-detail-progress-{}", task.id))
         .w_full()
         .accessibility_label(label);
@@ -859,7 +896,12 @@ fn progress_kv_and_bar(
         Some(value) => bar.value(crate::design::motion::fraction_percent(value)),
         None => bar.loading(true),
     };
-    (kv, bar)
+    let wrapped = div()
+        .id(ElementId::Name(job_scope.into()))
+        .w_full()
+        .child(bar)
+        .into_any_element();
+    (kv, wrapped)
 }
 
 fn running_detail_body(
@@ -887,7 +929,7 @@ fn running_detail_body(
                         .text_color(ink.fg)
                         .child(t(L::QUEUE_DETAIL_TITLE)),
                 )
-                .child(status_tag(task, &status, cx)),
+                .child(status_tag(task, &status, "running", window, cx)),
         )
         .child(
             div()
@@ -1836,14 +1878,7 @@ fn row(
                         .when(!show_check, |d| {
                             d.group_hover(row_group.clone(), |s| s.opacity(0.0))
                         })
-                        .child(if task.status == TaskStatus::Processing {
-                            processing_equalizer(&task.id, &ink, window, cx)
-                        } else {
-                            Icon::new(icon)
-                                .small()
-                                .text_color(ink.muted)
-                                .into_any_element()
-                        }),
+                        .child(Icon::new(icon).small().text_color(ink.muted)),
                 )
                 .child(
                     div()
@@ -1904,7 +1939,7 @@ fn row(
                         .justify_end()
                         .gap(px(space::S1))
                         .overflow_hidden()
-                        .child(status_tag(task, &status, cx)),
+                        .child(status_tag(task, &status, "row", window, cx)),
                 )
                 .child(
                     div()
@@ -2091,8 +2126,15 @@ fn status_label(status: TaskStatus) -> &'static str {
     }
 }
 
-fn processing_equalizer(id: &str, ink: &Ink, window: &mut Window, cx: &mut App) -> AnyElement {
-    let phase = motion::equalizer_phase(("row-eq", id.to_owned()), window, cx);
+fn processing_equalizer(
+    slot_key: &str,
+    id: &str,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    // equalizer_phase 在 reduce_motion 下返回 None 且不请求动画帧，柱高取中性 0.5。
+    let phase = motion::equalizer_phase(("row-eq", format!("{slot_key}:{id}")), window, cx);
     let mut bars = div()
         .relative()
         .w(px(18.0))
@@ -2104,7 +2146,10 @@ fn processing_equalizer(id: &str, ink: &Ink, window: &mut Window, cx: &mut App) 
     for (ix, offset) in [0.0_f32, 1.0 / 3.0, 2.0 / 3.0].into_iter().enumerate() {
         bars = bars.child(
             div()
-                .id(ElementId::Name(format!("row-eq-{id}-{ix}").into()))
+                .id(ElementId::Name(
+                    format!("row-eq-{slot_key}-{id}-{ix}").into(),
+                ))
+                .test_support()
                 .w(px(2.5))
                 .rounded(px(2.0))
                 .bg(ink.accent)
@@ -2114,7 +2159,13 @@ fn processing_equalizer(id: &str, ink: &Ink, window: &mut Window, cx: &mut App) 
     bars.into_any_element()
 }
 
-fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn status_tag(
+    task: &Task,
+    status: &str,
+    slot_key: &str,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
     let ink = ink(cx);
     let state = task.status;
     let (dot, color) = match state {
@@ -2144,7 +2195,30 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
             .hover(|style| style.text_color(ink.fg));
     }
 
-    let dot_el = div().flex_shrink_0().size(px(6.0)).rounded_full().bg(dot);
+    // 均衡器放在状态文字前的固定槽位（Processing 圆点位）：不占行首选择框，
+    // 鼠标悬停行切换复选框时它始终原位保留。
+    let leading: AnyElement = if state == TaskStatus::Processing {
+        div()
+            .id(ElementId::Name(
+                format!("queue-eq-{slot_key}-{}", task.id).into(),
+            ))
+            .test_support()
+            .w(px(18.0))
+            .h(px(16.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(processing_equalizer(slot_key, &task.id, &ink, window, cx))
+            .into_any_element()
+    } else {
+        div()
+            .flex_shrink_0()
+            .size(px(6.0))
+            .rounded_full()
+            .bg(dot)
+            .into_any_element()
+    };
     let content = div()
         .min_w_0()
         .max_w_full()
@@ -2152,7 +2226,7 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
         .items_center()
         .gap(px(space::S1))
         .overflow_hidden()
-        .child(dot_el)
+        .child(leading)
         .child(label)
         .into_any_element();
 

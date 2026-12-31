@@ -3506,3 +3506,209 @@ fn ctc_status_tooltip_explains_fixed_ctc_and_click_lands_on_ctc_card(cx: &mut Te
         .unwrap();
     }
 }
+
+#[gpui_kit::test]
+fn burn_progress_entry_shared_across_tabs_jumps_to_inspector_and_fits_min_window(
+    cx: &mut TestAppContext,
+) {
+    use crate::app::subtitle_edit::SubtitleOpenRequest;
+    use crate::app::subtitle_style::{CapsState, LinkedVideo};
+    use crate::app::task::TaskStatus;
+    use crate::i18n;
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{px, size};
+    use oneasr_core::subtitle::burn::{BurnCaps, BurnEncoder, BurnPhase, BurnProgress};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = dir.join("burn-global-entry.srt");
+    std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:02,000\n你好\n").unwrap();
+    let media = dir.join("batch-alongside-burn.wav");
+    std::fs::write(&media, b"stub").unwrap();
+    clear_rows(cx, &app);
+    cx.update(|cx| cx.set_reduce_motion(true));
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("clip.mp4"),
+                dimensions: Some((1920, 1080)),
+                duration_sec: Some(10.0),
+                fps: Some(24.0),
+            });
+            app.subtitle_style.ffmpeg_path = Some(dir.join("ffmpeg"));
+            app.subtitle_style.caps = CapsState::Ready(BurnCaps {
+                has_ass_filter: true,
+                has_libx264: true,
+                ..BurnCaps::NONE
+            });
+            app.subtitle_style.inspector_open = false;
+            app.notice = None;
+            let cancel = Arc::new(AtomicBool::new(false));
+            app.install_burn_run(11, dir.join("burn-global-out.mp4"), cancel);
+            app.on_burn_progress(
+                11,
+                BurnProgress {
+                    out_sec: 5.0,
+                    duration_sec: Some(10.0),
+                    fraction: Some(0.5),
+                    speed: Some(1.0),
+                    encoder: BurnEncoder::Libx264,
+                    phase: BurnPhase::Encoding,
+                },
+                cx,
+            );
+            // 固定一组速率样本（0.25 / 8s = 1/32 精确二进制速率），ETA 恒为精确 16 秒。
+            let now = std::time::Instant::now();
+            if let Some(run) = app.subtitle_style.burn.as_mut() {
+                run.samples = vec![(now - std::time::Duration::from_secs(8), 0.25), (now, 0.5)];
+            }
+        });
+    });
+
+    let lang = cx.update(|cx| app.read(cx).ui_lang());
+    let label = i18n::burn_progress_text_in(BurnPhase::Encoding, Some(0.5), lang);
+    let eta_text =
+        i18n::remaining_in(lang, std::time::Duration::from_secs(16)).expect("16s 应有 ETA 文案");
+    let expected_full = format!("{label} · {eta_text}");
+
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("status-burn-progress").is_some());
+        assert_eq!(
+            window.find("status-burn-progress").label(),
+            Some(expected_full.as_str()),
+            "字幕编辑底栏必须显示压制百分比与 ETA"
+        );
+    })
+    .unwrap();
+
+    // 切到其他 Tab（非字幕编辑页用普通底栏）后入口仍在且内容一致。
+    for screen in [
+        Screen::Models,
+        Screen::Queue,
+        Screen::History,
+        Screen::Stats,
+    ] {
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, cx| app.go_screen(screen, window, cx));
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(
+                window.try_find("status-burn-progress").is_some(),
+                "切到 {screen:?} 后底栏仍要看到压制进度入口"
+            );
+            assert_eq!(
+                window.find("status-burn-progress").label(),
+                Some(expected_full.as_str()),
+                "{screen:?} 底栏压制入口文案应一致"
+            );
+        })
+        .unwrap();
+    }
+
+    // 880px 最小窗口：同时有批次进度与压制入口时也不挤掉左侧引擎入口。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.go_screen(Screen::Queue, window, cx);
+            app.add_paths(vec![media.clone()], cx);
+            let batch_id = app
+                .tasks()
+                .iter()
+                .find(|t| t.path == media)
+                .map(|t| t.id.clone())
+                .expect("批次媒体已入队");
+            app.queue.find_task_mut(&batch_id).unwrap().status = TaskStatus::Processing;
+            app.runner.set_test_progress(&batch_id, Some(0.3));
+            app.notice = None;
+        });
+    })
+    .unwrap();
+    cx.simulate_window_resize(handle, size(px(880.0), px(560.0)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            f32::from(window.viewport_size().width),
+            880.0,
+            "窗口确实已缩到 880px"
+        );
+        let chip = window.find("engine-chip-asr").bounds();
+        let burn = window.find("status-burn-progress").bounds();
+        let run = window.find("status-run").bounds();
+        let f = f32::from;
+        assert!(
+            f(chip.size.width) > 40.0,
+            "880px 引擎入口不能被挤没：{chip:?}"
+        );
+        assert!(f(burn.size.width) > 1.0 && f(burn.size.height) > 1.0);
+        assert!(
+            f(chip.origin.x) + f(chip.size.width) <= f(burn.origin.x) + 1.0,
+            "压制入口不能压住引擎入口：chip={chip:?} burn={burn:?}"
+        );
+        assert!(
+            f(chip.origin.x) + f(chip.size.width) <= f(run.origin.x) + 1.0,
+            "批次进度不能压住引擎入口：chip={chip:?} run={run:?}"
+        );
+        assert!(
+            f(burn.origin.x) + f(burn.size.width) <= 880.5,
+            "压制入口不溢出窗口：{burn:?}"
+        );
+    })
+    .unwrap();
+
+    // 切到别的 Tab 后点击底栏入口：回字幕编辑页、开检查器并滚到进度区。
+    cx.simulate_window_resize(handle, size(px(1360.0), px(760.0)));
+    for from_screen in [Screen::Models, Screen::Queue] {
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.go_screen(from_screen, window, cx);
+                if app.subtitle_style.inspector_open {
+                    app.toggle_style_inspector(window, cx);
+                }
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("status-burn-progress").is_some());
+            window.click("status-burn-progress", cx);
+            for _ in 0..4 {
+                window.render_frame(cx);
+            }
+            app.read(cx);
+        })
+        .unwrap();
+        let (screen, inspector_open) = cx.update(|cx| {
+            let app = app.read(cx);
+            (app.screen, app.style_state().inspector_open)
+        });
+        assert_eq!(screen, Screen::SubtitleEdit, "点击后回到字幕编辑页");
+        assert!(inspector_open, "点击后样式检查器必须展开");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let viewport = window.find("se-inspector-scroll").bounds();
+            let panel = window.find("se-burn-panel").bounds();
+            assert!(
+                f32::from(panel.top()) >= f32::from(viewport.top()) - 1.0
+                    && f32::from(panel.bottom()) <= f32::from(viewport.bottom()) + 1.0,
+                "压制进度区必须滚进检查器可视区域：panel={panel:?} view={viewport:?}"
+            );
+            assert_eq!(
+                window.find("rolling-row-se-burn-remaining").label(),
+                Some(eta_text.as_str()),
+                "检查器压制 ETA 与底栏共用同一格式与已发布文本"
+            );
+        })
+        .unwrap();
+    }
+
+    cx.update(|cx| cx.set_reduce_motion(false));
+}

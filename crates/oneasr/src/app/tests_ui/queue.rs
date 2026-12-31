@@ -2231,3 +2231,315 @@ fn selection_slot_exposes_single_checkbox_in_accessibility_tree(cx: &mut TestApp
     );
     check_a11y(cx, true);
 }
+
+#[gpui_kit::test]
+fn model_loading_stage_is_indeterminate_and_recovers_determinate(cx: &mut TestAppContext) {
+    use crate::app::task::TaskStatus;
+    use crate::i18n::{self, L};
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    clear_rows(cx, &app);
+    let media = pin_data_root().join("loading-indeterminate.wav");
+    std::fs::write(&media, b"stub").unwrap();
+    cx.update(|cx| cx.set_reduce_motion(true));
+
+    let id = cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.notice = None;
+            app.add_paths(vec![media], cx);
+            let id = app.tasks()[0].id.clone();
+            app.queue.find_task_mut(&id).unwrap().status = TaskStatus::Processing;
+            app.select(&id, cx);
+            app.runner.start_test_run(&id);
+            id
+        })
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    gpui_kit::VisualTestContext::from_window(handle, cx).simulate_accessibility_activation();
+    cx.run_until_parked();
+
+    // 返回 (numeric_value, 全局 ElementId 路径)；Progress 的 ElementId 与可访问性一一对应。
+    let bar_info =
+        |cx: &mut TestAppContext, key: &str| -> (Option<f64>, Vec<gpui_kit::ElementId>) {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let matches: Vec<_> = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter(|node| {
+                        node["aria"]["role"] == "ProgressIndicator"
+                            && node["element_id"]
+                                .as_str()
+                                .is_some_and(|name| name.contains(key))
+                    })
+                    .collect();
+                assert_eq!(matches.len(), 1, "期望唯一的进度条 {key}：{matches:?}");
+                let value = matches[0]["aria"]["numeric_value"].as_f64();
+                let path = window.find(key.to_owned()).path().to_vec();
+                (value, path)
+            })
+            .unwrap()
+        };
+    let detail_key = format!("queue-detail-progress-{id}");
+    let lang = cx.update(|cx| app.read(cx).ui_lang());
+
+    // 初始准备阶段（within = None）：详情与底栏进度条都是原生 loading（无数值），
+    // 详情给出清晰提示而非假百分比。
+    let (initial_detail, _) = bar_info(cx, &detail_key);
+    assert_eq!(initial_detail, None, "准备阶段主进度必须为不确定态");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("queue-detail-loading-hint").is_some());
+    })
+    .unwrap();
+
+    // 转写有明确比例后恢复 determinate，提示消失。
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.runner
+                .note_test_stage("transcribing", "转写", Some((2, 4)), None);
+        });
+    });
+    let (det_value, _) = bar_info(cx, &detail_key);
+    assert!(
+        det_value.is_some_and(|v| v > 0.0),
+        "有比例后必须恢复 determinate"
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            use crate::design::tokens::layout;
+            assert!(crate::ui::queue::detail_shows_main_progress(
+                app,
+                layout::Width::Wide
+            ));
+            assert!(crate::ui::queue::detail_shows_main_progress(
+                app,
+                layout::Width::Compact
+            ));
+            // 窄屏未选中不挂详情条，宽屏未选中仍挂 running_detail 主进度；非队列页不挂。
+            app.clear_selection(cx);
+            assert!(!crate::ui::queue::detail_shows_main_progress(
+                app,
+                layout::Width::Compact
+            ));
+            assert!(crate::ui::queue::detail_shows_main_progress(
+                app,
+                layout::Width::Wide
+            ));
+            app.screen = crate::ui::Screen::Models;
+            assert!(!crate::ui::queue::detail_shows_main_progress(
+                app,
+                layout::Width::Wide
+            ));
+            app.screen = crate::ui::Screen::Queue;
+            app.select(&id, cx);
+        });
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("queue-detail-loading-hint").is_none());
+    })
+    .unwrap();
+
+    // 加载 ASR：within = None，但累计 fraction 曾被推进到基准 → 仍必须 loading。
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.runner
+                .note_test_stage("loading_asr", "加载识别模型", None, None);
+        });
+    });
+    assert_eq!(
+        bar_info(cx, &detail_key).0,
+        None,
+        "加载 ASR 详情必须 loading"
+    );
+    assert_eq!(
+        bar_info(cx, "status-run-progress").0,
+        None,
+        "加载 ASR 底栏同样走 loading 不放假比例"
+    );
+    let cumulative = cx.update(|cx| app.read(cx).progress_fraction());
+    assert!(
+        cumulative.is_some_and(|v| v > 0.0),
+        "行底累计进度保留真实 fraction：{cumulative:?}"
+    );
+    cx.update_window(handle, |_, window, _| {
+        let hint = window.find("queue-detail-loading-hint");
+        assert_eq!(hint.label(), Some(L::MODEL_LOADING_HINT.get(lang)));
+        assert_eq!(
+            window.find("queue-detail-stage-label").label(),
+            Some("加载识别模型"),
+            "0/无估计时只显示当前阶段文案，不提前宣布完成"
+        );
+    })
+    .unwrap();
+
+    // 加载时间轴模型同样不确定态；随后 aligning 可测后恢复 determinate。
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.runner
+                .note_test_stage("loading_aligner", "加载时间轴模型", None, None);
+        });
+    });
+    assert_eq!(
+        bar_info(cx, &detail_key).0,
+        None,
+        "加载时间轴模型详情必须 loading"
+    );
+    assert_eq!(
+        i18n::indeterminate_hint_in("loading_aligner", lang),
+        L::MODEL_LOADING_HINT.get(lang)
+    );
+
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.runner
+                .note_test_stage("aligning", "生成时间轴", Some((2, 10)), None);
+        });
+    });
+    let (align_value, path_job_a) = bar_info(cx, &detail_key);
+    let (status_before_job_switch, status_path_job_a) = bar_info(cx, "status-run-progress");
+    assert!(align_value.is_some() && status_before_job_switch.is_some());
+
+    // 同一任务重跑（同一 task.id，新 job_id）：动画身份（含作用域路径）必须重置，
+    // 且新任务首帧直接落在新比例上；同任务内继续推进时路径保持不变。
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.runner
+                .start_test_run(&app.selected_task().unwrap().id.clone());
+            app.runner
+                .note_test_stage("transcribing", "转写", Some((1, 8)), None);
+        });
+    });
+    let (new_job_value, path_job_b) = bar_info(cx, &detail_key);
+    assert!(new_job_value.is_some());
+    assert_ne!(path_job_a, path_job_b, "跨 job 必须重置 Progress 动画身份");
+    let (_, status_path_job_b) = bar_info(cx, "status-run-progress");
+    assert_ne!(
+        status_path_job_b, status_path_job_a,
+        "底栏跨 job 也要重置动画身份"
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.runner
+                .note_test_stage("transcribing", "转写", Some((2, 8)), None);
+        });
+    });
+    let (_, same_job_path) = bar_info(cx, &detail_key);
+    assert_eq!(path_job_b, same_job_path, "同任务内动画身份保持稳定");
+
+    cx.update(|cx| cx.set_reduce_motion(false));
+}
+
+#[gpui_kit::test]
+fn equalizer_stays_in_status_slot_on_row_hover_and_reduce_motion(cx: &mut TestAppContext) {
+    use crate::app::task::TaskStatus;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    clear_rows(cx, &app);
+    let media = pin_data_root().join("eq-fixed-slot.wav");
+    std::fs::write(&media, b"stub").unwrap();
+    cx.update(|cx| cx.set_reduce_motion(false));
+
+    let id = cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.notice = None;
+            app.add_paths(vec![media], cx);
+            let id = app.tasks()[0].id.clone();
+            app.queue.find_task_mut(&id).unwrap().status = TaskStatus::Processing;
+            app.runner.start_test_run(&id);
+            app.runner
+                .note_test_stage("transcribing", "转写", Some((2, 4)), None);
+            id
+        })
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+    let bar_bounds = |cx: &mut TestAppContext, ix: usize| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.find(format!("row-eq-row-{id}-{ix}")).bounds()
+        })
+        .unwrap()
+    };
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let eq_slot = window.find(format!("queue-eq-row-{id}")).bounds();
+        let check = window.find(format!("queue-check-{id}")).bounds();
+        let status_col = window.find(format!("queue-status-{id}")).bounds();
+        let num = |v: gpui_kit::Pixels| f32::from(v);
+        assert!(
+            num(eq_slot.origin.x) >= num(check.origin.x) + num(check.size.width) - 1.0,
+            "均衡器不能占行首选择框位置：eq={eq_slot:?} check={check:?}"
+        );
+        assert!(
+            num(eq_slot.origin.x) >= num(status_col.origin.x) - 0.5
+                && num(eq_slot.origin.x) + num(eq_slot.size.width)
+                    <= num(status_col.origin.x) + num(status_col.size.width) + 0.5,
+            "均衡器应在状态列固定槽内：eq={eq_slot:?} status={status_col:?}"
+        );
+        for ix in 0..3 {
+            let b = window.find(format!("row-eq-row-{id}-{ix}")).bounds();
+            assert!(num(b.size.height) > 1.0, "均衡柱必须实际绘制：{b:?}");
+        }
+    })
+    .unwrap();
+
+    let slot_before = cx
+        .update_window(handle, |_, window, _| {
+            window.find(format!("queue-eq-row-{id}")).bounds()
+        })
+        .unwrap();
+
+    // 鼠标悬停行首选择框位置：均衡器不能被选择框顶掉，位置也不变。
+    cx.update_window(handle, |_, window, cx| {
+        window.hover(format!("queue-check-{id}"), cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find(format!("queue-eq-row-{id}")).is_some(),
+            "悬停行时状态前均衡器必须保留"
+        );
+        let after = window.find(format!("queue-eq-row-{id}")).bounds();
+        assert_eq!(after, slot_before, "悬停前后均衡器槽位不能移动或缩放");
+    })
+    .unwrap();
+
+    // reduce_motion：三根柱都是中性静态高度，时钟推进后仍不变。
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.draw(cx).clear(cx);
+    })
+    .unwrap();
+    let heights_before = [
+        bar_bounds(cx, 0).size.height,
+        bar_bounds(cx, 1).size.height,
+        bar_bounds(cx, 2).size.height,
+    ];
+    for h in heights_before {
+        assert!(
+            (f32::from(h) - 9.5).abs() < 0.5,
+            "静态中性柱高应约 9.5px：{h:?}"
+        );
+    }
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    for (ix, before) in heights_before.into_iter().enumerate() {
+        let after = bar_bounds(cx, ix).size.height;
+        assert!(
+            (f32::from(after) - f32::from(before)).abs() < 0.01,
+            "reduce_motion 下柱高不能随时间变化：{before:?} -> {after:?}"
+        );
+    }
+    cx.update(|cx| cx.set_reduce_motion(false));
+}

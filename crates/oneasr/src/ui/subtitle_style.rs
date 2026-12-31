@@ -342,7 +342,14 @@ pub fn inspector(
         .pr(px(size::SCROLLBAR_GUTTER + space::S1))
         .child(style_card(app, window, interactive, cx))
         .child(sample_card(app, cx))
-        .child(output_card(app, has_doc, burn_reason, interactive, cx));
+        .child(output_card(
+            app,
+            has_doc,
+            burn_reason,
+            interactive,
+            window,
+            cx,
+        ));
     let scroll_view: AnyElement = if interactive {
         div()
             .id("se-inspector-scroll")
@@ -4213,6 +4220,7 @@ fn output_card(
     has_doc: bool,
     burn_reason: Option<&'static str>,
     interactive: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let ink = ink(cx);
@@ -4267,16 +4275,14 @@ fn output_card(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let pct = run
-            .progress
-            .filter(|_| run.phase == BurnPhase::Encoding)
-            .map(|f| (f.clamp(0.0, 0.99) * 100.0).floor() as u32);
-        let status_label = match run.phase {
-            BurnPhase::RetryingCpu => t(L::SE_BURN_RETRYING_CPU).to_owned(),
-            BurnPhase::Saving => t(L::SE_BURN_SAVING).to_owned(),
-            BurnPhase::Encoding => i18n::se_burn_progress_label(pct, ui_lang()),
-        };
-        let eta_text = run.eta().map(i18n::remaining);
+        let status_label = i18n::burn_progress_text_in(run.phase, run.progress, ui_lang());
+        let decision = run.eta_view(ui_lang());
+        let eta_el = crate::ui::motion::rolling::remaining_rolling(
+            "se-burn-remaining",
+            &decision,
+            window,
+            cx,
+        );
         let mode_label = run.encoder.map(|enc| {
             if enc.is_hardware() {
                 t(L::SE_BURN_MODE_HW)
@@ -4345,14 +4351,14 @@ fn output_card(
                                 .font_features(crate::design::tabular())
                                 .child(status_label),
                         )
-                        .children(eta_text.map(|eta| {
+                        .children(eta_el.map(|el| {
                             div()
                                 .flex_shrink_0()
                                 .text_size(px(fs::META))
                                 .line_height(crate::design::line_meta())
                                 .text_color(ink.muted)
                                 .font_features(crate::design::tabular())
-                                .child(eta)
+                                .child(el)
                         })),
                 )
                 .child(bar)

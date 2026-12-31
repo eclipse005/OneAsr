@@ -14,6 +14,7 @@ use crate::app::task::{Task, TaskPageKind, TaskStatus};
 use crate::app::worker::{RunEvent, WorkerHandle, WorkerMsg};
 use crate::app::{Msg, Notice, OneAsrApp, blocked_notice};
 use crate::i18n::L;
+use crate::ui::motion::rolling::{RemainingDecision, RemainingThrottle};
 
 #[derive(Debug, Clone)]
 pub(crate) struct RunProgress {
@@ -341,8 +342,11 @@ impl Default for RunnerState {
             resident: (false, false),
             halt_release: false,
             running_id: None,
+            active_job_id: None,
             progress: None,
+            stage_within: None,
             fraction: None,
+            eta_throttle: RemainingThrottle::default(),
             plan: Vec::new(),
             batch: None,
             run_started: None,
@@ -359,8 +363,13 @@ pub(crate) struct RunnerState {
     resident: (bool, bool),
     halt_release: bool,
     running_id: Option<String>,
+    active_job_id: Option<u64>,
     progress: Option<RunProgress>,
+    /// 当前阶段内可测量比例；None 表示加载模型等不可测阶段（详情主进度走 loading）。
+    stage_within: Option<f32>,
+    /// 真实累计整体进度（同任务单调），供行底与批次权重口径使用。
     fraction: Option<f32>,
+    eta_throttle: RemainingThrottle,
     plan: Vec<StageBand>,
     batch: Option<BatchState>,
     run_started: Option<Instant>,
@@ -438,7 +447,34 @@ impl RunnerState {
     #[cfg(test)]
     pub(super) fn set_test_progress(&mut self, id: &str, fraction: Option<f32>) {
         self.running_id = Some(id.to_owned());
+        self.active_job_id = None;
+        self.stage_within = fraction;
         self.fraction = fraction;
+    }
+
+    /// 测试驱动真实 `note_stage`（同步维护 `stage_within` 与累计 `fraction`）。
+    #[cfg(test)]
+    pub(crate) fn note_test_stage(
+        &mut self,
+        stage: &'static str,
+        label: &str,
+        chunk: Option<(usize, usize)>,
+        audio: Option<(f64, f64)>,
+    ) {
+        self.note_stage(stage, label.to_owned(), chunk, audio);
+    }
+
+    /// 测试开启一次新的运行会话（真实 `job_id` 递增，`fraction` 与 `stage_within` 归零）。
+    #[cfg(test)]
+    pub(crate) fn start_test_run(&mut self, id: &str) {
+        self.session.reset();
+        let started = self.session.try_start(id.to_owned());
+        self.active_job_id = started.map(|s| s.job_id);
+        self.running_id = Some(id.to_owned());
+        self.progress = None;
+        self.stage_within = None;
+        self.fraction = None;
+        self.plan = plan_bands_for(&Settings::default(), true, false);
     }
 
     /// 把会话拨到 Running，用来证明某条路径有没有发出 `StopTask`：
@@ -456,6 +492,36 @@ impl RunnerState {
 
     pub(crate) fn fraction(&self) -> Option<f32> {
         self.fraction
+    }
+
+    /// 详情主进度条可用的确定比例：当前阶段 `stage_within` 为 None（如加载模型）
+    /// 时返回 None 触发原生 `Progress.loading(true)`，绝不退回阶段基准百分比。
+    pub(crate) fn main_progress_fraction(&self) -> Option<f32> {
+        self.stage_within.as_ref()?;
+        self.fraction
+    }
+
+    /// 运行实例身份（含 session 的真实 `job_id`）：同任务重跑也会换键。
+    pub(crate) fn job_key(&self) -> String {
+        match (&self.active_job_id, &self.running_id) {
+            (Some(job_id), Some(task_id)) => format!("{job_id}:{task_id}"),
+            (_, Some(task_id)) => task_id.clone(),
+            _ => "idle".to_owned(),
+        }
+    }
+
+    pub(crate) fn stage_key(&self) -> &'static str {
+        self.progress.as_ref().map(|p| p.stage).unwrap_or("unknown")
+    }
+
+    pub(crate) fn remaining_display(&self, lang: oneasr_core::i18n::UiLang) -> RemainingDecision {
+        self.eta_throttle.update(
+            &self.job_key(),
+            self.stage_key(),
+            self.remaining(),
+            lang,
+            Instant::now(),
+        )
     }
 
     pub(crate) fn remaining(&self) -> Option<Duration> {
@@ -510,6 +576,7 @@ impl RunnerState {
                 None,
                 Instant::now(),
             ));
+            self.stage_within = None;
         }
         queue.reset_queued_to_pending();
         self.batch = None;
@@ -744,6 +811,7 @@ impl RunnerState {
                     // 通知绝不能退成绿色 Ok（InvFailureNeverShowsGreenOk）。
                     self.running_id = None;
                     self.progress = None;
+                    self.stage_within = None;
                     self.fraction = None;
                     self.plan.clear();
                     let summary = self.batch.take().filter(|b| b.ok > 0).and_then(|b| {
@@ -799,6 +867,7 @@ impl RunnerState {
             worker.run(job);
         }
         self.running_id = Some(id.to_owned());
+        self.active_job_id = Some(started.job_id);
         self.run_started = Some(Instant::now());
         self.last_run_warning = None;
         self.progress = Some(RunProgress::new(
@@ -807,6 +876,7 @@ impl RunnerState {
             None,
             Instant::now(),
         ));
+        self.stage_within = None;
         self.fraction = None;
         let is_video =
             oneasr_core::media::media_kind(&task.path) == oneasr_core::media::MediaKind::Video;
@@ -864,6 +934,7 @@ impl RunnerState {
                     None,
                     Instant::now(),
                 ));
+                self.stage_within = None;
             }
         }
         queue.reset_queued_to_pending_for(page);
@@ -884,6 +955,7 @@ impl RunnerState {
                     None,
                     Instant::now(),
                 ));
+                self.stage_within = None;
             }
         } else if status == Some(TaskStatus::Queued) {
             if let Some(t) = queue.find_task_mut(id) {
@@ -913,6 +985,7 @@ impl RunnerState {
                         None,
                         Instant::now(),
                     ));
+                    self.stage_within = None;
                 }
             } else if status == Some(TaskStatus::Queued) {
                 stopped_any = true;
@@ -1160,6 +1233,7 @@ impl RunnerState {
             }
         }
         let within = self.progress.as_ref().and_then(|p| p.stage_ratio());
+        self.stage_within = within;
         self.fraction = progress_fraction(&self.plan, self.fraction, stage, within);
     }
 
@@ -1173,6 +1247,7 @@ impl RunnerState {
         progress.audio = None;
         progress.samples.clear();
         self.progress = Some(progress);
+        self.stage_within = None;
     }
 
     fn note_notice(&mut self, text: &str) {
@@ -1184,6 +1259,7 @@ impl RunnerState {
         progress.chunk = None;
         progress.audio = None;
         self.progress = Some(progress);
+        self.stage_within = None;
     }
 
     fn finish_child(
@@ -1195,6 +1271,7 @@ impl RunnerState {
     ) -> AppEffects {
         self.running_id = None;
         self.progress = None;
+        self.stage_within = None;
         self.fraction = None;
         self.plan.clear();
         let next = queue.next_queued_id();
@@ -1234,15 +1311,31 @@ impl OneAsrApp {
         self.runner.fraction()
     }
 
-    pub(crate) fn remaining_estimate(&self) -> Option<Duration> {
-        self.runner.remaining()
+    /// 详情主进度条比例：不可测阶段返回 None（走原生 `Progress.loading(true)`）。
+    pub(crate) fn main_progress_fraction(&self) -> Option<f32> {
+        self.runner.main_progress_fraction()
+    }
+
+    pub(crate) fn progress_job_key(&self) -> String {
+        self.runner.job_key()
+    }
+
+    pub(crate) fn progress_stage_key(&self) -> &'static str {
+        self.runner.stage_key()
+    }
+
+    pub(crate) fn remaining_display(
+        &self,
+        lang: oneasr_core::i18n::UiLang,
+    ) -> crate::ui::motion::rolling::RemainingDecision {
+        self.runner.remaining_display(lang)
     }
 
     pub(crate) fn displayed_fraction(&self, window: &mut Window, cx: &mut App) -> Option<f32> {
         // 官方 transition 采样：打断从当前值续算、反向按剩余距离缩短，
-        // 静止零帧。channel 按任务分键，新任务首帧直接落在目标上。
+        // 静止零帧。channel 按运行实例（含 job_id）分键，新任务首帧直接落在目标上。
         let target = self.progress_fraction()?;
-        let task_key = self.running_task_id().unwrap_or("none");
+        let task_key = self.runner.job_key();
         // 仅自绘行条在这里补间，详情与状态栏由 Progress 内部按同一主题曲线补间。
         let motion = cx.theme().motion_tokens();
         let value = gpui_kit::base::motion::transition(
@@ -1260,6 +1353,7 @@ impl OneAsrApp {
         self.runner.batch_progress(&self.queue)
     }
 
+    #[cfg(test)]
     pub(crate) fn running_task_id(&self) -> Option<&str> {
         self.runner.running_id()
     }
@@ -1604,6 +1698,37 @@ mod tests {
             (fraction.unwrap() - 0.9495).abs() < 1e-4,
             "导出开始时应停在导出段起点：{fraction:?}"
         );
+    }
+
+    #[test]
+    fn main_progress_fraction_separates_measurability_from_cumulative_progress() {
+        let mut runner = RunnerState::default();
+        runner.start_test_run("a.wav");
+        let job_key_first = runner.job_key();
+        runner.note_test_stage("transcribing", "转写", Some((1, 4)), None);
+        assert!(runner.main_progress_fraction().is_some());
+
+        // 进入加载模型（within = None）：主进度返回 None 触发 loading(true)，
+        // 但真实累计 fraction 仍是 Some 且不回退到 0。
+        runner.note_test_stage("loading_asr", "加载识别模型", None, None);
+        assert_eq!(runner.main_progress_fraction(), None);
+        let cumulative_during_loading = runner.fraction().expect("累计进度保留");
+        assert!(cumulative_during_loading > 0.0);
+
+        // 恢复可测比例后恢复 determinate，且同一任务内单调不回退。
+        runner.note_test_stage("transcribing", "转写", Some((2, 4)), None);
+        let mid = runner.main_progress_fraction().expect("恢复可测");
+        assert!(mid >= cumulative_during_loading);
+
+        runner.note_test_stage("loading_aligner", "加载时间轴模型", None, None);
+        assert_eq!(runner.main_progress_fraction(), None);
+        assert!(runner.fraction().unwrap() >= mid);
+
+        // 同任务重跑：job_key 含新 job_id 而变，累计与主进度都重新归零/不确定。
+        runner.start_test_run("a.wav");
+        assert_ne!(runner.job_key(), job_key_first, "重跑必须换 job 键");
+        assert_eq!(runner.fraction(), None);
+        assert_eq!(runner.main_progress_fraction(), None);
     }
 
     #[test]

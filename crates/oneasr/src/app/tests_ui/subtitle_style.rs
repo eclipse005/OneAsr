@@ -4261,3 +4261,229 @@ fn dirty_burn_button_stays_clickable_and_ass_exports_share_copy_semantics(cx: &m
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn burn_done_notice_opens_actual_folder_only_for_current_success(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::LinkedVideo;
+    use crate::app::{Notice, NoticeKind};
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::subtitle::burn::{BurnEncoder, BurnOutcome};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "burn-done-folder.srt",
+        "1\n00:00:00,000 --> 00:00:02,000\n你好\n",
+    );
+    cx.update(|cx| cx.set_reduce_motion(false));
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("clip.mp4"),
+                dimensions: Some((1280, 720)),
+                duration_sec: Some(10.0),
+                fps: Some(24.0),
+            });
+            app.notice = None;
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+    let outcome = |path: &std::path::Path| BurnOutcome {
+        output_path: path.to_path_buf(),
+        encoder: BurnEncoder::Libx264,
+        fell_back_to_cpu: false,
+        transcoded_audio: false,
+    };
+
+    // 1. 本次成功：通知携带实际输出路径与动作（当请求路径与实际产出路径不同时取实际路径），
+    // 字幕底栏可点击打开所在文件夹。
+    let requested_out = dir.join("requested-burn-path.mp4");
+    let actual_out = dir.join("actual-burn-result.mp4");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.install_burn_run(42, requested_out.clone(), Arc::new(AtomicBool::new(false)));
+            app.on_burn_done(42, requested_out.clone(), Ok(outcome(&actual_out)), cx);
+        });
+    });
+    let (kind, folder) = cx.update(|cx| {
+        let notice = app.read(cx).notice.as_ref().expect("成功后有通知");
+        (notice.kind, notice.open_folder_path())
+    });
+    assert_eq!(kind, NoticeKind::Ok);
+    assert_eq!(
+        folder,
+        Some(actual_out.clone()),
+        "成功通知必须绑定本次实际输出路径"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("status-notice-open-folder").is_some());
+        window.click("status-notice-open-folder", cx);
+    })
+    .unwrap();
+    assert_eq!(
+        cx.update(|cx| app.read(cx).last_revealed_path.clone()),
+        Some(actual_out.clone()),
+        "点击打开所在文件夹必须定位本次输出路径"
+    );
+
+    // 普通底栏（切到队列页）同样展示该动作按钮且可点。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.last_revealed_path = None;
+            app.go_screen(Screen::Queue, window, cx);
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("status-notice-open-folder").is_some());
+        window.click("status-notice-open-folder", cx);
+    })
+    .unwrap();
+    assert_eq!(
+        cx.update(|cx| app.read(cx).last_revealed_path.clone()),
+        Some(actual_out.clone())
+    );
+
+    // 通知进入退场后不再保留动作按钮。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, _| {
+            app.notice = None;
+        });
+        window.render_frame(cx);
+        assert!(
+            window.try_find("status-message").is_some(),
+            "通知仍在退场过渡中"
+        );
+        assert!(
+            window.try_find("status-notice-open-folder").is_none(),
+            "退场中的通知不能保留可点打开目录动作"
+        );
+    })
+    .unwrap();
+
+    // 2. 取消（Err cancelled、已请求取消标志后收到 Ok）均无打开目录入口。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.go_screen(Screen::SubtitleEdit, window, cx);
+            let out = dir.join("cancelled-out.mp4");
+            app.install_burn_run(43, out.clone(), Arc::new(AtomicBool::new(false)));
+            app.on_burn_done(43, out.clone(), Err("cancelled".to_owned()), cx);
+            assert_eq!(app.notice.as_ref().map(|n| n.kind), Some(NoticeKind::Info));
+            assert!(
+                app.notice
+                    .as_ref()
+                    .and_then(|n| n.open_folder_path())
+                    .is_none()
+            );
+
+            // 用户已点取消（cancel flag = true），即使回调送来 Ok 也不当作成功弹入口。
+            let flag = Arc::new(AtomicBool::new(true));
+            app.install_burn_run(44, out.clone(), flag);
+            app.on_burn_done(44, out.clone(), Ok(outcome(&out)), cx);
+            assert_eq!(app.notice.as_ref().map(|n| n.kind), Some(NoticeKind::Info));
+            assert!(
+                app.notice
+                    .as_ref()
+                    .and_then(|n| n.open_folder_path())
+                    .is_none()
+            );
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("status-notice-open-folder").is_none());
+    })
+    .unwrap();
+
+    // 3. 失败无打开目录入口，并覆盖掉前一条成功动作。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let ok_out = dir.join("another-ok.mp4");
+            app.install_burn_run(45, ok_out.clone(), Arc::new(AtomicBool::new(false)));
+            app.on_burn_done(45, ok_out.clone(), Ok(outcome(&ok_out)), cx);
+            assert!(
+                app.notice
+                    .as_ref()
+                    .and_then(|n| n.open_folder_path())
+                    .is_some()
+            );
+
+            let bad_out = dir.join("failed-out.mp4");
+            app.install_burn_run(46, bad_out.clone(), Arc::new(AtomicBool::new(false)));
+            app.on_burn_done(46, bad_out, Err("output-dir-missing".to_owned()), cx);
+            assert_eq!(app.notice.as_ref().map(|n| n.kind), Some(NoticeKind::Error));
+            assert!(
+                app.notice
+                    .as_ref()
+                    .and_then(|n| n.open_folder_path())
+                    .is_none()
+            );
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("status-notice-open-folder").is_none());
+    })
+    .unwrap();
+
+    // 4. 迟到/旧 job 回调绝不改写通知或清掉当前 burn，也绝不产生打开目录入口。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let live_out = dir.join("live-job-output.mp4");
+            app.install_burn_run(50, live_out.clone(), Arc::new(AtomicBool::new(false)));
+            app.notice = Some(Notice::info("baseline notice"));
+            let stale_out = dir.join("stale-job-output.mp4");
+            app.on_burn_done(49, stale_out.clone(), Ok(outcome(&stale_out)), cx);
+            assert_eq!(
+                app.subtitle_style.burn.as_ref().map(|r| r.job_id),
+                Some(50),
+                "旧 job 回调不能清掉当前运行中的压制"
+            );
+            assert_eq!(
+                app.notice.as_ref().map(|n| n.text.as_str()),
+                Some("baseline notice")
+            );
+            assert!(
+                app.notice
+                    .as_ref()
+                    .and_then(|n| n.open_folder_path())
+                    .is_none()
+            );
+
+            // 当前 job 50 真正成功后，再来一次同 job 的迟到重复回调也不改绑到别的路径。
+            app.on_burn_done(50, live_out.clone(), Ok(outcome(&live_out)), cx);
+            assert!(app.subtitle_style.burn.is_none());
+            app.on_burn_done(
+                50,
+                dir.join("other-late.mp4"),
+                Ok(outcome(&dir.join("other-late.mp4"))),
+                cx,
+            );
+            assert_eq!(
+                app.notice.as_ref().and_then(|n| n.open_folder_path()),
+                Some(live_out.clone()),
+                "迟到回调不能把打开目录改绑到旧路径"
+            );
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("status-notice-open-folder").is_some());
+        window.click("status-notice-open-folder", cx);
+    })
+    .unwrap();
+    assert_eq!(
+        cx.update(|cx| app.read(cx).last_revealed_path.clone()),
+        Some(dir.join("live-job-output.mp4"))
+    );
+}
