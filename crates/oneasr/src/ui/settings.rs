@@ -711,6 +711,22 @@ fn batch_stepper(value: usize, cx: &mut Context<OneAsrApp>) -> Div {
         )
 }
 
+fn external_url_button(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+) -> gpui_kit::component::button::Button {
+    use gpui_kit::component::button::ButtonVariants as _;
+    gpui_kit::component::button::Button::new(id)
+        .small()
+        .ghost()
+        .icon(gpui_kit::component::Icon::new(icon))
+        .accessibility_label(label)
+        .tooltip(label)
+        .role(Role::Link)
+        .cursor_pointer()
+}
+
 fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     use crate::app::UpdateState;
     let ink = ink(cx);
@@ -799,19 +815,21 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
                     .child(hint),
             )
             .child(button)
+            // 官网 / GitHub 是离开应用去外部资源的入口：用 Link 角色与手形光标，
+            // 保持 Button 的焦点与键盘激活；检查更新按钮本身仍是命令 Button。
             .child(
-                btn::icon("update-homepage", IconName::Globe, t(L::S_HOMEPAGE))
-                    .small()
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                external_url_button("update-homepage", IconName::Globe, t(L::S_HOMEPAGE)).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.open_release_page(oneasr_core::update::HOMEPAGE, cx);
-                    })),
+                    }),
+                ),
             )
             .child(
-                btn::icon("update-github", IconName::Github, t(L::S_REPO_PAGE))
-                    .small()
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                external_url_button("update-github", IconName::Github, t(L::S_REPO_PAGE)).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.open_release_page(oneasr_core::update::REPO_PAGE, cx);
-                    })),
+                    }),
+                ),
             ),
     )
 }

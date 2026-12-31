@@ -1055,3 +1055,136 @@ fn shortcuts_settings_record_conflict_reset_and_capture_keys(cx: &mut TestAppCon
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn x18_button_vs_link_roles_and_keyboard_access(cx: &mut TestAppContext) {
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::Settings;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        // 外部资源是 Link，内部检查更新与复制诊断反馈保留命令 Button。
+        assert_eq!(
+            window.find("titlebar-logo").role(),
+            Some(gpui_kit::Role::Link)
+        );
+        assert_eq!(
+            window.find("update-homepage").role(),
+            Some(gpui_kit::Role::Link)
+        );
+        assert_eq!(
+            window.find("update-github").role(),
+            Some(gpui_kit::Role::Link)
+        );
+        assert_eq!(
+            window.find("update-action").role(),
+            Some(gpui_kit::Role::Button)
+        );
+        assert_eq!(
+            window.find("settings-feedback").role(),
+            Some(gpui_kit::Role::Button)
+        );
+
+        // 外链按钮键盘可达：Tab 聚焦后 Enter 打开官网。
+        let mut tabbed_home = false;
+        for _ in 0..150 {
+            if window.find("update-homepage").focused() == Some(true) {
+                tabbed_home = true;
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert!(tabbed_home, "Tab 必须能把焦点移到官网外链按钮");
+        window.press("enter", cx);
+        assert_eq!(
+            app.read(cx).last_opened_url.as_deref(),
+            Some(oneasr_core::update::HOMEPAGE),
+            "键盘 Enter 激活官网 Link 应打开官网"
+        );
+
+        // 快捷键浮层里的筛选标签、键帽与清除 chip 均为 Button 且键盘可达。
+        app.update(cx, |app, cx| app.open_shortcut_sheet(window, cx));
+        window.render_frame(cx);
+        assert!(app.read(cx).shortcut_sheet_open);
+        assert_eq!(
+            window.find("shortcut-tab-all").role(),
+            Some(gpui_kit::Role::Button)
+        );
+        assert_eq!(window.find("shortcut-tab-all").selected(), Some(true));
+        assert_eq!(
+            window.find("shortcut-tab-Playback").role(),
+            Some(gpui_kit::Role::Button)
+        );
+        let mut tab_group = false;
+        for _ in 0..150 {
+            if window.find("shortcut-tab-Playback").focused() == Some(true) {
+                tab_group = true;
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert!(tab_group, "Tab 必须能聚焦分组筛选按钮");
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("shortcut-tab-Playback").selected(),
+            Some(true),
+            "Enter 激活分组筛选应切换分组"
+        );
+
+        assert_eq!(
+            window.find("shortcut-kb-key-s").role(),
+            Some(gpui_kit::Role::Button)
+        );
+        let mut tab_key = false;
+        for _ in 0..400 {
+            if window.find("shortcut-kb-key-s").focused() == Some(true) {
+                tab_key = true;
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert!(tab_key, "Tab 必须能聚焦视觉键帽筛选键");
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).shortcut_sheet_key_filter.as_deref(),
+            Some("s"),
+            "键盘 Enter 激活键帽应写入筛选键"
+        );
+
+        assert_eq!(
+            window.find("shortcut-kb-filter-clear").role(),
+            Some(gpui_kit::Role::Button)
+        );
+        let mut tab_chip = false;
+        for _ in 0..400 {
+            if window.find("shortcut-kb-filter-clear").focused() == Some(true) {
+                tab_chip = true;
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert!(tab_chip, "Tab 必须能聚焦清除筛选按钮");
+        window.press("space", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).shortcut_sheet_key_filter,
+            None,
+            "Space 激活清除筛选按钮应清空筛选"
+        );
+    })
+    .unwrap();
+}

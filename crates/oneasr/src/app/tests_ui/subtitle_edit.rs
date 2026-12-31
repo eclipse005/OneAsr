@@ -4401,6 +4401,34 @@ fn subtitle_local_preview_confirm_stale_and_missing_media(cx: &mut TestAppContex
         );
         assert!(window.try_find("se-review-before").is_some());
         assert!(window.try_find("se-review-after").is_some());
+
+        // X18：审阅 seek 条目是内部命令 Button，Tab 聚焦后 Enter 可 seek 到该句起点。
+        assert_eq!(
+            window.find("se-review-after-0").role(),
+            Some(gpui_kit::Role::Button)
+        );
+        app.update(cx, |app, _| app.subtitle_style.position_ms = 0);
+        let expected_ms = {
+            let p = app.read(cx).subtitle_local_preview.as_ref().unwrap();
+            let b_range = p.changes[p.current].1.clone();
+            p.new_cues[b_range.start].start_ms
+        };
+        let mut tab_r = false;
+        for _ in 0..200 {
+            if window.find("se-review-after-0").focused() == Some(true) {
+                tab_r = true;
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert!(tab_r, "Tab 必须能聚焦审阅 seek 条目");
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).style_state().position_ms,
+            expected_ms,
+            "键盘 Enter 激活审阅条目应 seek 到该句 start_ms={expected_ms}"
+        );
         // 文档在预览期间被改动：确认时判为过期并丢弃。
         app.update(cx, |app, cx| {
             let state = app.subtitle.as_mut().unwrap();
@@ -4504,6 +4532,30 @@ fn subtitle_quality_export_selected_and_local_style_roundtrip(cx: &mut TestAppCo
         let first = issues[0].cue_ix;
         app.update(cx, |app, cx| app.jump_to_subtitle_issue(first, window, cx));
         assert_eq!(app.read(cx).subtitle_state().unwrap().selected, Some(first));
+
+        // X18：质检跳转条是内部命令 Button（默认箭头光标），Tab 聚焦后 Enter 可触发。
+        assert_eq!(
+            window.find("se-quality-issue-1").role(),
+            Some(gpui_kit::Role::Button)
+        );
+        app.update(cx, |app, cx| app.select_subtitle_cue(0, cx));
+        window.render_frame(cx);
+        let mut tab_q = false;
+        for _ in 0..300 {
+            if window.find("se-quality-issue-1").focused() == Some(true) {
+                tab_q = true;
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert!(tab_q, "Tab 必须能聚焦质检问题跳转条目");
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).subtitle_state().unwrap().selected,
+            Some(1),
+            "键盘 Enter 激活质检条目应跳到问题句 1"
+        );
 
         app.update(cx, |app, cx| {
             app.select_subtitle_cue(1, cx);

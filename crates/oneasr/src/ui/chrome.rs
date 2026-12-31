@@ -185,17 +185,42 @@ pub fn sidebar(
         layout::Width::Compact
     );
     let collapsed = sidebar_collapsed_now(app, window);
+    let expanded_w = expanded_sidebar_width(ui_lang());
+    // 手动切换的宽度走 spring 短过渡（进度常量采样，静止时官方实现不请求帧）；
+    // 窗宽自动收起/语言切换保持即时换宽，免得拖窗口时整栏追尾。
+    // 弹簧目标始终跟当前有效收起态走：窄窗自动收起后手动展开时，弹簧也从当前
+    // 收起位置与速度起步，不会默认停在展开位置导致首帧跳变。
+    let manual_target = if collapsed { 1.0_f32 } else { 0.0_f32 };
+    let manual = spring(
+        "sidebar-width",
+        manual_target,
+        motion::spring_control(cx),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let progress = if app.sidebar_collapsed.is_some() {
+        manual
+    } else if window_compact {
+        1.0
+    } else {
+        0.0
+    };
+    #[cfg(test)]
+    app.last_sidebar_label_opacity
+        .set(nav_label_opacity(progress));
+
     let main_active = NAV_MAIN.iter().position(|s| *s == app.screen);
     let secondary_active = NAV_SECONDARY.iter().position(|s| *s == app.screen);
     let bottom_active = NAV_BOTTOM.iter().position(|s| *s == app.screen);
-    let main_col = nav_group("top", NAV_MAIN, main_active, collapsed, app, window, cx)
+    let main_col = nav_group("top", NAV_MAIN, main_active, progress, app, window, cx)
         .px(px(space::S2))
         .pt(px(space::S3));
     let secondary_col = nav_group(
         "middle",
         NAV_SECONDARY,
         secondary_active,
-        collapsed,
+        progress,
         app,
         window,
         cx,
@@ -216,35 +241,18 @@ pub fn sidebar(
             "bottom",
             NAV_BOTTOM,
             bottom_active,
-            collapsed,
+            progress,
             app,
             window,
             cx,
         ))
-        .child(sidebar_toggle_row(collapsed, &app.sidebar_focus, cx));
+        .child(sidebar_toggle_row(
+            collapsed,
+            progress,
+            &app.sidebar_focus,
+            cx,
+        ));
 
-    let expanded_w = expanded_sidebar_width(ui_lang());
-    // 手动切换的宽度走 spring 短过渡（进度常量采样，静止时官方实现不请求帧）；
-    // 窗宽自动收起/语言切换保持即时换宽，免得拖窗口时整栏追尾。
-    let manual = spring(
-        "sidebar-width",
-        if app.sidebar_collapsed.unwrap_or(false) {
-            1.0_f32
-        } else {
-            0.0_f32
-        },
-        motion::spring_control(cx),
-        window,
-        cx,
-    )
-    .clamp(0.0, 1.0);
-    let progress = if app.sidebar_collapsed.is_some() {
-        manual
-    } else if window_compact {
-        1.0
-    } else {
-        0.0
-    };
     let sidebar_w = expanded_w + (size::SIDEBAR_COMPACT - expanded_w) * progress;
     div()
         .id("sidebar")
@@ -368,8 +376,15 @@ fn titlebar_logo(
 /// 但画在导航药丸的容器外面，选中胶囊不会盖上来。
 /// 只挂 on_click：聚焦的可点击元素在 Enter/Space 松开时会再合成一次点击，
 /// 同时挂 on_key_down 会切换两次、看起来像没反应。
+/// 侧栏文字不透明度：展开的后半程（弹簧 progress 0.5→0）从 0 渐变到 1，
+/// 收起沿同一条曲线反向走 1→0。只取决于弹簧当前位置，快速反向无跳变。
+pub(crate) fn nav_label_opacity(progress: f32) -> f32 {
+    ((0.5 - progress.clamp(0.0, 1.0)) * 2.0).clamp(0.0, 1.0)
+}
+
 fn sidebar_toggle_row(
     collapsed: bool,
+    progress: f32,
     focus: &FocusHandle,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
@@ -378,6 +393,13 @@ fn sidebar_toggle_row(
         t(L::SIDEBAR_EXPAND)
     } else {
         t(L::SIDEBAR_COLLAPSE)
+    };
+    let fully_collapsed = progress >= 1.0;
+    let label_opacity = nav_label_opacity(progress);
+    let label_text = if progress < 0.5 {
+        t(L::SIDEBAR_COLLAPSE)
+    } else {
+        t(L::SIDEBAR_EXPAND)
     };
     let icon = if collapsed {
         IconName::PanelLeftOpen
@@ -394,8 +416,11 @@ fn sidebar_toggle_row(
         .mb(px(2.0))
         .flex()
         .items_center()
-        .when(collapsed, |this| this.justify_center())
-        .when(!collapsed, |this| this.px(px(space::S2)).gap(px(space::S2)))
+        .overflow_hidden()
+        .when(fully_collapsed, |this| this.justify_center())
+        .when(!fully_collapsed, |this| {
+            this.px(px(space::S2)).gap(px(space::S2))
+        })
         .rounded(px(radius::CONTROL))
         .text_size(px(fs::BODY))
         .text_color(ink.muted)
@@ -426,17 +451,20 @@ fn sidebar_toggle_row(
                         .text_color(ink.muted),
                 ),
         )
-        .when(!collapsed, |this| {
+        .when(!fully_collapsed, |this| {
             this.child(
                 div()
                     .id("sidebar-toggle-label")
                     .test_support()
                     .flex_shrink_0()
+                    .min_w_0()
+                    .overflow_hidden()
                     .whitespace_nowrap()
-                    .child(t(L::SIDEBAR_COLLAPSE)),
+                    .opacity(label_opacity)
+                    .child(label_text),
             )
         })
-        .when(collapsed, |this| {
+        .when(fully_collapsed, |this| {
             this.tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tooltip_label).build(window, cx)
             })
@@ -466,7 +494,7 @@ fn nav_group(
     key: &'static str,
     screens: &[Screen],
     active: Option<usize>,
-    compact: bool,
+    collapse_progress: f32,
     app: &OneAsrApp,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
@@ -535,7 +563,7 @@ fn nav_group(
         },
     );
     for screen in screens {
-        rows_col = rows_col.child(nav_item(app, *screen, compact, window, cx));
+        rows_col = rows_col.child(nav_item(app, *screen, collapse_progress, window, cx));
     }
 
     div()
@@ -547,10 +575,12 @@ fn nav_group(
 fn nav_item(
     app: &OneAsrApp,
     screen: Screen,
-    compact: bool,
+    collapse_progress: f32,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
+    let fully_collapsed = collapse_progress >= 1.0;
+    let label_opacity = nav_label_opacity(collapse_progress);
     let ink = ink(cx);
     let active = app.screen == screen;
     let fg = if active { ink.accent_fg } else { ink.muted };
@@ -586,8 +616,11 @@ fn nav_item(
         .mb(px(2.0))
         .flex()
         .items_center()
-        .when(compact, |this| this.justify_center())
-        .when(!compact, |this| this.px(px(space::S2)).gap(px(space::S2)))
+        .overflow_hidden()
+        .when(fully_collapsed, |this| this.justify_center())
+        .when(!fully_collapsed, |this| {
+            this.px(px(space::S2)).gap(px(space::S2))
+        })
         .rounded(px(radius::CONTROL))
         .text_size(px(fs::BODY))
         .font_weight(weight)
@@ -636,7 +669,8 @@ fn nav_item(
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.go_screen(screen, window, cx);
         }))
-        .when(!compact, |this| {
+        // 完全收起后才卸载不可见文字；弹簧行进途中始终留在裁切盒内连续渐变。
+        .when(!fully_collapsed, |this| {
             this.child(
                 div()
                     .id(ElementId::Name(
@@ -644,11 +678,14 @@ fn nav_item(
                     ))
                     .test_support()
                     .flex_shrink_0()
+                    .min_w_0()
+                    .overflow_hidden()
                     .whitespace_nowrap()
+                    .opacity(label_opacity)
                     .child(screen.nav_label()),
             )
         })
-        .when(compact, |this| {
+        .when(fully_collapsed, |this| {
             this.tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tooltip_label.clone()).build(window, cx)
             })
@@ -1136,10 +1173,17 @@ fn burn_progress_entry(
         .as_ref()
         .map(|eta| format!("{label} · {eta}"))
         .unwrap_or_else(|| label.clone());
+    let focus = crate::ui::keyed_tab_focus(
+        window,
+        cx,
+        ElementId::Name("status-burn-progress-focus".into()),
+    );
     Some(
         div()
             .id("status-burn-progress")
             .test_support()
+            .track_focus(&focus)
+            .tab_index(0)
             .role(Role::Button)
             .aria_label(full_label)
             .h(px(size::CONTROL_ROW))
@@ -1154,7 +1198,8 @@ fn burn_progress_entry(
             .text_color(ink.accent_fg)
             .text_size(px(fs::META))
             .font_features(crate::design::tabular())
-            .cursor_pointer()
+            // 内部命令入口用默认箭头光标，键盘 Tab 可聚焦、Enter/Space 触发。
+            .focus_visible(|s| s.bg(ink.hover))
             .hover(|s| s.bg(ink.hover))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.jump_to_burn_progress(window, cx);
@@ -2403,12 +2448,34 @@ fn engine_asr_row(
 
 #[cfg(test)]
 mod tests {
-    use super::{nav_anim_spec, nav_pill_rect, notice_anim_id, script_polish_notice_text};
+    use super::{
+        nav_anim_spec, nav_label_opacity, nav_pill_rect, notice_anim_id, script_polish_notice_text,
+    };
     use crate::app::Notice;
     use crate::app::NoticeKind;
     use crate::ui::Screen;
     use oneasr_core::ModelId;
     use oneasr_core::i18n::UiLang;
+
+    #[test]
+    fn nav_label_opacity_follows_latter_half_of_spring_progress() {
+        assert_eq!(nav_label_opacity(0.0), 1.0);
+        assert_eq!(nav_label_opacity(0.25), 0.5);
+        assert_eq!(nav_label_opacity(0.5), 0.0);
+        assert_eq!(nav_label_opacity(0.75), 0.0);
+        assert_eq!(nav_label_opacity(1.0), 0.0);
+        // 随 progress 单调不增、无瞬时跳变：每 0.01 的弹簧位置变化最多改 0.02 透明度。
+        let curve: Vec<f32> = (0..=100)
+            .map(|i| nav_label_opacity(i as f32 / 100.0))
+            .collect();
+        for pair in curve.windows(2) {
+            let delta = pair[1] - pair[0];
+            assert!(
+                (-0.0201..=1e-6).contains(&delta),
+                "相邻位置透明度跳变：{pair:?}"
+            );
+        }
+    }
 
     #[test]
     fn polish_result_notice_renamed_only_for_transcript_ok_notice() {

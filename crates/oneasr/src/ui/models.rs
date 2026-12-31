@@ -510,11 +510,14 @@ fn model_select_card(
     let missing = status == ModelDirStatus::Absent && percent.is_none();
     let card_menu = model_card_menu_spec(app, effective, selected, true, percent.is_some(), cx);
     let context_menu = card_menu.clone();
+    let card_rect_key = format!("models-card-{}", card_id.as_str());
+    let card_rects = app.score_tip_card_rects.clone();
     div()
         .id(ElementId::Name(
             format!("models-card-{}", card_id.as_str()).into(),
         ))
         .test_support()
+        .relative()
         .flex_1()
         .min_w_0()
         .h_full()
@@ -635,6 +638,17 @@ fn model_select_card(
                         cx,
                     )),
             ),
+        )
+        // 绝对定位量测层不占布局：实时上报本卡窗口矩形给评分浮层做源卡内避让。
+        .child(
+            canvas(
+                move |b, _, _| {
+                    card_rects.borrow_mut().insert(card_rect_key.clone(), b);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
         )
         .context_menu(move |menu, window, cx| {
             model_card_menu_items(&context_menu, menu, window, cx)
@@ -897,12 +911,15 @@ fn install_strip(
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
     let card_menu = model_card_menu_spec(app, id, false, false, percent.is_some(), cx);
     let context_menu = card_menu.clone();
+    let card_rect_key = format!("models-install-{}", id.as_str());
+    let card_rects = app.score_tip_card_rects.clone();
 
     div()
         .id(ElementId::Name(
             format!("models-install-{}", id.as_str()).into(),
         ))
         .test_support()
+        .relative()
         .w_full()
         .flex()
         .flex_col()
@@ -970,6 +987,16 @@ fn install_strip(
                 .w_full(),
             )
         })
+        .child(
+            canvas(
+                move |b, _, _| {
+                    card_rects.borrow_mut().insert(card_rect_key.clone(), b);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
         .context_menu(move |menu, window, cx| {
             model_card_menu_items(&context_menu, menu, window, cx)
         })

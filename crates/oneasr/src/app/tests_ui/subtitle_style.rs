@@ -1564,6 +1564,11 @@ fn font_input_live_search_filters_ranks_and_applies_via_keyboard_and_click(
             "输入字符后 font_suggest.open 应为 true"
         );
         let popup = window.within("se-font-suggest-popup");
+        assert_eq!(
+            popup.find_by_label("YaHei UI").role(),
+            Some(gpui_kit::Role::MenuItem),
+            "字体建议项保留 MenuItem 原生角色（默认箭头光标、输入框方向键+Enter 可达）"
+        );
         let y_prefix = popup
             .try_find_by_label("YaHei UI")
             .expect("前缀命中")
@@ -4486,4 +4491,119 @@ fn burn_done_notice_opens_actual_folder_only_for_current_success(cx: &mut TestAp
         cx.update(|cx| app.read(cx).last_revealed_path.clone()),
         Some(dir.join("live-job-output.mp4"))
     );
+}
+
+#[gpui_kit::test]
+fn speed_popover_exit_unmounts_role_and_occlude_and_passes_click_through(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::LinkedVideo;
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use std::time::Duration;
+
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "speed_exit_passthrough.srt",
+        "1\n00:00:00,000 --> 00:00:10,000\n倍速退场\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("speed-exit.mp4"),
+                dimensions: Some((16, 9)),
+                duration_sec: Some(10.),
+                fps: Some(24.),
+            });
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("se-speed-toggle", cx);
+        for _ in 0..3 {
+            window.render_frame(cx);
+        }
+        assert!(app.read(cx).style_state().speed_popover_open);
+        assert_eq!(
+            window.find("se-speed-popover").role(),
+            Some(gpui_kit::Role::Group)
+        );
+        assert_eq!(
+            window.find("se-speed-opt-2").role(),
+            Some(gpui_kit::Role::Button)
+        );
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(500));
+
+    // 先把窗口焦点放到非字幕编辑句柄上，便于点击穿透后观察焦点归属。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.focus.focus(window, cx);
+        });
+        app.update(cx, |app, cx| app.close_speed_popover(false, window, cx));
+        window.render_frame(cx);
+
+        assert!(
+            window.try_find("se-speed-popover").is_none(),
+            "打开态胶囊 id 立即卸载"
+        );
+        assert!(
+            !app.read(cx).style_state().speed_popover_open,
+            "逻辑状态已关闭"
+        );
+        let exiting = window.find("se-speed-popover-exiting");
+        assert_eq!(exiting.role(), None, "退场胶囊 Role::Group 已卸载");
+        assert_eq!(
+            window.find("se-speed-opt-2").role(),
+            None,
+            "退场档位 Role::Button 已卸载"
+        );
+        assert_eq!(window.find("se-speed-opt-2").disabled(), Some(true));
+        assert!(
+            !app.read(cx).subtitle_focus.is_focused(window),
+            "close_speed_popover(false) 不应自行改焦点"
+        );
+    })
+    .unwrap();
+
+    // 退场中段：纯绘制胶囊仍在场且位置随退出偏移采样变化，但点击必须直达底层预览。
+    cx.executor()
+        .advance_clock(crate::design::motion::DUR_EXIT / 3);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let exiting_bounds = window.find("se-speed-popover-exiting").bounds();
+        let pt = exiting_bounds.center();
+        let stage = window.find("se-preview-frame").bounds();
+        assert!(
+            stage.contains(&pt),
+            "退场胶囊中心应压在预览区上：pop={exiting_bounds:?} stage={stage:?}"
+        );
+
+        window.pointer_down(pt, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(pt, gpui_kit::MouseButton::Left, cx);
+        window.render_frame(cx);
+        assert!(
+            app.read(cx).subtitle_focus.is_focused(window),
+            "退场期真实点击必须穿透命中底层 se-preview-frame（触发其点击回调聚焦字幕），位置={pt:?}"
+        );
+    })
+    .unwrap();
+
+    cx.executor()
+        .advance_clock(crate::design::motion::DUR_EXIT * 3);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("se-speed-popover-exiting").is_none(),
+            "退场结束后倍速胶囊应完全卸载"
+        );
+    })
+    .unwrap();
 }

@@ -1558,7 +1558,6 @@ fn speed_popover(
             div()
                 .id(ElementId::Name(format!("se-speed-opt-{ix}").into()))
                 .test_support()
-                .role(Role::Button)
                 .aria_label(label.clone())
                 .aria_selected(is_current)
                 .relative()
@@ -1576,16 +1575,22 @@ fn speed_popover(
                     el.hover(|s| s.bg(ink.hover).text_color(ink.fg))
                 })
                 .when(open, |el| {
-                    el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.pick_playback_speed(preset, window, cx);
-                    }))
+                    el.role(Role::Button).on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.pick_playback_speed(preset, window, cx);
+                        },
+                    ))
                 })
+                // 退场档位只留绘制与 disabled 标记，角色已卸载、不挂 hitbox。
+                .when(!open, |el| el.aria_disabled(true))
                 .child(label)
                 .into_any_element()
         })
         .collect();
 
+    // 逻辑关闭立即去掉 Role::Group 与 .occlude()：退场胶囊只做纯绘制淡入滑出，
+    // 不再拦截或遮挡底下的预览画面点击；打开态才挂角色、遮罩和外部点击关闭。
     let capsule = div()
         .id(if open {
             "se-speed-popover"
@@ -1593,9 +1598,6 @@ fn speed_popover(
             "se-speed-popover-exiting"
         })
         .test_support()
-        .role(Role::Group)
-        .aria_label(t(L::SE_PLAYBACK_SPEED))
-        .occlude()
         .p(px(PAD))
         .rounded_full()
         .bg(ink.surface)
@@ -1605,11 +1607,15 @@ fn speed_popover(
         .opacity(opacity)
         .when(open, |el| {
             let trigger_bounds = trigger_bounds.clone();
-            el.on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                if e.button != MouseButton::Left || !trigger_bounds.get().contains(&e.position) {
-                    this.close_speed_popover(false, window, cx);
-                }
-            }))
+            el.role(Role::Group)
+                .aria_label(t(L::SE_PLAYBACK_SPEED))
+                .occlude()
+                .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    if e.button != MouseButton::Left || !trigger_bounds.get().contains(&e.position)
+                    {
+                        this.close_speed_popover(false, window, cx);
+                    }
+                }))
         })
         .child(
             div()
@@ -3496,7 +3502,7 @@ fn font_suggest_popup(
                 .gap(px(space::S2))
                 .text_size(px(fs::BODY))
                 .text_color(ink.fg)
-                .cursor_pointer()
+                // 菜单建议项用默认箭头光标；键盘由字体输入框 ↑/↓ 与 Enter 驱动。
                 .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
                     if this.subtitle_style.font_suggest.selected != Some(ix) {
                         this.subtitle_style.font_suggest.selected = Some(ix);

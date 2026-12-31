@@ -328,6 +328,43 @@ pub enum Msg {
     UpdateChecked(Result<oneasr_core::update::UpdateStatus, oneasr_core::update::UpdateError>),
 }
 
+/// 壳层切页首次进场：每个页面每次应用会话只首次进入播放一次 `0→1` 淡入。
+/// `visited` 在首次进入当帧登记，但播放中的序列由 `playing` 决定——下一帧 render
+/// 命中 `visited` 也不能把进行中的淡入提前掐成 1.0；回访才直接落位 1.0。
+/// 统计页由自身 `EntranceMemo` 与错峰独立管理，不走壳层淡入。
+#[derive(Default)]
+pub(crate) struct ScreenEntrance {
+    visited: std::collections::HashSet<crate::ui::Screen>,
+    playing: Option<(crate::ui::Screen, Instant, Duration)>,
+}
+
+impl ScreenEntrance {
+    pub(crate) fn should_animate(
+        &mut self,
+        screen: crate::ui::Screen,
+        now: Instant,
+        duration: Duration,
+        reduce_motion: bool,
+    ) -> bool {
+        if reduce_motion || screen == crate::ui::Screen::Stats {
+            self.visited.insert(screen);
+            self.playing = None;
+            return false;
+        }
+        if let Some((active, started, span)) = self.playing {
+            if active == screen && now.saturating_duration_since(started) < span {
+                return true;
+            }
+            self.playing = None;
+        }
+        if self.visited.insert(screen) {
+            self.playing = Some((screen, now, duration));
+            return true;
+        }
+        false
+    }
+}
+
 pub(crate) struct OneAsrApp {
     pub(crate) focus: FocusHandle,
     pub(crate) sidebar_focus: FocusHandle,
@@ -380,6 +417,13 @@ pub(crate) struct OneAsrApp {
     pub(crate) subtitle_local_gen: u64,
 
     pub(crate) screen: crate::ui::Screen,
+    /// 壳层切页首次进场记录（每个页面每次应用会话只淡入一次）。
+    pub(crate) screen_entrance: ScreenEntrance,
+    /// 测试观察壳层切页透明度用（生产不额外存状态读数）。
+    #[cfg(test)]
+    pub(crate) last_screen_shell_opacity: f32,
+    #[cfg(test)]
+    pub(crate) last_sidebar_label_opacity: std::cell::Cell<f32>,
     /// 左栏收起的手动覆盖：None 跟随窗宽自动收起（窄窗图标轨），
     /// Some(true/false) 是用户点过切换按钮后的选择，本次会话内记住，
     /// 不落盘（设置文件不跟着变）。
@@ -428,6 +472,8 @@ pub(crate) struct OneAsrApp {
 
     /// 跟着光标走的评分明细浮层。
     pub(crate) score_tip: ScoreTipState,
+    /// 模型页各源卡的实时窗口矩形（量测于卡片 prepaint），供评分浮层在源卡内避让。
+    pub(crate) score_tip_card_rects: crate::ui::score_tip::CardRectMap,
 
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -634,6 +680,11 @@ impl OneAsrApp {
             subtitle_local_preview: None,
             subtitle_local_gen: 0,
             screen: crate::ui::Screen::Queue,
+            screen_entrance: ScreenEntrance::default(),
+            #[cfg(test)]
+            last_screen_shell_opacity: 1.0,
+            #[cfg(test)]
+            last_sidebar_label_opacity: std::cell::Cell::new(1.0),
             sidebar_collapsed: None,
             titlebar_logo_hovered: false,
             titlebar_logo_pressed: false,
@@ -670,6 +721,7 @@ impl OneAsrApp {
             lang_picker: None,
             engine_menu: None,
             score_tip: ScoreTipState::default(),
+            score_tip_card_rects: Default::default(),
             tx,
             rx,
         };
@@ -1978,6 +2030,27 @@ mod tests {
         // 失败/普通通知即使带 detail 详情也不出打开目录动作。
         let failed = Notice::error("boom").with_detail("/some/path.mp4");
         assert_eq!(failed.open_folder_path(), None);
+    }
+
+    #[test]
+    fn screen_entrance_plays_first_visit_only_and_survives_same_frame_rerender() {
+        use super::ScreenEntrance;
+        use crate::ui::Screen;
+        use std::time::{Duration, Instant};
+
+        let mut memo = ScreenEntrance::default();
+        let t0 = Instant::now();
+        let span = Duration::from_millis(120);
+        assert!(memo.should_animate(Screen::Models, t0, span, false));
+        assert!(memo.should_animate(Screen::Models, t0 + Duration::from_millis(30), span, false));
+        assert!(memo.should_animate(Screen::Models, t0 + Duration::from_millis(110), span, false));
+        assert!(!memo.should_animate(Screen::Models, t0 + Duration::from_millis(120), span, false));
+        assert!(!memo.should_animate(Screen::Models, t0 + Duration::from_secs(5), span, false));
+        assert!(memo.should_animate(Screen::History, t0, span, false));
+        assert!(!memo.should_animate(Screen::Models, t0 + Duration::from_millis(10), span, false));
+        assert!(!memo.should_animate(Screen::Stats, t0, span, false));
+        assert!(!memo.should_animate(Screen::Queue, t0, span, true));
+        assert!(!memo.should_animate(Screen::Queue, t0, span, false));
     }
 
     #[cfg(unix)]

@@ -473,9 +473,12 @@ pub(crate) fn layer(
         key_filter,
         recording.is_some(),
         exiting,
+        window,
         cx,
     );
-    let tabs = group_tabs(active_tab, key_filter, platform, &ink, lang, exiting, cx);
+    let tabs = group_tabs(
+        active_tab, key_filter, platform, &ink, lang, exiting, window, cx,
+    );
 
     let filtered_specs: Vec<&'static CommandSpec> = keymap::COMMANDS
         .iter()
@@ -831,6 +834,7 @@ fn visual_keyboard(
     key_filter: Option<&str>,
     is_recording: bool,
     exiting: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let unit_w = (inner_w - CLUSTER_GAP) / ((MAIN_UNITS + SIDE_UNITS) as f32 / 100.0);
@@ -850,6 +854,7 @@ fn visual_keyboard(
                 key_filter,
                 is_recording,
                 exiting,
+                window,
                 cx,
             ));
         }
@@ -867,6 +872,7 @@ fn visual_keyboard(
                 key_filter,
                 is_recording,
                 exiting,
+                window,
                 cx,
             ));
         }
@@ -979,6 +985,7 @@ fn render_keycap(
     key_filter: Option<&str>,
     is_recording: bool,
     exiting: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let slot_w = (key.width_u as f32 / 100.0) * unit_w;
@@ -1056,6 +1063,17 @@ fn render_keycap(
         ElementId::Name(format!("shortcut-kb-key-{token}").into())
     };
 
+    let cap_focus = window
+        .use_keyed_state(
+            ElementId::Name(format!("shortcut-kb-key-focus-{token}").into()),
+            cx,
+            |_, cx| cx.focus_handle(),
+        )
+        .read(cx)
+        .clone()
+        .tab_index(0)
+        .tab_stop(!exiting);
+
     let cap = div()
         .id(cap_id)
         .test_support()
@@ -1066,7 +1084,6 @@ fn render_keycap(
         .border_1()
         .border_color(border)
         .bg(bg)
-        .cursor_pointer()
         .relative()
         .flex()
         .items_center()
@@ -1078,13 +1095,21 @@ fn render_keycap(
             FontWeight(500.0)
         })
         .text_color(fg)
-        .hover(|s| {
-            if is_active {
-                s.bg(ink.accent)
-            } else {
-                s.bg(ink.hover).border_color(ink.control)
-            }
+        .when(!exiting, |el| {
+            el.role(Role::Button)
+                .aria_selected(is_filtered)
+                .track_focus(&cap_focus)
+                .tab_index(0)
+                .focus_visible(|s| s.border_color(ink.accent))
+                .hover(|s| {
+                    if is_active {
+                        s.bg(ink.accent)
+                    } else {
+                        s.bg(ink.hover).border_color(ink.control)
+                    }
+                })
         })
+        .when(exiting, |el| el.aria_disabled(true))
         .tooltip(move |window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
         })
@@ -1125,6 +1150,7 @@ fn render_keycap(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn group_tabs(
     active: ShortcutSheetTab,
     key_filter: Option<&str>,
@@ -1132,6 +1158,7 @@ fn group_tabs(
     ink: &Ink,
     lang: UiLang,
     exiting: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let mut left = div().flex().flex_wrap().items_center().gap(px(space::S2));
@@ -1143,6 +1170,7 @@ fn group_tabs(
         active == ShortcutSheetTab::All,
         ink,
         exiting,
+        window,
         cx,
     ));
     for group in ShortcutGroup::ALL {
@@ -1158,6 +1186,7 @@ fn group_tabs(
             active == ShortcutSheetTab::Group(group),
             ink,
             exiting,
+            window,
             cx,
         ));
     }
@@ -1169,16 +1198,26 @@ fn group_tabs(
         active == ShortcutSheetTab::Mouse,
         ink,
         exiting,
+        window,
         cx,
     ));
 
     let filter_chip = key_filter.map(|token| {
         let label = crate::i18n::sc_kb_filter_chip(&key_display_label(token, platform), lang);
+        let chip_focus = window
+            .use_keyed_state(
+                ElementId::Name("shortcut-kb-filter-clear-focus".into()),
+                cx,
+                |_, cx| cx.focus_handle(),
+            )
+            .read(cx)
+            .clone()
+            .tab_index(0)
+            .tab_stop(!exiting);
         div()
             .id("shortcut-kb-filter-clear")
             .test_support()
             .aria_label(t(L::SC_KB_FILTER_CLEAR))
-            .cursor_pointer()
             .h(px(26.0))
             .px(px(space::S2))
             .rounded_full()
@@ -1198,10 +1237,15 @@ fn group_tabs(
                     .text_color(ink.accent_fg),
             )
             .when(!exiting, |el| {
-                el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.clear_shortcut_key_filter(cx);
-                }))
+                el.role(Role::Button)
+                    .track_focus(&chip_focus)
+                    .tab_index(0)
+                    .focus_visible(|s| s.border_color(ink.accent))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.clear_shortcut_key_filter(cx);
+                    }))
             })
+            .when(exiting, |el| el.aria_disabled(true))
     });
 
     div()
@@ -1224,13 +1268,24 @@ fn group_tab(
     selected: bool,
     ink: &Ink,
     exiting: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
+    let id = id.into();
+    let focus = window
+        .use_keyed_state(
+            ElementId::Name(format!("shortcut-tab-focus-{label}").into()),
+            cx,
+            |_, cx| cx.focus_handle(),
+        )
+        .read(cx)
+        .clone()
+        .tab_index(0)
+        .tab_stop(!exiting);
     div()
         .id(id)
         .test_support()
         .aria_label(label)
-        .cursor_pointer()
         .h(px(26.0))
         .px(px(space::S3))
         .rounded_full()
@@ -1245,7 +1300,6 @@ fn group_tab(
         } else {
             ink.raised.alpha(0.6)
         })
-        .hover(|s| s.bg(if selected { ink.accent_soft } else { ink.hover }))
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -1269,10 +1323,17 @@ fn group_tab(
                 .child(count.to_string()),
         )
         .when(!exiting, |el| {
-            el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.set_shortcut_sheet_tab(target, cx);
-            }))
+            el.role(Role::Button)
+                .aria_selected(selected)
+                .track_focus(&focus)
+                .tab_index(0)
+                .focus_visible(|s| s.border_color(ink.accent))
+                .hover(|s| s.bg(if selected { ink.accent_soft } else { ink.hover }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_shortcut_sheet_tab(target, cx);
+                }))
         })
+        .when(exiting, |el| el.aria_disabled(true))
         .into_any_element()
 }
 

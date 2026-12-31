@@ -893,8 +893,23 @@ fn the_score_tip_shows_up_at_the_cursor(cx: &mut TestAppContext) {
     //
     // 推进时钟必须在 App 借用之外：`cx.update(...)` 会借住 App，
     // 而被唤醒的前台任务还要再借一次，借重了直接 panic。
+    // 400ms 打开延时边界：差 20ms 不开，越过 400ms 才开。
     cx.executor()
-        .advance_clock(std::time::Duration::from_millis(600));
+        .advance_clock(std::time::Duration::from_millis(
+            crate::design::motion::DELAY_HOVER_OPEN
+                .as_millis()
+                .saturating_sub(20) as u64,
+        ));
+    cx.run_until_parked();
+    let still_early = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("score-tip").is_some()
+        })
+        .expect("渲染评分浮层");
+    assert!(!still_early, "DELAY_HOVER_OPEN 未满 400ms 前浮层不许出现");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(40));
     cx.run_until_parked();
 
     let tip = cx
@@ -927,6 +942,16 @@ fn the_score_tip_shows_up_at_the_cursor(cx: &mut TestAppContext) {
     assert!(
         f32::from(tip.size.width) >= 80.0 && f32::from(tip.size.height) >= 16.0,
         "浮层要有明细文字，不能是空壳：tip={tip:?}"
+    );
+    let source_card = cx
+        .update(|cx| {
+            let map = app.read(cx).score_tip_card_rects.borrow();
+            map.values().find(|r| r.contains(&cursor)).copied()
+        })
+        .expect("模型页卡片 prepaint 应上报源卡窗口矩形");
+    assert!(
+        tip.left() >= source_card.left() - px(1.0) && tip.right() <= source_card.right() + px(1.0),
+        "评分浮层必须收在源卡左右边界内、减少遮挡邻卡分数：tip={tip:?} card={source_card:?}"
     );
     let detail = cx.update(|cx| app.read(cx).score_tip.text.clone());
     assert!(
@@ -2118,13 +2143,18 @@ fn history_export_popover_opens_at_the_row_button_and_stays_compact(cx: &mut Tes
     cx.executor().advance_clock(exit / 2);
     cx.update_window(handle, |_, w, cx| {
         w.render_frame(cx);
-        w.find("history-export-panel");
+        assert_eq!(w.find("history-export-panel").role(), None);
+        assert!(
+            w.try_find("history-export-anchor").is_none(),
+            "逻辑关闭后退场期间活动 Popover 触发层必须已卸载"
+        );
         for id in [
             "history-fmt-srt",
             "history-export-cancel",
             "history-export-confirm",
         ] {
             assert_eq!(w.find(id).disabled(), Some(true), "{id}");
+            assert_eq!(w.find(id).role(), None, "退场控件角色必须卸载：{id}");
         }
     })
     .unwrap();
@@ -3710,5 +3740,274 @@ fn burn_progress_entry_shared_across_tabs_jumps_to_inspector_and_fits_min_window
         .unwrap();
     }
 
+    // X18：底栏压制入口是内部命令 Button（默认箭头光标语义），Tab 可聚焦、Enter 可触发。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.go_screen(Screen::Queue, window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("status-burn-progress").role(),
+            Some(gpui_kit::Role::Button)
+        );
+        let mut tabbed = false;
+        for _ in 0..120 {
+            if window.find("status-burn-progress").focused() == Some(true) {
+                tabbed = true;
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert!(tabbed, "Tab 必须能把焦点移到 status-burn-progress");
+        window.press("enter", cx);
+        for _ in 0..4 {
+            window.render_frame(cx);
+        }
+        assert_eq!(
+            app.read(cx).screen,
+            Screen::SubtitleEdit,
+            "Enter 激活压制入口应跳回字幕编辑页"
+        );
+    })
+    .unwrap();
+
     cx.update(|cx| cx.set_reduce_motion(false));
+}
+
+#[gpui_kit::test]
+fn screen_shell_fades_only_on_first_visit_per_session(cx: &mut TestAppContext) {
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+    use std::time::Duration;
+
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::Queue;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+    let render_opacity = |cx: &mut TestAppContext, advance_ms: u64| -> f32 {
+        cx.executor()
+            .advance_clock(Duration::from_millis(advance_ms));
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            app.read(cx).last_screen_shell_opacity
+        })
+        .expect("render shell frame")
+    };
+
+    // 初始页 Queue 首次进入淡入：同刻下一帧 render 不得掐断进行中的动画。
+    assert_eq!(render_opacity(cx, 0), 0.0, "首次进入首帧从 0 开始淡入");
+    let q_mid = render_opacity(cx, 30);
+    assert!(
+        q_mid > 0.0 && q_mid < 1.0,
+        "Queue 淡入途中应在 0..1 之间：{q_mid}"
+    );
+    assert_eq!(
+        render_opacity(cx, 0),
+        q_mid,
+        "进行中的首次淡入不能被下一帧 render 提前掐成 1.0"
+    );
+    assert_eq!(render_opacity(cx, 400), 1.0);
+
+    // 首次进入 A=Models，播到一半切去 B=Hotwords，再快速回访 A。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = Screen::Models;
+            cx.notify();
+        });
+    });
+    assert_eq!(render_opacity(cx, 0), 0.0);
+    let a_mid = render_opacity(cx, 35);
+    assert!(a_mid > 0.0 && a_mid < 1.0, "A 淡入途中：{a_mid}");
+    assert_eq!(
+        render_opacity(cx, 0),
+        a_mid,
+        "A 进行中的首次进场不被下一帧掐断"
+    );
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = Screen::Hotwords;
+            cx.notify();
+        });
+    });
+    assert_eq!(render_opacity(cx, 0), 0.0, "B 首次进入也播放淡入");
+    let b_mid = render_opacity(cx, 15);
+    assert!(b_mid > 0.0 && b_mid < 1.0, "B 淡入途中：{b_mid}");
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = Screen::Models;
+            cx.notify();
+        });
+    });
+    assert_eq!(
+        render_opacity(cx, 0),
+        1.0,
+        "快速回访 A：首帧透明度必须直接 == 1.0，不重播进场"
+    );
+    assert_eq!(render_opacity(cx, 0), 1.0);
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = Screen::Hotwords;
+            cx.notify();
+        });
+    });
+    assert_eq!(render_opacity(cx, 0), 1.0, "回访 B 首帧同样是 1.0");
+
+    // 统计页由自身 EntranceMemo 独立管理，壳层不叠淡入。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = Screen::Stats;
+            cx.notify();
+        });
+    });
+    assert_eq!(render_opacity(cx, 0), 1.0, "统计页壳层不叠首次淡入");
+
+    // reduce_motion 首次进入与途中改开都直达 1.0。
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = Screen::SubtitleEdit;
+            cx.notify();
+        });
+    });
+    assert_eq!(render_opacity(cx, 0), 1.0, "reduce_motion 首次进入直达 1.0");
+
+    cx.update(|cx| cx.set_reduce_motion(false));
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = Screen::Transcript;
+            cx.notify();
+        });
+    });
+    assert_eq!(render_opacity(cx, 0), 0.0);
+    assert!(render_opacity(cx, 30) < 1.0);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    assert_eq!(
+        render_opacity(cx, 0),
+        1.0,
+        "途中开启 reduce_motion 直接落位 1.0"
+    );
+}
+
+#[gpui_kit::test]
+fn sidebar_labels_fade_continuously_and_survive_90ms_reversal(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use std::time::Duration;
+
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.sidebar_collapsed = Some(false);
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+    let step = |cx: &mut TestAppContext, ms: u64| -> (f32, f32, bool) {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let width = f32::from(w.find("sidebar").bounds().size.width);
+            let op = app.read(cx).last_sidebar_label_opacity.get();
+            let present = w.try_find("nav-queue-label").is_some();
+            (width, op, present)
+        })
+        .expect("sample sidebar frame")
+    };
+
+    step(cx, 1000);
+    let (w0, op0, _) = step(cx, 0);
+    assert_eq!(op0, 1.0, "展开稳定态文字不透明");
+
+    // 点收起：90ms 内每 10ms 采样一次。
+    cx.update_window(handle, |_, w, cx| {
+        w.click("sidebar-toggle", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    let mut series = vec![(w0, op0, true)];
+    for _ in 0..9 {
+        series.push(step(cx, 10));
+    }
+    for pair in series.windows(2) {
+        let op_drop = pair[0].1 - pair[1].1;
+        assert!(
+            (-1e-5..=0.30).contains(&op_drop),
+            "收起过程文字透明度必须连续：{series:?}"
+        );
+    }
+    assert!(
+        series[3].1 > 0.0 && series[3].1 < 1.0,
+        "30ms 应看到非 0 非 1 的渐变文字：{:?}",
+        series[3]
+    );
+    let compact = crate::design::tokens::size::SIDEBAR_COMPACT;
+    // 完全收起前确实存在「透明度已到 0、宽度弹簧未完全收起、文字仍挂载」的中间帧。
+    assert!(
+        series
+            .iter()
+            .any(|(w, op, present)| *op == 0.0 && *w > compact + 1.0 && *present),
+        "完全收起前不可见文字必须保持挂载（不许提前卸载）：{series:?}"
+    );
+    let (w90, op90, _) = series[9];
+
+    // 90ms 处快速反向展开：同刻首帧宽度与文字透明度都不跳变，随后反向回升。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.toggle_sidebar(true, cx));
+    });
+    let (w_rev0, op_rev0, present_rev0) = step(cx, 0);
+    assert!(
+        (w_rev0 - w90).abs() < 0.05,
+        "反向首帧弹簧位置必须连续：{w90} -> {w_rev0}"
+    );
+    assert!(
+        (op_rev0 - op90).abs() < 1e-4,
+        "反向首帧文字透明度必须连续：{op90} -> {op_rev0}"
+    );
+    assert!(present_rev0);
+    let (_, op_rev30, _) = step(cx, 30);
+    let (w_rev60, op_rev60, _) = step(cx, 30);
+    assert!(
+        w_rev60 > w_rev0 && op_rev60 >= op_rev30 && op_rev30 >= op_rev0,
+        "反向展开后宽度回升、文字重新渐显"
+    );
+    let (_, op_settled, present_settled) = step(cx, 1000);
+    assert_eq!(op_settled, 1.0);
+    assert!(present_settled, "反向展开完成后文字回到可见");
+
+    // 在非零透明度处（40ms）再次反向：改向帧位置与透明度同样连续。
+    cx.update_window(handle, |_, w, cx| {
+        w.click("sidebar-toggle", cx);
+    })
+    .unwrap();
+    step(cx, 0);
+    let mut mid40 = (w0, op0, true);
+    for _ in 0..4 {
+        mid40 = step(cx, 10);
+    }
+    assert!(
+        mid40.1 > 0.0 && mid40.1 < 1.0,
+        "第二次 40ms 处透明度应非 0 非 1：{mid40:?}"
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.toggle_sidebar(true, cx));
+    });
+    let (wr, opr, _) = step(cx, 0);
+    assert!((wr - mid40.0).abs() < 0.05);
+    assert!(
+        (opr - mid40.1).abs() < 1e-4,
+        "非零透明度处 40ms 反向不得瞬时跳变"
+    );
 }

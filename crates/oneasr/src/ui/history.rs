@@ -2,11 +2,11 @@ use std::rc::Rc;
 
 use crate::ui::menu::{ContextMenuExt, OneAsrMenuItem};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Scrollbar, v_virtual_list};
+use gpui_kit::base::{POPUP_PRIORITY, Positioner, Scrollbar, layer_priority, v_virtual_list};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Sizable};
+use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Sizable, ThemeStyled};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -1486,22 +1486,35 @@ fn chip(text: String, ink: &Ink) -> Div {
         .child(text)
 }
 
+struct ExportFocusTrack {
+    was_open: std::cell::Cell<bool>,
+    previous: std::cell::RefCell<Option<FocusHandle>>,
+}
+
 /// 历史导出浮层：在展开点处长出来。外层容器（见 ui::render）钉在
-/// 展开点上，这里只管内容与开合；触发器是 1px 隐形按钮，Popover 按它定位。
+/// 展开点上，这里只管内容与开合。
+///
+/// 打开与退场彻底分离：逻辑打开才挂活动 `Popover`（焦点、角色、命中、外部点击关闭都在它身上）；
+/// 逻辑关闭当帧卸载活动层，退场期间只画无角色、无交互、不遮挡的最后一次快照，静止后清掉快照。
 pub(crate) fn export_popover(
     app: &OneAsrApp,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
-) -> Option<(Point<Pixels>, Popover)> {
-    let view = app.history_view().read(cx);
-    let current = view.state().export().map(|e| {
+) -> Option<(Point<Pixels>, AnyElement)> {
+    let (current, fallback_focus) = {
+        let view = app.history_view().read(cx);
         (
-            view.export_anchor(),
-            e.formats.clone(),
-            e.available.clone(),
-            e.ids.len(),
+            view.state().export().map(|e| {
+                (
+                    view.export_anchor(),
+                    e.formats.clone(),
+                    e.available.clone(),
+                    e.ids.len(),
+                )
+            }),
+            view.focus().clone(),
         )
-    });
+    };
     let open = current.is_some();
     let sample = motion::presence_sample(
         "history-export-presence",
@@ -1523,15 +1536,182 @@ pub(crate) fn export_popover(
     );
     let effective_open = open || sample.should_render();
     let progress = sample.progress;
+
+    type ExportSnapshot = (
+        Point<Pixels>,
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+        usize,
+    );
+    let cache = window.use_keyed_state("history-export-snapshot", cx, |_, _| {
+        std::cell::RefCell::new(None::<ExportSnapshot>)
+    });
+    let origin_probe = window.use_keyed_state("history-export-panel-origin", cx, |_, _| {
+        std::cell::Cell::new(None::<Point<Pixels>>)
+    });
+    let focus_track =
+        window.use_keyed_state("history-export-focus-track", cx, |_, _| ExportFocusTrack {
+            was_open: std::cell::Cell::new(false),
+            previous: std::cell::RefCell::new(None),
+        });
+
+    let was_open = focus_track.read(cx).was_open.replace(open);
+    if open && !was_open {
+        focus_track.read(cx).previous.replace(window.focused(cx));
+    } else if !open && was_open {
+        // 活动 Popover 在逻辑关闭当帧卸载，不会走它自身的受控关闭还焦点流程；
+        // 这里延迟把焦点还给打开前的目标（不在树里则回历史列表句柄），避免焦点悬空。
+        let previous = focus_track.read(cx).previous.borrow_mut().take();
+        window.defer(cx, move |window, cx| {
+            if let Some(prev) = previous.filter(|f| f.is_rendered(window)) {
+                prev.focus(window, cx);
+            } else {
+                fallback_focus.focus(window, cx);
+            }
+        });
+    }
+
     if !effective_open {
+        // 退场播完：清理最后一次快照与量测缓存，不残留实体/焦点状态。
+        cache.read(cx).take();
+        origin_probe.read(cx).set(None);
         return None;
     }
-    // 关闭后业务状态已清空，退场继续显示最后一次选择与锚点。
-    let cache = window.use_keyed_state("history-export-snapshot", cx, |_, _| {
-        std::cell::RefCell::new(None)
-    });
-    if current.is_some() {
-        cache.read(cx).replace(current);
+
+    if !open {
+        // 纯绘制退场层：不用 Popover、不用 Popup、不 occlude、不挂 Role/按钮/点击/焦点/悬停，
+        // 控件影子只留 id 与 aria_disabled(true)，让底层控件真实命中。
+        let Some(snapshot) = cache.read(cx).borrow().clone() else {
+            cache.read(cx).take();
+            return None;
+        };
+        let (anchor, formats, available, selected) = snapshot;
+        let base_origin = origin_probe.read(cx).get()?;
+        let ink = ink(cx);
+        let mut grid = div().grid().grid_cols(2).gap(px(space::S2));
+        for format in ["srt", "vtt", "txt", "ass", "json"]
+            .into_iter()
+            .filter(|f| available.contains(*f))
+        {
+            let checked = formats.contains(format);
+            let name = format.to_ascii_uppercase();
+            grid = grid.child(
+                div()
+                    .id(ElementId::Name(format!("history-fmt-{format}").into()))
+                    .test_support()
+                    .aria_disabled(true)
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S2))
+                    .child(
+                        div()
+                            .size(px(14.0))
+                            .flex_shrink_0()
+                            .rounded(px(3.0))
+                            .border_1()
+                            .border_color(if checked { ink.accent } else { ink.control })
+                            .bg(if checked { ink.accent } else { ink.surface })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(checked, |this| {
+                                this.child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(10.0))
+                                        .text_color(ink.surface),
+                                )
+                            }),
+                    )
+                    .child(name),
+            );
+        }
+        let exit_panel = div()
+            .id("history-export-panel")
+            .test_support()
+            .w(px(184.0))
+            .flex()
+            .flex_col()
+            .gap(px(space::S2))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S2))
+                    .child(
+                        div()
+                            .text_size(px(fs::BODY))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(ink.fg)
+                            .child(t(L::HISTORY_EXPORT_TITLE)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(ink.faint)
+                            .child(i18n::history_selected(selected)),
+                    ),
+            )
+            .child(grid)
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(space::S2))
+                    .child(
+                        div()
+                            .id("history-export-cancel")
+                            .test_support()
+                            .aria_disabled(true)
+                            .h(px(size::CONTROL_ROW))
+                            .px(px(space::S2))
+                            .rounded(px(radius::CONTROL))
+                            .flex()
+                            .items_center()
+                            .text_size(px(fs::META))
+                            .text_color(ink.muted)
+                            .child(t(L::HISTORY_EXPORT_CANCEL)),
+                    )
+                    .child(
+                        div()
+                            .id("history-export-confirm")
+                            .test_support()
+                            .aria_disabled(true)
+                            .h(px(size::CONTROL_ROW))
+                            .px(px(space::S2))
+                            .rounded(px(radius::CONTROL))
+                            .flex()
+                            .items_center()
+                            .text_size(px(fs::META))
+                            .font_weight(FontWeight(500.0))
+                            .text_color(ink.fg)
+                            .child(t(L::HISTORY_EXPORT)),
+                    ),
+            )
+            .opacity(progress)
+            .relative()
+            .top(offset);
+
+        // p_3 内边距（0.75rem）：把内层面板原点反推回外层表面原点，退场首帧与末次打开帧像素对齐。
+        let pad = window.rem_size() * 0.75;
+        let surface_origin = point(base_origin.x - pad, base_origin.y - pad);
+        let exit_surface = div()
+            .top_0()
+            .left_0()
+            .popover_style(cx)
+            .p_3()
+            .child(exit_panel);
+        let el = deferred(
+            Positioner::corner(Anchor::TopLeft, surface_origin)
+                .margin(px(0.))
+                .child(exit_surface),
+        )
+        .with_priority(layer_priority(POPUP_PRIORITY))
+        .into_any_element();
+        return Some((anchor, el));
+    }
+
+    if let Some(current) = current {
+        cache.read(cx).replace(Some(current));
     }
     let (anchor, formats, available, selected) = cache.read(cx).borrow().clone()?;
     type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -1565,11 +1745,12 @@ pub(crate) fn export_popover(
             this.dismiss_history_export(cx);
         }
     }));
+    let origin_for_paint = origin_probe.clone();
     Some((
         anchor,
         Popover::new("history-export-popover")
             .anchor(Anchor::TopRight)
-            .open(effective_open)
+            .open(open)
             .on_open_change(move |open, window, cx| on_open(open, window, cx))
             .trigger(
                 btn::secondary("history-export-anchor")
@@ -1632,6 +1813,21 @@ pub(crate) fn export_popover(
                     )
                     .child(grid)
                     .child(
+                        canvas(
+                            {
+                                let origin_for_paint = origin_for_paint.clone();
+                                move |b, _, cx| {
+                                    origin_for_paint
+                                        .read(cx)
+                                        .set(Some(point(b.origin.x, b.origin.y - offset)));
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(
                         div()
                             .flex()
                             .justify_end()
@@ -1664,7 +1860,8 @@ pub(crate) fn export_popover(
                     .opacity(progress)
                     .relative()
                     .top(offset)
-            }),
+            })
+            .into_any_element(),
     ))
 }
 

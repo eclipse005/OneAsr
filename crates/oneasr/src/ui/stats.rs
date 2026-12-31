@@ -488,7 +488,8 @@ fn kpi_row(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
             },
             Metric {
                 label: t(L::STATS_TRANSCRIPT_TASKS),
-                value: stats.transcript_tasks.to_string(),
+                // 与同一「产出」组里的 `STATS_CUES` 同为计数指标，统一千分位量纲写法。
+                value: format_thousands(stats.transcript_tasks),
                 tone: None,
             },
             Metric {

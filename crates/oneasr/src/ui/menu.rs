@@ -540,6 +540,8 @@ struct SubmenuPane {
     open: bool,
     focused: bool,
     pane: MenuPane,
+    /// 展开态每帧刷新的翻边方向；退场期间冻结沿用，防窗口缩放翻边导致退场方向跳变。
+    last_flip_left: bool,
 }
 
 #[derive(Default)]
@@ -595,8 +597,21 @@ fn open(
         .detach();
     }
     let focus = cx.focus_handle();
-    let restore = current(w, cx)
-        .map(|s| s.restore.clone())
+    // 不看 `s.open`：旧菜单刚被 close_all 关掉但还没走 layer() 归还焦点时，
+    // 它的会话仍持有窗口焦点，同帧重开必须继承原归还目标；
+    // 若旧菜单已不再持有焦点（用户已把焦点移到别处或已归还），取窗口当前焦点，绝不抢回。
+    let restore = cx
+        .try_global::<Menus>()
+        .and_then(|m| m.0.get(&w.window_handle().window_id()))
+        .map(|s| {
+            if s.focus.is_focused(w) {
+                s.pending_restore
+                    .clone()
+                    .unwrap_or_else(|| s.restore.clone())
+            } else {
+                w.focused(cx)
+            }
+        })
         .unwrap_or_else(|| w.focused(cx));
     focus.focus(w, cx);
     cx.global_mut::<Menus>().0.insert(
@@ -697,6 +712,7 @@ fn open_submenu_for(s: &mut Session, ix: usize, focus_first: bool) {
         open: true,
         focused: focus_first,
         pane,
+        last_flip_left: false,
     });
 }
 
@@ -1159,7 +1175,15 @@ impl Session {
             let right_space =
                 (viewport.width - margin - (parent_bounds.right() + px(4.))).max(px(0.));
             let left_space = ((parent_bounds.left() - px(4.)) - margin).max(px(0.));
-            let flip_left = right_space < est_sub_w && left_space >= right_space;
+            let computed_flip_left = right_space < est_sub_w && left_space >= right_space;
+            let sub_active = self.open && sub.open;
+            // 只在展开态更新方向；关闭那一帧起冻结在最后一次展开方向（与缩放同帧关闭也冻结）。
+            let flip_left = if sub_active {
+                sub.last_flip_left = computed_flip_left;
+                computed_flip_left
+            } else {
+                sub.last_flip_left
+            };
             let (sub_anchor, attach_x, slide_dir) = if flip_left {
                 (Anchor::TopRight, parent_bounds.left() - px(4.), 1.0_f32)
             } else {
@@ -1173,7 +1197,6 @@ impl Session {
             let sub_inset = Bounds::new(point(px(0.), px(0.)), size(margin * 2., margin * 2.))
                 .corner(sub_anchor)
                 - point(margin, margin);
-            let sub_active = self.open && sub.open;
             let sub_panel = sub
                 .pane
                 .render_panel(true, sub_active, m.sub_opacity, max_size, w, cx);
@@ -1276,7 +1299,7 @@ mod tests {
     use core::prelude::v1::test;
     use gpui_kit::test::{TestEventExt, TestWindowExt};
     use std::time::Duration;
-    struct Fixture(Rc<Cell<usize>>, Rc<Cell<usize>>, FocusHandle);
+    struct Fixture(Rc<Cell<usize>>, Rc<Cell<usize>>, FocusHandle, FocusHandle);
     impl Render for Fixture {
         fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let count = self.0.clone();
@@ -1368,6 +1391,17 @@ mod tests {
                             }),
                     ),
                 )
+                .child(
+                    div()
+                        .id("other-target")
+                        .test_support()
+                        .track_focus(&self.3)
+                        .tab_index(0)
+                        .absolute()
+                        .left(px(40.))
+                        .top(px(200.))
+                        .size(px(20.)),
+                )
                 .children(layer(w, cx))
         }
     }
@@ -1377,7 +1411,8 @@ mod tests {
         let handle = cx.open_window(size(px(480.), px(320.)), |w, cx| {
             let focus = cx.focus_handle();
             focus.focus(w, cx);
-            Fixture(Default::default(), Default::default(), focus)
+            let other = cx.focus_handle().tab_index(0).tab_stop(true);
+            Fixture(Default::default(), Default::default(), focus, other)
         });
         cx.run_until_parked();
         handle
@@ -1784,6 +1819,125 @@ mod tests {
             w.render_frame(cx);
             assert!(w.try_find("popup-menu").is_none());
             assert!(focus.is_focused(w), "焦点归还给打开菜单前的句柄");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn reopen_inherits_restore_target_and_never_steals_user_focus(cx: &mut TestAppContext) {
+        let h = fixture(cx);
+        let origin_focus = h.update(cx, |v, _, _| v.2.clone()).unwrap();
+        let other_focus = h.update(cx, |v, _, _| v.3.clone()).unwrap();
+
+        // 1) close_all 后尚未跑 layer() 归还，旧菜单会话仍持焦点：同帧重开继承原归还目标。
+        cx.update_window(h.into(), |_, w, cx| {
+            w.right_click("row", cx);
+            w.render_frame(cx);
+            let old_menu_focus = current(w, cx).unwrap().focus.clone();
+            assert!(old_menu_focus.is_focused(w));
+            close_all(cx);
+            assert!(!is_open(w, cx));
+            assert!(
+                old_menu_focus.is_focused(w),
+                "夹具预条件：pending_restore 尚未执行，旧菜单句柄仍持焦点"
+            );
+
+            let m2 = OneAsrMenu::default().item(OneAsrMenuItem::new("second"));
+            open(
+                m2,
+                None,
+                Bounds::new(point(px(80.), px(40.)), size(px(20.), px(20.))),
+                Anchor::TopLeft,
+                w,
+                cx,
+            );
+            w.render_frame(cx);
+            w.within("popup-menu").press("escape", cx);
+            w.render_frame(cx);
+            assert!(
+                origin_focus.is_focused(w),
+                "旧菜单仍持焦点时重开，关闭后应回到原归还目标"
+            );
+            assert!(!old_menu_focus.is_focused(w), "不应归还给旧菜单的临时句柄");
+
+            // 2) 用户已主动把焦点移到别处：重开不得把焦点抢回原归还目标。
+            w.right_click("row", cx);
+            other_focus.focus(w, cx);
+            assert!(other_focus.is_focused(w));
+            let m3 = OneAsrMenu::default().item(OneAsrMenuItem::new("third"));
+            open(
+                m3,
+                None,
+                Bounds::new(point(px(120.), px(60.)), size(px(20.), px(20.))),
+                Anchor::TopLeft,
+                w,
+                cx,
+            );
+            w.render_frame(cx);
+            w.within("popup-menu").press("escape", cx);
+            w.render_frame(cx);
+            assert!(
+                other_focus.is_focused(w),
+                "用户已把焦点移到别处，菜单关闭绝不能抢回原目标"
+            );
+
+            // 3) pending_restore 延迟归还本身也不能抢回用户已移走的焦点。
+            w.right_click("row", cx);
+            close_all(cx);
+            other_focus.focus(w, cx);
+            w.render_frame(cx);
+            assert!(other_focus.is_focused(w), "延迟归还不得抢回用户焦点");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn submenu_exit_direction_is_frozen_across_window_resize(cx: &mut TestAppContext) {
+        let h = fixture(cx);
+        cx.update_window(h.into(), |_, w, cx| w.right_click("row", cx))
+            .unwrap();
+        advance(cx, h, Duration::from_secs(1));
+        cx.update_window(h.into(), |_, w, cx| {
+            let trigger = w.within("popup-menu").find_by_label("langs").bounds();
+            w.pointer_move(trigger.center(), None, cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        advance(cx, h, Duration::from_secs(1));
+        cx.update_window(h.into(), |_, w, cx| {
+            let parent = w.find("popup-menu").bounds();
+            let sub = w.find("popup-submenu").bounds();
+            assert!(
+                sub.right() <= parent.left() + px(2.),
+                "预条件：贴右缘菜单的子菜单向左展开：sub={sub:?} parent={parent:?}"
+            );
+            assert!(
+                current(w, cx)
+                    .unwrap()
+                    .submenu
+                    .as_ref()
+                    .unwrap()
+                    .last_flip_left
+            );
+            // 直接 close（不插 render_frame）：关闭与窗口缩放发生在第一帧退场渲染之前。
+            close(w, cx);
+        })
+        .unwrap();
+        cx.simulate_window_resize(h.into(), size(px(900.), px(320.)));
+        cx.update_window(h.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let exiting = w.find("popup-submenu-exiting").bounds();
+            let parent_after = w.find("popup-menu-exiting").bounds();
+            assert!(
+                exiting.right() <= parent_after.left() + px(60.),
+                "子菜单退场方向必须冻结在关闭瞬间（向左），不能因窗口缩放翻到右侧：exiting={exiting:?} parent={parent_after:?}"
+            );
+        })
+        .unwrap();
+        advance(cx, h, motion::DUR_EXIT * 2);
+        cx.update_window(h.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("popup-submenu-exiting").is_none());
         })
         .unwrap();
     }

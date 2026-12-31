@@ -1035,14 +1035,28 @@ fn cue_virtual_list(
                                         .map(|k| quality_kind_label(*k))
                                         .collect::<Vec<_>>()
                                         .join("  ·  ");
+                                    let focus = window
+                                        .use_keyed_state(
+                                            ElementId::Name(
+                                                format!("se-quality-issue-focus-{ix}").into(),
+                                            ),
+                                            cx,
+                                            |_, cx| cx.focus_handle(),
+                                        )
+                                        .read(cx)
+                                        .clone()
+                                        .tab_index(0)
+                                        .tab_stop(true);
                                     let flag = div()
                                         .id(ElementId::Name(
                                             format!("se-quality-issue-{ix}").into(),
                                         ))
                                         .test_support()
+                                        .track_focus(&focus)
+                                        .tab_index(0)
                                         .role(Role::Button)
                                         .aria_label(label.clone())
-                                        .cursor_pointer()
+                                        .focus_visible(|s| s.bg(ink.accent_soft))
                                         .h(px(ISSUE_HEIGHT))
                                         .flex_shrink_0()
                                         .flex()
@@ -1206,7 +1220,7 @@ fn render_cue_list_area(
     }
     if let Some(preview) = app.subtitle_local_preview.as_ref() {
         state.scroll_anchor.reset();
-        return review_panel(app, preview, cx);
+        return review_panel(app, preview, window, cx);
     }
     populated_cue_list(app, state, layout, ink, tw, window, cx)
 }
@@ -3288,6 +3302,7 @@ fn review_section(
     cues: &[oneasr_core::Cue],
     start: usize,
     after: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let ink = ink(cx);
@@ -3330,11 +3345,29 @@ fn review_section(
                 ms % 1000
             )
         };
+        let focus = window
+            .use_keyed_state(
+                ElementId::Name(format!("{id}-{n}-focus").into()),
+                cx,
+                |_, cx| cx.focus_handle(),
+            )
+            .read(cx)
+            .clone()
+            .tab_index(0)
+            .tab_stop(true);
         section = section.child(
             div()
                 .id(ElementId::Name(format!("{id}-{n}").into()))
                 .test_support()
-                .cursor_pointer()
+                .track_focus(&focus)
+                .tab_index(0)
+                .role(Role::Button)
+                .aria_label(format!(
+                    "#{}   {}",
+                    start + n + 1,
+                    cue.text.replace('\n', " ")
+                ))
+                .focus_visible(|d| d.bg(ink.accent_soft))
                 .flex()
                 .flex_col()
                 .flex_shrink_0()
@@ -3370,6 +3403,7 @@ fn review_section(
 fn review_panel(
     app: &OneAsrApp,
     preview: &crate::app::subtitle_edit::SubtitleLocalPreview,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let ink = ink(cx);
@@ -3511,12 +3545,14 @@ fn review_panel(
                             original,
                             preview.range.0 + before.start,
                             false,
+                            window,
                             cx,
                         ))
                         .child(review_section(
                             suggested,
                             preview.range.0 + after.start,
                             true,
+                            window,
                             cx,
                         )),
                 ),

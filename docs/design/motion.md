@@ -50,7 +50,7 @@
 | 一次性进场、延迟进场 | `Sequence` | 用 `enter_progress` 或 `enter_after_progress` 读取进度 |
 | 统计项依次出现 | `Stagger` | 按顺序计算各项延迟 |
 | 事件高亮 | `Timing` | 根据事件已过去的时间采样 |
-| 均衡器循环 | `animate_keyframes` | 各柱共享相位，按偏移取波形 |
+| 均衡器循环 | `animate_keyframes` | 仅由 `design/motion.rs` 门面 `equalizer_phase` 调用（各柱共享相位，按偏移取波形）；UI 目录禁止直接调用 |
 | 任务进度条 | `Progress` | 传入真实百分比，由组件做唯一一次补间，业务层禁止重复补间 |
 
 锁定的 `gpui-base 0.13.0` 在反向首帧用传入的缓动重采上一段。`presence_sample` 用 `phase-direction` 记录前一方向。改向帧沿用上一段缓动，时长取新段，避免位置跳变。后续帧使用新方向的缓动。
@@ -61,11 +61,17 @@
 
 队列和历史详情在切换条目时原位更新，不淡入或滑动，仅在空选、单选、多选模式切换时让内容不透明度从 72% 恢复到 100%，底色和边框保持不变。
 
-逻辑关闭时立即撤掉点击、键盘处理、焦点和 `Role::Button`，退场期间只保留绘制。静止后停止请求动画帧。
+逻辑关闭时立即撤掉点击、键盘处理、焦点和控件角色（如 `Role::Button`、`Role::Group`），并撤掉遮挡点击的 `.occlude()`，退场期间只保留绘制。静止后停止请求动画帧。
 
 每帧在判断是否挂载前采样 `overlay_slide_offset`，关闭时目标是带方向的偏移量，打开时目标为零。中途反向保留位置和速度。减少动态效果时直接到达目标。
 
-`ui/menu.rs` 在窗口根层绘制唯一的活动菜单。右键菜单和下拉菜单用短距离弹簧进场，透明度按 `duration_fast` 变化。鼠标和键盘共用一个高亮胶囊，首次选中直接落在量测行上，换行用 `spring_snappy_px` 移动并调整高度，危险操作的底色按 `duration_fast` 渐变。关闭时立即卸载 `popup-menu`，恢复焦点，仅保留无交互的 `popup-menu-exiting` 淡出 100 ms。减少动态效果时跳过退场层。
+历史导出浮层（`ui/history.rs`）与倍速浮层（`ui/subtitle_style.rs`）同样遵守这条边界：打开态才挂活动 Popover/交互胶囊（焦点、`Role::Dialog`/`Role::Group`/`Role::Button`、`.occlude()` 只在打开态挂载），逻辑关闭当帧立即卸载活动层，不再遮挡或拦截底层点击；退场期间只按最后一次快照画纯绘制影子（只留 disabled 标记、角色已卸载、零 hitbox），退场播完清理快照。历史导出活动层卸载时由应用层延迟把焦点还给打开前的目标（不在树里则回历史列表）。
+
+切页正文（`ui/mod.rs`）只做 `0→1` 短淡入（`duration_fast`），没有位移或亮跳，且**每个页面每次应用会话只首次进入播放一次**：`app` 层 `ScreenEntrance` 记录已访问页面集合与当前正在播放的首次进场，进行中的首次进场不会被下一帧 render 提前掐断，回访首帧直接 `opacity = 1.0`；统计页继续由自身 `EntranceMemo` 与错峰独立管理，不叠壳层淡入；减少动态时直接落位。
+
+侧栏（`ui/chrome.rs`）手动收起/展开时，宽度弹簧 `progress`（0=展开、1=收起）同时驱动文字渐变：文字不透明度取 `(0.5 - progress) * 2` 的 `0..1` 钳制（展开后半程渐显、收起反向渐隐），包在 `overflow_hidden` + `whitespace_nowrap` 的裁切盒里，完全收起（`progress >= 1.0`）后才卸载文字节点；图标保持固定命中区，快速反向复用同一 `spring("sidebar-width")` 的位置与速度，文字透明度只读当前弹簧位置而无跳变。药丸位移继续使用 `spring_snappy()`（索引容差 `0.001`），不改成像素容差。
+
+`ui/menu.rs` 在窗口根层绘制唯一的活动菜单。右键菜单和下拉菜单用短距离弹簧进场，透明度按 `duration_fast` 变化。鼠标和键盘共用一个高亮胶囊，首次选中直接落在量测行上，换行用 `spring_snappy_px` 移动并调整高度，危险操作的底色按 `duration_fast` 渐变。关闭时立即卸载 `popup-menu`，恢复焦点，仅保留无交互的 `popup-menu-exiting` 淡出 100 ms。减少动态效果时跳过退场层。菜单重开时若旧会话仍持有焦点（含 `close_all` 后 `pending_restore` 尚未归还的同帧重开），继承原归还目标；若用户已把焦点移到别处，则继承窗口当前焦点、绝不抢回，延迟归还仍只在菜单句柄仍持焦点时执行。子菜单翻边方向在展开态每帧更新、关闭瞬间冻结，窗口缩放与关闭同帧或退场中途缩放都不会令退场偏移方向翻边。
 
 `ui/btn.rs` 用 `transition` 平滑切换悬停色，按下时用弹簧下移 1 px，松开后回到原位。减少动态效果时不移动按钮。
 
@@ -81,13 +87,14 @@
 
 ## 6. 测试与门禁
 
-`python3 scripts/verify-motion.py` 执行五项检查，`python3 scripts/test_verify_motion.py` 用临时夹具验证门禁。
+`python3 scripts/verify-motion.py` 执行六项检查，`python3 scripts/test_verify_motion.py` 用临时夹具验证门禁。
 
 1. 双向核对 §2.2 与源码中四类产品时长的名称和毫秒值。
 2. UI 禁止裸写 `Duration::from_millis(`、`ease_in(`、`cubic_bezier(` 和 `Animation::new(`。
 3. 至少两个 UI 文件使用官方原语或 `motion::` 门面，行注释不计。
 4. UI 禁止任何 `.with_animation(` 调用，违规定位到文件和行号。
-5. 整个 GUI 源码禁止另存减少动态效果偏好或重复探测系统。
+5. UI 目录（`crates/oneasr/src/ui/`，含子目录）禁止直接调用 `animate_keyframes(`，只允许 `design/motion.rs` 门面内部调用；行注释不计，违规定位到文件和行号。
+6. 整个 GUI 源码禁止另存减少动态效果偏好或重复探测系统。
 
 Rust 单元与 UI 测试覆盖弹簧容差、时长顺序、静止零帧、退场非交互、反向连续、虚拟列表重挂和减少动态效果。
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""核对产品时长、UI 字面量、动效接线、旧动画调用和系统偏好来源。"""
+"""核对产品时长、UI 字面量、动效接线、旧动画调用、裸 animate_keyframes 和系统偏好来源。"""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ DUR_RE = re.compile(r"pub const ((?:DUR|DELAY|STAGGER|PULSE)_\w+): Duration = Du
 MD_DUR_RE = re.compile(r"\|\s*`((?:DUR|DELAY|STAGGER|PULSE)_\w+)`\s*\|\s*\*{0,2}(\d+)\s*ms\*{0,2}\s*\|")
 BARE_RE = re.compile(r"\b(?:Duration::from_millis|ease_in|cubic_bezier|Animation::new)\s*\(")
 LEGACY_RE = re.compile(r"\.\s*with_animation\s*\(")
+KEYFRAMES_RE = re.compile(r"\banimate_keyframes\s*\(")
 WIRED_RE = re.compile(
     r"\b(?:motion|Presence|Sequence|Stagger|MotionReveal|Timing)\s*::"
     r"|\bTransitionState\b"
@@ -56,7 +57,7 @@ def scan(motion_rs: pathlib.Path, motion_md: pathlib.Path, ui_dir: pathlib.Path)
     if not code_dur:
         problems.append("motion.rs 里没解析到任何产品时长常量")
 
-    # 2–4. 行注释中的示例不计入调用。按文件统计接线，按调用位置报错。
+    # 2–5. 行注释中的示例不计入调用。按文件统计接线，按调用位置报错。
     sources = {p: _read(p, problems) for p in sorted(ui_dir.rglob("*.rs"))}
     if not sources:
         problems.append(f"UI 目录不存在或没有 .rs：{ui_dir}")
@@ -68,6 +69,7 @@ def scan(motion_rs: pathlib.Path, motion_md: pathlib.Path, ui_dir: pathlib.Path)
         for pattern, message in (
             (BARE_RE, "业务层禁止裸写时长、曲线或旧动画"),
             (LEGACY_RE, "禁止 .with_animation，请使用 GPUI Kit 动效"),
+            (KEYFRAMES_RE, "UI 禁止直接调用 animate_keyframes，请使用 design/motion.rs 门面"),
         ):
             for match in pattern.finditer(code):
                 line = code.count("\n", 0, match.start()) + 1
@@ -75,7 +77,7 @@ def scan(motion_rs: pathlib.Path, motion_md: pathlib.Path, ui_dir: pathlib.Path)
     if wired < 2:
         problems.append(f"只有 {wired} 个 UI 文件使用动效，至少需要 2 个")
 
-    # 5. 从注入的 UI 目录定位整个 src，包含启动和设计代码。
+    # 6. 从注入的 UI 目录定位整个 src，包含启动和设计代码。
     src_dir = ui_dir.parent
     for path in sorted(src_dir.rglob("*.rs")):
         src = sources[path] if path in sources else _read(path, problems)
@@ -96,7 +98,7 @@ def main() -> int:
             print(f"  - {line}", file=sys.stderr)
         print("动效规范校验失败", file=sys.stdout)
         return 1
-    print("动效规范校验通过（常量与文档对齐、业务层无裸字面量、动画已接线、无旧动画调用、偏好来源唯一）")
+    print("动效规范校验通过（常量与文档对齐、业务层无裸字面量、动画已接线、无旧动画调用、无裸 animate_keyframes、偏好来源唯一）")
     return 0
 
 

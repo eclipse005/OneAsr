@@ -84,9 +84,23 @@ def main() -> int:
     case("单文件多次调用，忽略行注释", "只有 1 个", ui_a=UI_A * 2,
          ui_b="// motion::enter_progress() Timing::new() spring() TransitionState")
     for api in ("spring()", "transition()", "Presence::new()", "Sequence::new()",
-                "Stagger::new()", "animate_keyframes()", "MotionReveal::new()",
+                "Stagger::new()", "MotionReveal::new()",
                 "Timing::new()", "let state: TransitionState<f32>;"):
         case(f"纯 GPUI Kit 接线 {api}", None, ui_a=api, ui_b="Presence::new()")
+    # animate_keyframes 只许由 design/motion.rs 门面调用，UI 目录（含 ui/motion/）一律禁裸调。
+    case("UI 注释中的 animate_keyframes 示例放行", None,
+         ui_b=UI_B + "// animate_keyframes(id, track, timing, w, cx);\n// row.animate_keyframes();")
+    case("门面 design/motion.rs 内调用 animate_keyframes 放行", None,
+         rs=RS + "\nfn eq() { animate_keyframes(id, track, timing, w, cx); }\n")
+    case("UI 裸调 animate_keyframes 定位文件名与行号",
+         "a.rs:4 UI 禁止直接调用 animate_keyframes",
+         ui_a=UI_A + "animate_keyframes(id, track, timing, w, cx);")
+    case("UI 跨行与空白裸调 animate_keyframes 必红",
+         "b.rs:2 UI 禁止直接调用 animate_keyframes",
+         ui_b=UI_B + "animate_keyframes\n (id, track);")
+    case("UI 方法式 .animate_keyframes( 同样必红",
+         "b.rs:2 UI 禁止直接调用 animate_keyframes",
+         ui_b=UI_B + "row.animate_keyframes(id, track);")
     case("注释不算旧调用", None, ui_b=UI_B + "// row.with_animation();")
     for call in ("row.with_animation();", "row.with_animation\n();"):
         case(f"旧动画定位 {call!r}", "b.rs:2 禁止 .with_animation", ui_b=UI_B + call)

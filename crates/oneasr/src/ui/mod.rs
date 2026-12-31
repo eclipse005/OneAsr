@@ -202,7 +202,7 @@ pub(crate) fn empty_content(
         .child(actions)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Screen {
     Queue,
     Transcript,
@@ -511,7 +511,11 @@ impl Render for OneAsrApp {
                 cx,
             ))
             // 评分明细浮层：贴着光标，画在根上（根的原点就是窗口原点）。
-            .when_some(self.score_tip.shown.clone(), |this, tip| this.child(tip))
+            .when_some(self.score_tip.shown.clone(), |this, tip| {
+                let rects = self.score_tip_card_rects.clone();
+                tip.update(cx, |tip, _| tip.set_card_rects(rects));
+                this.child(tip)
+            })
             .when_some(export_popover, |this, (anchor, popover)| {
                 // 容器钉在展开点上：Popover 按触发器（1px 隐形按钮）定位，
                 // 子元素若用绝对定位，量到的行框仍是容器在流内的位置，对不上。
@@ -643,7 +647,7 @@ fn drop_overlay(
 }
 
 impl OneAsrApp {
-    fn canvas(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = layout::Width::from_px(f32::from(window.viewport_size().width));
         let gutter = width.gutter();
         div()
@@ -691,18 +695,35 @@ impl OneAsrApp {
                     .child(content)
                     .into_any_element();
 
+                // 每个页面每次会话只首次进入播放一次短淡入；进行中的首次进场
+                // 由 `ScreenEntrance` 保持 animate=true，不被下一帧 render 掐断。
+                let duration_fast = cx.theme().motion_tokens().duration_fast;
+                let animate = self.screen_entrance.should_animate(
+                    self.screen,
+                    cx.background_executor().now(),
+                    duration_fast,
+                    cx.reduce_motion(),
+                );
+                let shell_opacity = screen_enter_opacity(design_motion::enter_after_progress(
+                    ("screen-enter", self.screen.nav_id()),
+                    duration_fast,
+                    std::time::Duration::ZERO,
+                    animate,
+                    window,
+                    cx,
+                ));
+                #[cfg(test)]
+                {
+                    self.last_screen_shell_opacity = shell_opacity;
+                }
+
                 div()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .opacity(screen_enter_opacity(design_motion::enter_progress(
-                        ("screen-enter", self.screen.nav_id()),
-                        cx.theme().motion_tokens().duration_fast,
-                        window,
-                        cx,
-                    )))
+                    .opacity(shell_opacity)
                     .child(content)
                     .into_any_element()
             })
