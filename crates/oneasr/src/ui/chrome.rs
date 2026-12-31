@@ -1311,7 +1311,7 @@ struct StatusLastMessage {
     last: Rc<RefCell<Option<StatusMessage>>>,
 }
 
-/// 文稿页「整理文稿」的结果通知在文稿页显示为「整理文稿…」，与历史页「字幕美化」的 `POLISHED` 标签分开；
+/// 文稿页「整理文稿」的结果通知在文稿页显示为「已整理文稿」，与历史页「字幕美化」的 `POLISHED` 标签及按钮上的「整理文稿…」区分开；
 /// 只拦截文稿页 Ok 级且原文恰为 `POLISHED` 的通知，其它通知原样显示。
 fn script_polish_notice_text(
     message: String,
@@ -1323,7 +1323,7 @@ fn script_polish_notice_text(
         && kind == crate::app::NoticeKind::Ok
         && message == L::POLISHED.get(lang)
     {
-        L::POLISH_OK.get(lang).to_owned()
+        L::POLISHED_SCRIPT.get(lang).to_owned()
     } else {
         message
     }
@@ -2488,7 +2488,7 @@ mod tests {
                     Screen::Transcript,
                     lang
                 ),
-                crate::i18n::L::POLISH_OK.get(lang)
+                crate::i18n::L::POLISHED_SCRIPT.get(lang)
             );
             assert_eq!(
                 script_polish_notice_text(polished.clone(), NoticeKind::Ok, Screen::History, lang),

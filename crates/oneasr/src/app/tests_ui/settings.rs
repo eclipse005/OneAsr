@@ -1092,6 +1092,32 @@ fn x18_button_vs_link_roles_and_keyboard_access(cx: &mut TestAppContext) {
             window.find("update-action").role(),
             Some(gpui_kit::Role::Button)
         );
+        // 有新版本时 update-action 打开外部发布页，语义切为 Link；回到最新后恢复 Button。
+        app.update(cx, |app, cx| {
+            app.settings
+                .apply_update_result(Ok(oneasr_core::update::UpdateStatus::Newer {
+                    tag: "v9.9.9".to_owned(),
+                    url: oneasr_core::update::REPO_PAGE.to_owned(),
+                }));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("update-action").role(),
+            Some(gpui_kit::Role::Link)
+        );
+        app.update(cx, |app, cx| {
+            app.settings
+                .apply_update_result(Ok(oneasr_core::update::UpdateStatus::UpToDate(
+                    "v2.3.0".to_owned(),
+                )));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("update-action").role(),
+            Some(gpui_kit::Role::Button)
+        );
         assert_eq!(
             window.find("settings-feedback").role(),
             Some(gpui_kit::Role::Button)

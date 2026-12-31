@@ -4263,6 +4263,16 @@ fn dirty_burn_button_stays_clickable_and_ass_exports_share_copy_semantics(cx: &m
                 .get(oneasr_core::i18n::UiLang::Zh)
                 .contains("不保存当前文档")
         );
+        // 导出菜单里的「导出 ASS 样式副本…」也挂上同一说明 tooltip / 可达描述。
+        w.click("se-export", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find(("menu-row", 2usize)).description(),
+            Some(crate::i18n::L::SE_EXPORT_ASS_TIP.get(oneasr_core::i18n::UiLang::Zh)),
+            "导出菜单 ASS 项也应带有与样式面板一致的副本说明"
+        );
+        w.press("escape", cx);
+        w.render_frame(cx);
     })
     .unwrap();
 }

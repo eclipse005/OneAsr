@@ -100,7 +100,7 @@ fn time_w(width: layout::Width) -> f32 {
 }
 
 fn dropdown_items(
-    items: Vec<(String, MenuHandler)>,
+    items: Vec<(String, Option<&'static str>, MenuHandler)>,
     empty_label: &'static str,
 ) -> impl Fn(OneAsrMenu, &mut Window, &mut App) -> OneAsrMenu {
     move |menu, _, _| {
@@ -108,11 +108,14 @@ fn dropdown_items(
         if items.is_empty() {
             return menu.item(OneAsrMenuItem::new(empty_label).disabled(true));
         }
-        for (label, handler) in &items {
+        for (label, tooltip, handler) in &items {
             let handler = handler.clone();
-            menu = menu.item(
-                OneAsrMenuItem::new(label.clone()).on_click(move |e, w, cx| (*handler)(e, w, cx)),
-            );
+            let mut item =
+                OneAsrMenuItem::new(label.clone()).on_click(move |e, w, cx| (*handler)(e, w, cx));
+            if let Some(tip) = *tooltip {
+                item = item.tooltip(tip);
+            }
+            menu = menu.item(item);
         }
         menu
     }
@@ -177,27 +180,30 @@ pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp
         .disabled(!can_save)
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_subtitle(cx)));
 
-    let export_items: Vec<(String, MenuHandler)> = [
+    let export_items: Vec<(String, Option<&'static str>, MenuHandler)> = [
         (
             t(L::SE_EXPORT_SRT),
+            None,
             oneasr_core::subtitle::finished::FinishedFormat::Srt,
         ),
         (
             t(L::SE_EXPORT_VTT),
+            None,
             oneasr_core::subtitle::finished::FinishedFormat::Vtt,
         ),
         (
             t(L::SE_EXPORT_ASS),
+            Some(t(L::SE_EXPORT_ASS_TIP)),
             oneasr_core::subtitle::finished::FinishedFormat::Ass,
         ),
     ]
     .into_iter()
-    .map(|(label, format)| {
+    .map(|(label, tooltip, format)| {
         let handler: MenuHandler =
             Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.pick_subtitle_export(format, cx)
             }));
-        (label.to_owned(), handler)
+        (label.to_owned(), tooltip, handler)
     })
     .collect();
     let export_button = crate::ui::dropdown_button(

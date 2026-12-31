@@ -1528,6 +1528,10 @@ fn setup_done_step_shows_actual_timing_source_missing_count_and_actions(cx: &mut
                 window.try_find("setup-go-models").is_none(),
                 "全就绪时不需去下载"
             );
+            assert!(
+                window.try_find("setup-done-missing").is_none(),
+                "全就绪时不显示缺失模型状态行"
+            );
             window
                 .find("setup-done-timing")
                 .label()
@@ -1573,7 +1577,48 @@ fn setup_done_step_shows_actual_timing_source_missing_count_and_actions(cx: &mut
         L::MODELS_BADGE_NATIVE_TIMING.get(oneasr_core::i18n::ui_lang())
     );
 
-    // 3) 外置 Ultra，但 Ultra 目录缺失：显示外置全名 + 缺少 1 个模型，
+    // 3) 内置时间轴但 ASR 目录缺失：时间轴行只显示「内置时间轴」，缺失数量独立显示在「模型状态」行。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| {
+                s.set_model_dir(ModelId::CohereTranscribe2B, missing_dir.clone());
+            });
+            let setup = app.setup.as_mut().unwrap();
+            setup.asr_base = ModelId::CohereTranscribe2B;
+            setup.asr_variant = false;
+            setup.native_timestamps = true;
+            setup.output_srt = true;
+        });
+    });
+    let lang = oneasr_core::i18n::ui_lang();
+    let (builtin_timing, builtin_missing) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window
+                    .find("setup-done-timing")
+                    .label()
+                    .unwrap_or("")
+                    .to_owned(),
+                window
+                    .find("setup-done-missing")
+                    .label()
+                    .unwrap_or("")
+                    .to_owned(),
+            )
+        })
+        .expect("builtin missing summary");
+    assert_eq!(
+        builtin_timing,
+        L::MODELS_BADGE_NATIVE_TIMING.get(lang),
+        "缺 ASR 时不得把缺失数量挂在内置时间轴行"
+    );
+    assert_eq!(
+        builtin_missing,
+        crate::i18n::setup_done_missing_count(lang, 1)
+    );
+
+    // 4) 外置 Ultra，但 Ultra 目录缺失：时间轴行显示外置全名，缺失数量单独一行，
     //    同时保留「进入工作台」与主动前往下载两个按钮。
     cx.update(|cx| {
         app.update(cx, |app, cx| {
@@ -1587,7 +1632,7 @@ fn setup_done_step_shows_actual_timing_source_missing_count_and_actions(cx: &mut
             setup.output_srt = true;
         });
     });
-    let ext_text = cx
+    let (ext_text, ext_missing) = cx
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert!(
@@ -1598,20 +1643,27 @@ fn setup_done_step_shows_actual_timing_source_missing_count_and_actions(cx: &mut
                 window.try_find("setup-go-models").is_some(),
                 "缺模型时提供去模型库下载按钮"
             );
-            window
-                .find("setup-done-timing")
-                .label()
-                .unwrap_or("")
-                .to_owned()
+            (
+                window
+                    .find("setup-done-timing")
+                    .label()
+                    .unwrap_or("")
+                    .to_owned(),
+                window
+                    .find("setup-done-missing")
+                    .label()
+                    .unwrap_or("")
+                    .to_owned(),
+            )
         })
         .expect("external missing summary");
-    let lang = oneasr_core::i18n::ui_lang();
-    assert!(
-        ext_text.contains("ForcedAligner Ultra"),
-        "外置模型显示完整模型名：{ext_text}"
+    assert_eq!(
+        ext_text, "ForcedAligner Ultra",
+        "外置模型行只显示完整模型名，不拼缺失数量"
     );
-    assert!(
-        ext_text.contains(&crate::i18n::setup_done_missing_count(lang, 1)),
-        "缺模型时写明缺少数量：{ext_text}"
+    assert_eq!(
+        ext_missing,
+        crate::i18n::setup_done_missing_count(lang, 1),
+        "缺模型时在独立行写明缺少数量"
     );
 }

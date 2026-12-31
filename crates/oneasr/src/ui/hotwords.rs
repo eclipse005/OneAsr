@@ -636,6 +636,7 @@ fn hotword_capability_banner(
 ) -> Option<AnyElement> {
     let state = app.hotword_banner();
     let needs_download = state.show_sensevoice_download();
+    let warn_missing = state.missing_for_current();
     let text = state.text_in(app.ui_lang());
     let ink = ink(cx);
     let key = ModelId::SenseVoiceSmall.as_str();
@@ -656,19 +657,19 @@ fn hotword_capability_banner(
         .rounded(px(radius::CONTROL))
         .border_1()
         .border_color(ink.border)
-        .bg(if needs_download {
+        .bg(if warn_missing {
             ink.warn_soft
         } else {
             ink.raised
         })
         .child(
-            Icon::new(if needs_download {
+            Icon::new(if warn_missing {
                 IconName::TriangleAlert
             } else {
                 IconName::Info
             })
             .with_size(Size::Size(px(14.0)))
-            .text_color(if needs_download {
+            .text_color(if warn_missing {
                 ink.warn
             } else if state.enabled_for_current() {
                 ink.accent
@@ -685,7 +686,7 @@ fn hotword_capability_banner(
                 .flex_1()
                 .min_w_0()
                 .text_size(px(fs::META))
-                .text_color(if needs_download { ink.warn } else { ink.fg })
+                .text_color(if warn_missing { ink.warn } else { ink.fg })
                 .child(text),
         );
 

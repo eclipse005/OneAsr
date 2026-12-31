@@ -2450,8 +2450,8 @@ fn script_polish_copy_notice_replace_labels_and_empty_drop_hint(cx: &mut TestApp
         w.render_frame(cx);
         assert_eq!(
             w.find("status-message").label(),
-            Some("整理文稿…"),
-            "文稿整理结果通知与按钮/确认框统一，且不再显示字幕美化的已美化"
+            Some("已整理文稿"),
+            "文稿整理结果通知不含省略号，且与按钮文案「整理文稿…」及历史页「已美化」区分"
         );
 
         // 查找替换按钮语义明确，长文案不溢出卡片。

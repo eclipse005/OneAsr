@@ -68,6 +68,11 @@ impl HotwordBannerState {
         !self.sv_ready
     }
 
+    /// 当前模型和识别语言确实需要 SenseVoice 却尚未就绪时才按警示态渲染。
+    pub(crate) fn missing_for_current(&self) -> bool {
+        self.enabled_for_current() && !self.sv_ready
+    }
+
     pub(crate) fn text_in(&self, lang: oneasr_core::i18n::UiLang) -> String {
         use oneasr_core::i18n::UiLang;
         let sv_label = oneasr_core::ModelId::SenseVoiceSmall.label(lang);
@@ -1203,6 +1208,7 @@ mod tests {
         let ready = hotword_banner_state(ModelId::Qwen3Asr06B, "zh", true, &store);
         assert!(ready.enabled_for_current());
         assert!(ready.sv_ready && !ready.show_sensevoice_download());
+        assert!(!ready.missing_for_current());
         let zh = ready.text_in(UiLang::Zh);
         assert!(zh.contains("可使用热词"), "{zh}");
         assert!(zh.contains("本地热词召回辅助"), "{zh}");
@@ -1245,6 +1251,10 @@ mod tests {
         assert!(!other_model.model_supports && !other_model.enabled_for_current());
         assert!(other_model.show_sensevoice_download());
         assert!(
+            !other_model.missing_for_current(),
+            "非 Qwen 模型未启用热词时，缺失 SV 不按警示态展示"
+        );
+        assert!(
             other_model
                 .text_in(UiLang::Zh)
                 .contains("当前转写模型不支持热词")
@@ -1257,6 +1267,19 @@ mod tests {
         // Qwen + zh + SV 缺失：给出召回辅助说明与下载入口判定
         let missing_sv = hotword_banner_state(ModelId::Qwen3Asr06B, "zh", false, &store);
         assert!(missing_sv.enabled_for_current() && missing_sv.show_sensevoice_download());
+        assert!(
+            missing_sv.missing_for_current(),
+            "Qwen 中文且缺失 SV 时按警示态展示"
+        );
+        assert!(
+            !hotword_banner_state(ModelId::Qwen3Asr06B, "en", false, &store).missing_for_current(),
+            "非中文语言未启用热词时，缺失 SV 不按警示态展示"
+        );
+        assert!(
+            !hotword_banner_state(ModelId::Qwen3Asr06B, "auto", false, &store)
+                .missing_for_current(),
+            "自动检测未启用热词时，缺失 SV 不按警示态展示"
+        );
         assert!(missing_sv.text_in(UiLang::Zh).contains("本地热词召回辅助"));
         assert!(
             missing_sv

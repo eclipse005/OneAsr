@@ -781,6 +781,7 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     let button = btn::icon("update-action", action_icon, label)
         .small()
         .when(primary, |button| button.secondary())
+        .when(available, |button| button.role(Role::Link).cursor_pointer())
         .disabled(!enabled);
     let button = button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
         if available {
@@ -815,8 +816,8 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
                     .child(hint),
             )
             .child(button)
-            // 官网 / GitHub 是离开应用去外部资源的入口：用 Link 角色与手形光标，
-            // 保持 Button 的焦点与键盘激活；检查更新按钮本身仍是命令 Button。
+            // 官网 / GitHub 以及有新版本时的发布页入口会离开应用去外部资源：
+            // 用 Link 角色与手形光标，保持 Button 的焦点与键盘激活；检查更新/重试仍是命令 Button。
             .child(
                 external_url_button("update-homepage", IconName::Globe, t(L::S_HOMEPAGE)).on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| {

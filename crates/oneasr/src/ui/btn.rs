@@ -374,6 +374,7 @@ impl OneAsrButton {
     delegate!(aria_expanded(value: bool));
     delegate!(toggled(value: bool));
     delegate!(track_focus(value: &FocusHandle));
+    delegate!(role(value: gpui_kit::Role));
     pub(crate) fn icon(mut self, value: impl Into<Icon>) -> Self {
         self.inner = self.inner.icon(value.into());
         self

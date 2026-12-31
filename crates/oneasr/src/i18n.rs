@@ -1293,6 +1293,7 @@ pub mod L {
         "Cleans up punctuation, full/half-width characters and spacing line by line from text content: pure ASCII English lines may stay unchanged, while ASCII punctuation (commas, periods, quotes) in mixed Chinese-English lines may be adjusted. Clicking Save script writes current edits to the source file; starting a match or task also saves dirty scripts that can be written back (SRTs whose line count changed stay in memory). Read-only formats (VTT/ASS) and scripts without a source path are never written back to their original file.",
     );
     pub const POLISH_OK: Str = Str::new("整理文稿…", "Polish script…");
+    pub const POLISHED_SCRIPT: Str = Str::new("已整理文稿", "Script polished");
     pub const RESET_SETTINGS_TITLE: Str =
         Str::new("恢复全部默认设置？", "Restore all default settings?");
     pub const RESET_SETTINGS_BODY: Str = Str::new(
@@ -1523,6 +1524,7 @@ pub mod L {
         "所需模型尚未下载，可随时在「模型」页下载或指定已有目录。",
         "Required models aren't downloaded yet. You can download them or pick existing folders anytime in Models.",
     );
+    pub const SETUP_DONE_MISSING_LABEL: Str = Str::new("模型状态", "Model status");
 
     // ---- 快捷键注册表 / 快捷键一览 / 设置页快捷键区 ----
     pub const SC_GROUP_PLAYBACK: Str = Str::new("播放", "Playback");

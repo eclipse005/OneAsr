@@ -32,6 +32,7 @@ pub struct OneAsrMenu {
 pub struct OneAsrMenuItem {
     label: SharedString,
     detail: Option<(SharedString, SharedString)>,
+    tooltip: Option<SharedString>,
     shortcut: Option<SharedString>,
     chord: Option<crate::keymap::KeyChord>,
     icon: Option<Icon>,
@@ -77,6 +78,11 @@ impl OneAsrMenuItem {
     /// 字体菜单在名称下显示适用语言，只有名称采用预览字体。
     pub fn font_preview(mut self, family: SharedString, languages: SharedString) -> Self {
         self.detail = Some((family, languages));
+        self
+    }
+    /// 为菜单项挂上悬停提示与可达说明（若已设 `font_preview`，保留其语言说明作可达描述）。
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
 
@@ -444,6 +450,13 @@ impl MenuPane {
                         .aria_label(item.label.clone())
                         .when_some(item.detail.as_ref(), |r, (_, languages)| {
                             r.aria_description(languages.clone())
+                        })
+                        .when_some(item.tooltip.clone(), |r, tip| {
+                            r.when(item.detail.is_none(), |r| r.aria_description(tip.clone()))
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                        .build(window, cx)
+                                })
                         })
                         .when(item.checked, |r| r.aria_toggled(accesskit::Toggled::True))
                         .when(!item.disabled, |r| {
