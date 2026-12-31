@@ -392,6 +392,7 @@ pub mod L {
     );
     pub const SE_COL_START: Str = Str::new("开始", "Start");
     pub const SE_COL_END: Str = Str::new("结束", "End");
+    pub const SE_COL_TIME: Str = Str::new("时间", "Time");
     pub const SE_EDIT_TIME_HINT: Str = Str::new(
         "Enter 确认 · Tab 切换字段 · Esc 取消",
         "Enter apply · Tab next field · Esc cancel",
@@ -551,6 +552,8 @@ pub mod L {
         "This format does not store styles; export ASS to keep local styles",
     );
     pub const SE_STYLE_TOGGLE: Str = Str::new("样式与导出", "Style & export");
+    pub const SE_COLLAPSE_INSPECTOR: Str = Str::new("收起检查器", "Collapse inspector");
+    pub const SE_TRANSPORT_MORE: Str = Str::new("更多播控", "Playback options");
     pub const SE_STYLE_TITLE: Str = Str::new("字幕样式", "Subtitle style");
     pub const SE_APPEARANCE: Str = Str::new("外观与效果", "Appearance");
     pub const SE_LAYOUT: Str = Str::new("位置与边距", "Position");
@@ -2692,6 +2695,22 @@ pub fn se_status_range(start_ms: u64, end_ms: u64, lang: UiLang) -> String {
     match lang {
         UiLang::Zh => format!("范围 {} – {}", fmt(start_ms), fmt(end_ms)),
         UiLang::En => format!("Range {} – {}", fmt(start_ms), fmt(end_ms)),
+    }
+}
+
+pub fn se_compact_time_tip(start_ms: u64, end_ms: u64, lang: UiLang) -> String {
+    let fmt = oneasr_core::subtitle::finished::format_srt_timestamp;
+    match lang {
+        UiLang::Zh => format!(
+            "开始 {} – 结束 {} · 点击编辑起止时间",
+            fmt(start_ms),
+            fmt(end_ms)
+        ),
+        UiLang::En => format!(
+            "Start {} – End {} · Click to edit timing",
+            fmt(start_ms),
+            fmt(end_ms)
+        ),
     }
 }
 

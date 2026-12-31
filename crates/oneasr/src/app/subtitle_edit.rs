@@ -288,6 +288,146 @@ pub(crate) struct SubtitleFindState {
     _subs: Vec<Subscription>,
 }
 
+/// 一次性滚动锚点：上一份已排版条目的 cue 顶边（含质检附加行偏移）与高度前缀。
+pub(crate) struct CueScrollSnapshot {
+    pub doc_id: u64,
+    pub panel_key: u64,
+    pub sizes_rc: std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
+    pub row_heights: std::rc::Rc<Vec<f32>>,
+    pub cue_tops: Vec<f32>,
+    pub total_h: f32,
+    pub viewport_h: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CueAnchorPlan {
+    Zero,
+    Bottom,
+    Keep(f32),
+}
+
+pub(crate) struct PendingCueAnchor {
+    pub plan: CueAnchorPlan,
+    pub new_total_h: f32,
+}
+
+impl PendingCueAnchor {
+    pub fn resolve_y(&self, viewport_h: f32) -> f32 {
+        let min_off = (viewport_h - self.new_total_h).min(0.0);
+        match self.plan {
+            CueAnchorPlan::Zero => 0.0_f32.clamp(min_off, 0.0),
+            CueAnchorPlan::Bottom => min_off,
+            CueAnchorPlan::Keep(y) => y.clamp(min_off, 0.0),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SubtitleScrollAnchorState {
+    pub last: std::cell::RefCell<Option<CueScrollSnapshot>>,
+    pub pending: std::rc::Rc<std::cell::RefCell<Option<PendingCueAnchor>>>,
+}
+
+impl SubtitleScrollAnchorState {
+    pub fn reset(&self) {
+        self.last.borrow_mut().take();
+        self.pending.borrow_mut().take();
+    }
+
+    /// 仅当面板挂载状态或行高测高前缀变化时登记一次性修正；同一帧的
+    /// `scroll_to_item`（查找导航、播放跟随、主动跳转）在 VirtualList prepaint
+    /// 内晚于本修正执行，自然覆盖本修正的 offset。
+    /// 不走 `scroll_to_item(Top)`：锁定 gpui-kit 的 `scroll_to_deferred_item` 对
+    /// Top 分支做的是“最小可见修正”而非强制贴顶，且只在面板/测高变化时一次性算前缀。
+    /// 测高 Rc 未变且面板未变时只做 O(1) 指针比对，不重建前缀向量。
+    pub fn note_rendered_metrics(
+        &self,
+        m: CueMetricInputs<'_>,
+        measure: impl FnOnce() -> (Vec<f32>, f32),
+    ) {
+        let mut last = self.last.borrow_mut();
+        if let Some(old) = last.as_mut()
+            && old.doc_id == m.doc_id
+            && old.panel_key == m.panel_key
+            && std::rc::Rc::ptr_eq(&old.sizes_rc, m.sizes)
+            && std::rc::Rc::ptr_eq(&old.row_heights, m.row_heights)
+        {
+            old.viewport_h = m.viewport_h;
+            return;
+        }
+
+        let (new_cue_tops, total_h) = measure();
+        self.pending.borrow_mut().take();
+        if let Some(old) = last.as_ref()
+            && old.doc_id == m.doc_id
+        {
+            let plan = plan_cue_anchor(old, m.current_off, &new_cue_tops);
+            let need = match plan {
+                CueAnchorPlan::Zero => m.current_off.abs() > 0.05,
+                CueAnchorPlan::Bottom => true,
+                CueAnchorPlan::Keep(y) => (y - m.current_off).abs() > 0.05,
+            };
+            if need {
+                *self.pending.borrow_mut() = Some(PendingCueAnchor {
+                    plan,
+                    new_total_h: total_h,
+                });
+            }
+        }
+
+        *last = Some(CueScrollSnapshot {
+            doc_id: m.doc_id,
+            panel_key: m.panel_key,
+            sizes_rc: m.sizes.clone(),
+            row_heights: m.row_heights.clone(),
+            cue_tops: new_cue_tops,
+            total_h,
+            viewport_h: m.viewport_h,
+        });
+    }
+}
+
+pub(crate) struct CueMetricInputs<'a> {
+    pub doc_id: u64,
+    pub panel_key: u64,
+    pub current_off: f32,
+    pub sizes: &'a std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
+    pub row_heights: &'a std::rc::Rc<Vec<f32>>,
+    pub viewport_h: f32,
+}
+
+/// 依据首个可见 cue 身份与其在旧视口中的相对位置，计算新行高前缀下的一次性目标 offset。
+/// 顶部零滚动优先于底部贴底（旧内容刚好一屏时不因新增附加行跳到末尾）；
+/// 中间保持该 cue 的相对顶边像素不变；底部贴住新视口底边。均交由 `resolve_y` 做最终 clamp。
+pub(crate) fn plan_cue_anchor(
+    old: &CueScrollSnapshot,
+    current_off: f32,
+    new_cue_tops: &[f32],
+) -> CueAnchorPlan {
+    let min_old_off = (old.viewport_h - old.total_h).min(0.0);
+    if current_off >= -0.5 {
+        return CueAnchorPlan::Zero;
+    }
+    if current_off <= min_old_off + 2.0 {
+        return CueAnchorPlan::Bottom;
+    }
+    if old.row_heights.is_empty() || new_cue_tops.is_empty() {
+        return CueAnchorPlan::Zero;
+    }
+    let mut anchor = old.row_heights.len() - 1;
+    for (i, (&top, &h)) in old.cue_tops.iter().zip(old.row_heights.iter()).enumerate() {
+        if top + h + current_off > 0.0 {
+            anchor = i;
+            break;
+        }
+    }
+    let Some(new_top) = new_cue_tops.get(anchor) else {
+        return CueAnchorPlan::Zero;
+    };
+    let old_cue_rel = old.cue_tops[anchor] + current_off;
+    CueAnchorPlan::Keep(old_cue_rel - new_top)
+}
+
 pub(crate) struct SubtitleDocState {
     pub(crate) doc: FinishedDoc,
     pub(crate) title: String,
@@ -326,11 +466,13 @@ pub(crate) struct SubtitleDocState {
     /// 虚拟列表行高缓存：按文档修订号、正文列宽与质检标条下标失效，
     /// 避免固定几何下的每帧全表折行重算。
     cue_sizes_cache: std::cell::RefCell<Option<CueSizesCache>>,
+    pub(crate) scroll_anchor: SubtitleScrollAnchorState,
 }
 
 struct CueSizesCache {
     doc_rev: u64,
     text_w_bits: u32,
+    base_row_h_bits: u32,
     issue_indices: Vec<usize>,
     sizes: std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
     row_heights: std::rc::Rc<Vec<f32>>,
@@ -579,6 +721,7 @@ fn doc_from_parsed_text_with_language(
         total_units,
         cues_monotonic,
         cue_sizes_cache: std::cell::RefCell::new(None),
+        scroll_anchor: SubtitleScrollAnchorState::default(),
     })
 }
 
@@ -638,6 +781,7 @@ fn doc_from_history_entry(
                 total_units,
                 cues_monotonic,
                 cue_sizes_cache: std::cell::RefCell::new(None),
+                scroll_anchor: SubtitleScrollAnchorState::default(),
             }
         }
     };
@@ -3425,6 +3569,7 @@ impl SubtitleDocState {
             Vec<oneasr_core::subtitle::quality::QualityIssueKind>,
         >,
         issue_height: f32,
+        base_row_h: f32,
         measure_row_height: impl Fn(&str, f32) -> f32,
     ) -> (
         std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
@@ -3435,6 +3580,7 @@ impl SubtitleDocState {
         if let Some(cache) = self.cue_sizes_cache.borrow().as_ref()
             && cache.doc_rev == doc_rev
             && cache.text_w_bits == text_w_bits
+            && cache.base_row_h_bits == base_row_h.to_bits()
             && cache
                 .issue_indices
                 .iter()
@@ -3465,6 +3611,7 @@ impl SubtitleDocState {
         *self.cue_sizes_cache.borrow_mut() = Some(CueSizesCache {
             doc_rev,
             text_w_bits,
+            base_row_h_bits: base_row_h.to_bits(),
             issue_indices: issues.keys().copied().collect(),
             sizes: sizes.clone(),
             row_heights: row_heights.clone(),
@@ -4139,28 +4286,119 @@ God bless.
         )
         .expect("open doc");
         let empty = BTreeMap::<usize, Vec<QualityIssueKind>>::new();
-        let (s1, h1) = state.cached_cue_sizes(200.0, &empty, 24.0, |_, _| 40.0);
-        let (s2, h2) = state.cached_cue_sizes(200.0, &empty, 24.0, |_, _| panic!("must hit cache"));
+        let (s1, h1) = state.cached_cue_sizes(200.0, &empty, 24.0, 40.0, |_, _| 40.0);
+        let (s2, h2) =
+            state.cached_cue_sizes(200.0, &empty, 24.0, 40.0, |_, _| panic!("must hit cache"));
         assert!(Rc::ptr_eq(&s1, &s2));
         assert!(Rc::ptr_eq(&h1, &h2));
 
         // 宽度变化必须失效。
-        let (s_w, _) = state.cached_cue_sizes(120.0, &empty, 24.0, |_, _| 56.0);
+        let (s_w, _) = state.cached_cue_sizes(120.0, &empty, 24.0, 40.0, |_, _| 56.0);
         assert!(!Rc::ptr_eq(&s1, &s_w));
         assert_eq!(s_w[0].height, gpui_kit::px(56.0));
 
         // 质检标条下标变化必须失效并加上提示条高度。
         let mut issues = BTreeMap::new();
         issues.insert(0, vec![QualityIssueKind::TooLong]);
-        let (s_i, h_i) = state.cached_cue_sizes(120.0, &issues, 24.0, |_, _| 56.0);
+        let (s_i, h_i) = state.cached_cue_sizes(120.0, &issues, 24.0, 40.0, |_, _| 56.0);
         assert!(!Rc::ptr_eq(&s_w, &s_i));
         assert_eq!(h_i[0], 56.0);
         assert_eq!(s_i[0].height, gpui_kit::px(80.0));
 
         // 文档修订号变化必须失效。
         assert!(state.doc.set_text(0, "Updated text"));
-        let (s_r, _) = state.cached_cue_sizes(120.0, &issues, 24.0, |_, _| 72.0);
+        let (s_r, _) = state.cached_cue_sizes(120.0, &issues, 24.0, 40.0, |_, _| 72.0);
         assert!(!Rc::ptr_eq(&s_i, &s_r));
         assert_eq!(s_r[0].height, gpui_kit::px(96.0));
+
+        // 列表档位基础行高变化也必须使测高缓存失效（精简档基础行高 52 vs 40）。
+        let (s_base, h_base) = state.cached_cue_sizes(120.0, &issues, 24.0, 52.0, |_, _| 52.0);
+        assert!(!Rc::ptr_eq(&s_r, &s_base));
+        assert_eq!(h_base[0], 52.0);
+    }
+}
+
+#[cfg(test)]
+mod cue_anchor_tests {
+    use super::{CueAnchorPlan, CueScrollSnapshot, PendingCueAnchor, plan_cue_anchor};
+
+    fn snap(tops: Vec<f32>, h: f32, total: f32, view: f32) -> CueScrollSnapshot {
+        let len = tops.len();
+        let row_heights = std::rc::Rc::new(vec![h; len]);
+        let sizes_rc = std::rc::Rc::new(vec![
+            gpui_kit::size(gpui_kit::px(0.0), gpui_kit::px(h));
+            len
+        ]);
+        CueScrollSnapshot {
+            doc_id: 1,
+            panel_key: 0,
+            cue_tops: tops,
+            sizes_rc,
+            row_heights,
+            total_h: total,
+            viewport_h: view,
+        }
+    }
+
+    #[test]
+    fn zero_scroll_wins_over_bottom_when_old_content_fits() {
+        let old = snap(vec![0.0, 40.0, 80.0], 40.0, 120.0, 300.0);
+        let plan = plan_cue_anchor(&old, 0.0, &[0.0, 66.0, 106.0, 146.0]);
+        assert_eq!(plan, CueAnchorPlan::Zero);
+        let pending = PendingCueAnchor {
+            plan,
+            new_total_h: 500.0,
+        };
+        assert_eq!(pending.resolve_y(250.0), 0.0);
+    }
+
+    #[test]
+    fn middle_keeps_cue_relative_top_across_prefix_growth_and_clamps() {
+        // cue 2（顶边 80、高 40）在 off=-100 时底边相对视口顶剩 20px → 首个可见 cue 为 cue 2。
+        let old = snap(
+            (0..20).map(|i| i as f32 * 40.0).collect(),
+            40.0,
+            800.0,
+            200.0,
+        );
+        // 上方两条目各新增 26px 附加行（前缀共 +52，cue 0 自身标条也影响其新起点，这里给非累计简化表）。
+        let new_tops = vec![26.0, 66.0, 106.0, 146.0, 186.0];
+        let plan = plan_cue_anchor(&old, -100.0, &new_tops);
+        // 旧 cue 2 相对顶边 = 80 - 100 = -20；新 cue 2 top = 106 → 新 off = -20 - 106 = -126。
+        assert_eq!(plan, CueAnchorPlan::Keep(-126.0));
+        let pending = PendingCueAnchor {
+            plan,
+            new_total_h: 500.0,
+        };
+        assert_eq!(pending.resolve_y(200.0), -126.0);
+        // 接近底部导致目标越过新 max_offset 时按新前缀正确 clamp。
+        let clamped = PendingCueAnchor {
+            plan: CueAnchorPlan::Keep(-480.0),
+            new_total_h: 500.0,
+        };
+        assert_eq!(clamped.resolve_y(200.0), -300.0);
+    }
+
+    #[test]
+    fn bottom_plan_sticks_to_new_bottom() {
+        let old = snap(
+            (0..20).map(|i| i as f32 * 40.0).collect(),
+            40.0,
+            800.0,
+            200.0,
+        );
+        let plan = plan_cue_anchor(&old, -600.0, &[0.0]);
+        assert_eq!(plan, CueAnchorPlan::Bottom);
+        let pending = PendingCueAnchor {
+            plan,
+            new_total_h: 900.0,
+        };
+        assert_eq!(pending.resolve_y(170.0), -730.0);
+        // 新内容比视口短时 clamp 到 0。
+        let short = PendingCueAnchor {
+            plan: CueAnchorPlan::Keep(-50.0),
+            new_total_h: 120.0,
+        };
+        assert_eq!(short.resolve_y(300.0), 0.0);
     }
 }

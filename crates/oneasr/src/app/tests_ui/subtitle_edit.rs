@@ -3242,7 +3242,7 @@ fn inspector_open_keeps_the_cue_list_and_an_unclipped_transport(cx: &mut TestApp
         x > 0.5 && y > 0.5
     }
 
-    let (_, handle) = open_at(cx, "三栏1360.srt", 1360.0, 760.0);
+    let (app1360, handle) = open_at(cx, "三栏1360.srt", 1360.0, 760.0);
     cx.update_window(handle, |_, window, _| {
         window.find("subtitle-header");
         window.find("se-inspector");
@@ -3253,10 +3253,9 @@ fn inspector_open_keeps_the_cue_list_and_an_unclipped_transport(cx: &mut TestApp
             "se-prev-cue",
             "se-play-toggle",
             "se-next-cue",
-            "se-loop-cue",
             "se-speed-toggle",
-            "se-mute-toggle",
             "se-transport-clock",
+            "se-transport-more",
             "se-fullscreen-toggle",
         ];
         let mut boxes = Vec::new();
@@ -3286,6 +3285,31 @@ fn inspector_open_keeps_the_cue_list_and_an_unclipped_transport(cx: &mut TestApp
         }
     })
     .expect("1360 transport");
+    // 紧凑播控把低频项收进「更多」菜单：菜单项真实可点（如静音）。
+    cx.update_window(handle, |_, window, cx| {
+        window.click("se-transport-more", cx);
+        window.render_frame(cx);
+        for label in [
+            crate::i18n::t(crate::i18n::L::SE_SEEK_BACK),
+            crate::i18n::t(crate::i18n::L::SE_SEEK_FWD),
+            crate::i18n::t(crate::i18n::L::SE_LOOP_CUE),
+        ] {
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(label)
+                    .is_some(),
+                "更多播控菜单缺少 {label}"
+            );
+        }
+        click_menu_label(window, cx, crate::i18n::t(crate::i18n::L::SE_MUTE));
+        window.render_frame(cx);
+        assert!(
+            app1360.read(cx).style_state().audio.muted(),
+            "菜单里的静音应生效"
+        );
+    })
+    .expect("compact transport more menu");
 
     let (_, handle) = open_at(cx, "三栏1600.srt", 1600.0, 900.0);
     cx.update_window(handle, |_, window, _| {
@@ -3327,7 +3351,12 @@ fn inspector_open_keeps_the_cue_list_and_an_unclipped_transport(cx: &mut TestApp
     })
     .expect("load builtin font chips");
     cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find("subtitle-header").is_none());
+        // 新契约：窄窗（内容 < 1010）保留字幕列表，检查器改为预览侧非模态抽屉。
+        let list = window.find("subtitle-header").bounds();
+        assert!(
+            f32::from(list.size.width) >= 360.0,
+            "1024 列表宽不足 360：{list:?}"
+        );
         let inspector = window.find("se-inspector").bounds();
         let preview = window.find("se-preview-card").bounds();
         let close = window.find("se-inspector-close").bounds();
@@ -3337,15 +3366,20 @@ fn inspector_open_keeps_the_cue_list_and_an_unclipped_transport(cx: &mut TestApp
             "1024 检查器溢出窗口右边：{inspector:?}"
         );
         assert!(
-            preview.right() <= inspector.left() + slop,
-            "1024 预览与检查器重叠：{preview:?} vs {inspector:?}"
+            inspector.right() <= list.left() + slop,
+            "预览侧抽屉绝不盖住字幕列表：drawer={inspector:?} list={list:?}"
+        );
+        assert!(
+            inspector.left() >= preview.left() - slop,
+            "抽屉应附着在预览侧：drawer={inspector:?} preview={preview:?}"
         );
         assert!(
             close.right() <= px(1024.0) + slop,
             "1024 检查器关闭按钮溢出窗口右边：{close:?}"
         );
+        window.find("se-inspector-drawer-collapse");
     })
-    .expect("1024 fallback");
+    .expect("1024 preview-side drawer");
 }
 
 #[gpui_kit::test]
@@ -6404,4 +6438,648 @@ fn subtitle_caret_newline_then_apply_and_rebind(cx: &mut TestAppContext) {
         assert_eq!(app.read(cx).subtitle_state().unwrap().doc.len(), 3);
     })
     .unwrap();
+}
+
+fn scroll_anchor_fixture(
+    cx: &mut TestAppContext,
+    tag: &str,
+) -> (
+    gpui_kit::Entity<crate::app::OneAsrApp>,
+    gpui_kit::AnyWindowHandle,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let mut body = String::new();
+    for i in 0..80 {
+        let start = i * 1200;
+        let end = start + if i % 5 == 0 { 500 } else { 1000 };
+        let text = if i == 60 {
+            format!("needle-{i} unique match")
+        } else if i % 3 == 0 {
+            format!("line {i} alpha\nline {i} beta")
+        } else {
+            format!("cue {i} text")
+        };
+        body.push_str(&format!(
+            "{}\n{:02}:{:02}:{:02},{:03} --> {:02}:{:02}:{:02},{:03}\n{}\n\n",
+            i + 1,
+            start / 3600000,
+            (start / 60000) % 60,
+            (start / 1000) % 60,
+            start % 1000,
+            end / 3600000,
+            (end / 60000) % 60,
+            (end / 1000) % 60,
+            end % 1000,
+            text
+        ));
+    }
+    let srt = write_srt(&dir, &format!("{tag}.srt"), &body);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    (app, handle)
+}
+
+fn first_intersecting_cue(
+    window: &mut gpui_kit::Window,
+    count: usize,
+    vp: gpui_kit::Bounds<gpui_kit::Pixels>,
+) -> Option<(usize, gpui_kit::Bounds<gpui_kit::Pixels>)> {
+    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+    (0..count).find_map(|ix| {
+        window.try_find(format!("cue-{ix}")).and_then(|node| {
+            let b = node.bounds();
+            (b.bottom() > vp.top() + px(0.5) && b.top() < vp.bottom()).then_some((ix, b))
+        })
+    })
+}
+
+#[gpui_kit::test]
+fn find_open_keeps_first_cue_fully_visible_bounds(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{point, px};
+    let (app, handle) = scroll_anchor_fixture(cx, "anchor-top");
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.toggle_subtitle_quality(cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        // 关掉查找之外的干扰：把第 1 条正文顶边对齐到列表视口顶边（自然滚过它的质检附加行）。
+        let vp = app.read(cx).subtitle_scroll.bounds();
+        let c0 = window.find("cue-0").bounds();
+        let cur_off = app.read(cx).subtitle_scroll.offset().y;
+        let delta = c0.top() - vp.top();
+        app.read(cx).subtitle_scroll.set_offset(point(px(0.), cur_off - delta));
+        window.render_frame(cx);
+        let vp_before = app.read(cx).subtitle_scroll.bounds();
+        let c0_before = window.find("cue-0").bounds();
+        assert!((c0_before.top() - vp_before.top()).abs() <= px(0.5), "前置：cue 0 起点完整贴顶");
+
+        // 空查询打开 find_card：不做查找跳转，只挂载面板并关闭质检面板。
+        app.update(cx, |app, cx| app.open_subtitle_find(false, window, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("se-find-card").is_some(), "find_card 已挂载");
+        let vp_after = app.read(cx).subtitle_scroll.bounds();
+        let c0_after = window.find("cue-0").bounds();
+        let top_diff = c0_after.top() - vp_after.top();
+        assert!(
+            top_diff >= px(-0.5) && top_diff <= px(1.0),
+            "打开查找/收起质检后第 1 行被切或偏离视口顶边：diff={top_diff:?} cue0={c0_after:?} vp={vp_after:?}"
+        );
+        assert!(
+            (c0_after.size.height - c0_before.size.height).abs() <= px(1.0),
+            "第 1 行高度不应被压缩：before={} after={}",
+            f32::from(c0_before.size.height),
+            f32::from(c0_after.size.height)
+        );
+    }).unwrap();
+}
+
+#[gpui_kit::test]
+fn quality_panel_preserves_middle_and_clamps_bottom_bounds(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{point, px};
+    let (app, handle) = scroll_anchor_fixture(cx, "anchor-mid-bottom");
+    let last_ix = cx.update(|cx| {
+        app.read(cx)
+            .subtitle_state()
+            .map(|s| s.doc.len())
+            .unwrap_or(0)
+    }) - 1;
+    cx.update_window(handle, |_, window, cx| {
+        // 中间位置：首个可见 cue 的身份与相对顶边位置在挂载质检面板后保持。
+        app.read(cx).subtitle_scroll.set_offset(point(px(0.), px(-520.)));
+        window.render_frame(cx);
+        let vp0 = app.read(cx).subtitle_scroll.bounds();
+        let (anchor_ix, anchor_b0) = first_intersecting_cue(window, last_ix + 1, vp0).expect("中间有可见行");
+        let rel0 = anchor_b0.top() - vp0.top();
+        app.update(cx, |app, cx| app.toggle_subtitle_quality(cx));
+        window.render_frame(cx);
+        let vp1 = app.read(cx).subtitle_scroll.bounds();
+        let anchor_b1 = window.find(format!("cue-{anchor_ix}")).bounds();
+        let rel1 = anchor_b1.top() - vp1.top();
+        assert!(
+            (rel1 - rel0).abs() <= px(1.0),
+            "打开质检后原首个可见 cue 应保持位置：cue {anchor_ix} rel {rel0:?} -> {rel1:?}"
+        );
+        // 修正只做一次：之后用户主动滚动 offset 不能被锚点拉回。
+        app.read(cx).subtitle_scroll.set_offset(point(px(0.), px(-333.)));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!((f32::from(app.read(cx).subtitle_scroll.offset().y) - -333.0).abs() <= 0.5);
+
+        // 底部位置：滚到底后挂载质检面板，末行仍应完整贴住新视口底边而不是被推出界。
+        app.read(cx).subtitle_scroll.set_offset(point(px(0.), px(-1_000_000.)));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let vp_bot0 = app.read(cx).subtitle_scroll.bounds();
+        let last_b0 = window.find(format!("cue-{last_ix}")).bounds();
+        assert!((last_b0.bottom() - vp_bot0.bottom()).abs() <= px(1.5), "前置：列表已滚到底");
+
+        app.update(cx, |app, cx| app.toggle_subtitle_quality(cx));
+        window.render_frame(cx);
+        let vp_bot1 = app.read(cx).subtitle_scroll.bounds();
+        let last_b1 = window.find(format!("cue-{last_ix}")).bounds();
+        let bottom_diff = last_b1.bottom() - vp_bot1.bottom();
+        assert!(
+            bottom_diff.abs() <= px(1.5) && last_b1.bottom() <= vp_bot1.bottom() + px(1.0),
+            "底部 clamp 失效：last cue bottom 越过或偏离视口底边 diff={bottom_diff:?} last={last_b1:?} vp={vp_bot1:?}"
+        );
+    }).unwrap();
+}
+
+#[gpui_kit::test]
+fn find_navigation_takes_priority_over_panel_anchor_bounds(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{point, px};
+    let (app, handle) = scroll_anchor_fixture(cx, "anchor-nav-priority");
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.toggle_subtitle_quality(cx));
+        window.render_frame(cx);
+        app.read(cx)
+            .subtitle_scroll
+            .set_offset(point(px(0.), px(-200.)));
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.open_subtitle_find(false, window, cx));
+        let query = app.read(cx).subtitle_find.as_ref().unwrap().query.clone();
+        app.update(cx, |_app, cx| {
+            query.update(cx, |input, cx| input.set_value("needle-60", window, cx));
+        });
+        // InputEvent::Change 订阅内已触发 locate_subtitle_find_first；再显式定位一次并渲染。
+        app.update(cx, |app, cx| app.locate_subtitle_find_first(window, cx));
+        window.render_frame(cx);
+        let vp = app.read(cx).subtitle_scroll.bounds();
+        let target = window.find("cue-60").bounds();
+        assert!(
+            (target.center().y - vp.center().y).abs() <= px(3.0),
+            "查找导航 Center 定位应优先于锚点保持：target={target:?} vp={vp:?}"
+        );
+    })
+    .unwrap();
+}
+
+fn rects_overlap(
+    a: gpui_kit::Bounds<gpui_kit::Pixels>,
+    b: gpui_kit::Bounds<gpui_kit::Pixels>,
+) -> bool {
+    f32::from(a.right().min(b.right()) - a.left().max(b.left())) > 0.5
+        && f32::from(a.bottom().min(b.bottom()) - a.top().max(b.top())) > 0.5
+}
+
+fn run_subtitle_responsive_matrix(cx: &mut TestAppContext, lang: oneasr_core::i18n::UiLang) {
+    use crate::ui::subtitle_style::{CueListTier, body_layout};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{point, px, size};
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let mut body = String::new();
+    for i in 0..40 {
+        let start = i * 1_200;
+        let end = start + 1_000;
+        body.push_str(&format!(
+            "{}\n{:02}:{:02}:{:02},{:03} --> {:02}:{:02}:{:02},{:03}\n第 {i} 句字幕内容 sample line {i}\n\n",
+            i + 1, start / 3600000, (start / 60000) % 60, (start / 1000) % 60, start % 1000,
+            end / 3600000, (end / 60000) % 60, (end / 1000) % 60, end % 1000
+        ));
+    }
+    let srt = write_srt(&dir, &format!("matrix-{lang:?}.srt"), &body);
+    cx.update(|cx| {
+        oneasr_core::i18n::set_ui_lang(lang);
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 800.0);
+    let mut cur_w = 1360.0_f32;
+    let mut cell_no = 0_u64;
+
+    for width in [880.0, 1000.0, 1100.0, 1280.0, 1360.0] {
+        for side_mode in [None, Some(false), Some(true)] {
+            for inspector_want in [false, true] {
+                cell_no += 1;
+                if (width - cur_w).abs() > 0.01 {
+                    cx.simulate_window_resize(handle, size(px(width), px(800.0)));
+                    cur_w = width;
+                }
+                cx.update(|cx| {
+                    app.update(cx, |app, cx| {
+                        app.sidebar_collapsed = side_mode;
+                        cx.notify();
+                    });
+                });
+                // 手动侧栏宽度走 spring：推进时钟到落定态，布局模型按 settled_sidebar_width 取值。
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(800));
+                cx.run_until_parked();
+                cx.update_window(handle, |_, window, cx| {
+                    if app.read(cx).style_state().inspector_open != inspector_want {
+                        window.click("se-style-toggle", cx);
+                    }
+                    window.render_frame(cx);
+                    window.render_frame(cx);
+                    app.update(cx, |app, cx| {
+                        app.subtitle_scroll.set_offset(point(px(0.), px(0.)));
+                        app.subtitle_focus.focus(window, cx);
+                        cx.notify();
+                    });
+                    window.render_frame(cx);
+
+                    let ctx_label = format!("{lang:?} w={width} side={side_mode:?} insp={inspector_want}");
+                    assert_eq!(app.read(cx).style_state().inspector_open, inspector_want, "{ctx_label}");
+                    let sidebar = crate::ui::chrome::settled_sidebar_width(width, side_mode, lang);
+                    let expected = body_layout(width, sidebar, inspector_want, false);
+                    assert!(expected.show_list, "{ctx_label} 模型必须保留列表");
+
+                    assert!(
+                        window.try_find("subtitle-list-wrap").is_some(),
+                        "{ctx_label} 窄窗列表未真实挂载（列表宽应 >=360，模型 list_w={}）",
+                        expected.list_w
+                    );
+                    let wrap = window.find("subtitle-list-wrap").bounds();
+                    let header = window.find("subtitle-header").bounds();
+                    assert!(
+                        f32::from(wrap.size.width) >= 359.5,
+                        "{ctx_label} 列表实宽低于 360：{wrap:?} expected list_w={}",
+                        expected.list_w
+                    );
+                    assert!(
+                        (f32::from(wrap.size.width) - expected.list_w).abs() <= 1.5,
+                        "{ctx_label} 列表实宽 {} 与模型 {} 不一致",
+                        f32::from(wrap.size.width),
+                        expected.list_w
+                    );
+                    assert_eq!(
+                        window.try_find("subtitle-col-units").is_some(),
+                        expected.list_tier == CueListTier::Full,
+                        "{ctx_label} 统计列档位不符"
+                    );
+                    window.find("cue-0");
+
+                    let preview = window.find("se-preview-card").bounds();
+                    if inspector_want {
+                        let insp = window.find("se-inspector").bounds();
+                        if expected.inspector_drawer {
+                            assert!(
+                                insp.right() <= wrap.left() + px(1.0),
+                                "{ctx_label} 抽屉盖住列表：insp={insp:?} list={wrap:?}"
+                            );
+                            assert!(
+                                insp.left() >= preview.left() - px(1.0),
+                                "{ctx_label} 抽屉未附着在预览侧：insp={insp:?} preview={preview:?}"
+                            );
+                            window.find("se-inspector-drawer-collapse");
+                            assert!(window.try_find("se-sample-box").is_some(), "{ctx_label} 抽屉缺样例预览");
+                        } else {
+                            assert!(insp.left() >= header.right() - px(1.0), "{ctx_label} 三栏检查器位置异常");
+                        }
+                    } else {
+                        assert!(window.try_find("se-inspector").is_none(), "{ctx_label} 检查器应关闭");
+                    }
+
+                    // 表头、行、编辑器的双时间可编辑（精简档走紧凑时间入口）。
+                    if expected.list_tier == CueListTier::Minimal {
+                        window.click("cue-time-0", cx);
+                        window.render_frame(cx);
+                    } else {
+                        window.double_click("cue-0", cx);
+                        window.render_frame(cx);
+                    }
+                    assert!(app.read(cx).subtitle_edit.is_some(), "{ctx_label} 未进入编辑");
+                    if expected.list_tier == CueListTier::Minimal {
+                        let s_box = window.find("se-start-time-box").bounds();
+                        let e_box = window.find("se-end-time-box").bounds();
+                        let row_b = window.find("cue-0").bounds();
+                        assert!(
+                            s_box.left() >= row_b.left() - px(0.5) && s_box.right() <= row_b.right() + px(0.5)
+                                && e_box.left() >= row_b.left() - px(0.5) && e_box.right() <= row_b.right() + px(0.5)
+                                && s_box.bottom() <= e_box.top() + px(0.5),
+                            "{ctx_label} 精简编辑双时间框越界或重叠：start={s_box:?} end={e_box:?} row={row_b:?}"
+                        );
+                    }
+                    let base_s = 10_000 + cell_no * 17;
+                    let base_e = base_s + 900;
+                    let (st, en) = {
+                        let edit = app.read(cx).subtitle_edit.as_ref().unwrap();
+                        (edit.1.clone(), edit.2.clone())
+                    };
+                    let fmt = |ms: u64| {
+                        format!("{:02}:{:02}:{:02},{:03}", ms / 3600000, (ms / 60000) % 60, (ms / 1000) % 60, ms % 1000)
+                    };
+                    st.update(cx, |input, cx| input.set_value(fmt(base_s), window, cx));
+                    en.update(cx, |input, cx| input.set_value(fmt(base_e), window, cx));
+                    app.update(cx, |app, cx| app.commit_subtitle_edit(cx));
+                    window.render_frame(cx);
+                    let cue0 = app.read(cx).subtitle_state().unwrap().doc.get(0).unwrap().clone();
+                    assert_eq!(
+                        (cue0.start_ms, cue0.end_ms),
+                        (base_s, base_e),
+                        "{ctx_label} 开始与结束时间都需可编辑提交"
+                    );
+
+                    // 工具栏无越界、无互相重叠。
+                    let tb = window.find("subtitle-toolbar").bounds();
+                    assert!(tb.left() >= px(-0.5) && tb.right() <= px(width + 1.0), "{ctx_label} toolbar 越界");
+                    let tb_ids = [
+                        "se-add-cue", "se-delete-cue", "se-split-cue", "se-merge-cue",
+                        "se-tools-menu", "se-shortcuts", "se-style-toggle", "se-close-subtitle",
+                    ];
+                    let mut tb_boxes = Vec::new();
+                    for id in tb_ids {
+                        if let Some(node) = window.try_find(id) {
+                            let b = node.bounds();
+                            assert!(
+                                b.left() >= tb.left() - px(1.0) && b.right() <= tb.right() + px(1.0)
+                                    && b.left() >= px(-0.5) && b.right() <= px(width + 1.0),
+                                "{ctx_label} {id} 超出工具栏：{b:?} vs {tb:?}"
+                            );
+                            for (other_id, ob) in &tb_boxes {
+                                assert!(!rects_overlap(b, *ob), "{ctx_label} {id} 与 {other_id} 重叠");
+                            }
+                            tb_boxes.push((id, b));
+                        }
+                    }
+
+                    let sel_bar = window.find("se-selection-bar").bounds();
+                    assert!(sel_bar.left() >= wrap.left() - px(1.0) && sel_bar.right() <= wrap.right() + px(1.0));
+                    let mut sel_boxes = Vec::new();
+                    for id in ["se-selection-find", "se-selection-play", "se-selection-quality"] {
+                        let b = window.find(id).bounds();
+                        assert!(b.left() >= sel_bar.left() - px(0.5) && b.right() <= sel_bar.right() + px(0.5), "{ctx_label} {id} 溢出 selection_bar");
+                        for (oid, ob) in &sel_boxes {
+                            assert!(!rects_overlap(b, *ob), "{ctx_label} {id} 与 {oid} 重叠");
+                        }
+                        sel_boxes.push((id, b));
+                    }
+
+                    // 播控（完整或紧凑 + 更多菜单）所有在场控件都落在预览卡内且互不重叠。
+                    let transport_ids = [
+                        "se-seek-back", "se-prev-cue", "se-play-toggle", "se-next-cue",
+                        "se-seek-fwd", "se-loop-cue", "se-speed-toggle", "se-mute-toggle",
+                        "se-transport-clock", "se-transport-more", "se-fullscreen-toggle",
+                    ];
+                    let mut t_boxes = Vec::new();
+                    for id in transport_ids {
+                        if let Some(node) = window.try_find(id) {
+                            let b = node.bounds();
+                            assert!(
+                                b.left() >= preview.left() - px(1.0) && b.right() <= preview.right() + px(1.0),
+                                "{ctx_label} {id} 横向溢出预览：{b:?} vs {preview:?}"
+                            );
+                            for (oid, ob) in &t_boxes {
+                                assert!(!rects_overlap(b, *ob), "{ctx_label} {id} 与 {oid} 重叠");
+                            }
+                            t_boxes.push((id, b));
+                        }
+                    }
+                    if window.try_find("se-transport-more").is_some() {
+                        assert!(window.try_find("se-seek-back").is_none(), "{ctx_label} 紧凑播控 ±5s 应收进菜单");
+
+                        // 自动侧栏格顺带验证查找+替换工具栏在窄列表里不越界。
+                        if side_mode.is_none() {
+                            app.update(cx, |app, cx| {
+                                app.open_subtitle_find(true, window, cx);
+                                if let Some(find) = app.subtitle_find.as_mut() {
+                                    find.replace = true;
+                                }
+                                cx.notify();
+                            });
+                            window.render_frame(cx);
+                            window.render_frame(cx);
+                            let fc = window.find("se-find-card").bounds();
+                            assert!(fc.left() >= wrap.left() - px(1.0) && fc.right() <= wrap.right() + px(1.0), "{ctx_label} find_card 横向越界");
+                            assert!(fc.bottom() <= window.find("subtitle-header").bounds().top() + px(0.5));
+                            for id in ["se-find-replace-one", "se-find-replace-all", "se-find-close"] {
+                                if let Some(n) = window.try_find(id) {
+                                    let b = n.bounds();
+                                    assert!(
+                                        b.left() >= fc.left() - px(0.5) && b.right() <= fc.right() + px(0.5),
+                                        "{ctx_label} {id} 超出 find_card：{b:?} vs {fc:?}"
+                                    );
+                                }
+                            }
+                            window.find("se-find-replace-all");
+                            app.update(cx, |app, cx| app.close_subtitle_find(window, cx));
+                            window.render_frame(cx);
+                        }
+                    }
+                }).unwrap();
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn subtitle_responsive_matrix_zh(cx: &mut TestAppContext) {
+    run_subtitle_responsive_matrix(cx, oneasr_core::i18n::UiLang::Zh);
+}
+
+#[gpui_kit::test]
+fn subtitle_responsive_matrix_en(cx: &mut TestAppContext) {
+    run_subtitle_responsive_matrix(cx, oneasr_core::i18n::UiLang::En);
+}
+
+#[gpui_kit::test]
+fn preview_drawer_close_preserves_list_edit_and_find_state(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{point, px};
+    let (app, handle) = scroll_anchor_fixture(cx, "drawer-keep-state");
+    cx.simulate_window_resize(handle, gpui_kit::size(px(1000.0), px(760.0)));
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.sidebar_collapsed = Some(true);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).style_state().inspector_open);
+
+        // 1) 列表编辑草稿在抽屉开合后保留。
+        app.update(cx, |app, cx| app.begin_subtitle_edit(3, window, cx));
+        window.render_frame(cx);
+        let text_entity = app.read(cx).subtitle_edit.as_ref().unwrap().3.clone();
+        text_entity.update(cx, |input, cx| {
+            input.set_value("草稿不丢 draft", window, cx)
+        });
+        window.render_frame(cx);
+
+        window.click("se-style-toggle", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).style_state().inspector_open);
+        assert!(window.try_find("se-sample-box").is_some());
+        let insp = window.find("se-inspector").bounds();
+        let wrap = window.find("subtitle-list-wrap").bounds();
+        assert!(insp.right() <= wrap.left() + px(1.0), "抽屉不能盖住列表");
+
+        window.click("se-inspector-drawer-collapse", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).style_state().inspector_open);
+        let edit = app
+            .read(cx)
+            .subtitle_edit
+            .as_ref()
+            .expect("抽屉关闭后编辑态保留");
+        assert_eq!(edit.0, 3);
+        assert_eq!(edit.3.read(cx).value(), "草稿不丢 draft");
+        assert_eq!(app.read(cx).subtitle_state().unwrap().selected, Some(3));
+
+        app.update(cx, |app, cx| {
+            app.cancel_subtitle_edit(cx);
+            app.subtitle_scroll.set_offset(point(px(0.), px(-300.)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        // 2) 查找打开与查询状态、滚动位置在抽屉开合后保留。
+        app.update(cx, |app, cx| app.open_subtitle_find(false, window, cx));
+        let query = app.read(cx).subtitle_find.as_ref().unwrap().query.clone();
+        query.update(cx, |input, cx| input.set_value("needle-60", window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let off_before = f32::from(app.read(cx).subtitle_scroll.offset().y);
+
+        window.click("se-style-toggle", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).style_state().inspector_open);
+        assert_eq!(
+            f32::from(app.read(cx).subtitle_scroll.offset().y),
+            off_before,
+            "开抽屉不改列表滚动"
+        );
+
+        window.click("se-inspector-close", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).style_state().inspector_open);
+        let find = app
+            .read(cx)
+            .subtitle_find
+            .as_ref()
+            .expect("查找面板状态保留");
+        assert!(find.open, "抽屉关闭不能关掉查找");
+        assert_eq!(find.query.read(cx).value(), "needle-60");
+        assert_eq!(
+            f32::from(app.read(cx).subtitle_scroll.offset().y),
+            off_before,
+            "关抽屉不改列表滚动"
+        );
+        assert!(
+            window.try_find("se-find-card").is_some(),
+            "查找卡片仍在列表内"
+        );
+    })
+    .unwrap();
+}
+
+fn run_narrow_mount_and_edit_check(cx: &mut TestAppContext, width: f32) {
+    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        &format!("narrow-mount-{width:.0}.srt"),
+        "1\n00:00:00,000 --> 00:00:02,000\n第一行完整字幕内容 sample one\n\n2\n00:00:02,000 --> 00:00:04,000\n第二行字幕内容 sample two\n\n3\n00:00:04,000 --> 00:00:06,000\n第三行字幕内容 sample three\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.sidebar_collapsed = Some(false);
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, width, 800.0);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("se-style-toggle", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).style_state().inspector_open);
+
+        // 真挂载断言放在模型断言之前：断骨恢复 show_list=false 时首先红在真实 UI 列表未挂载。
+        assert!(
+            window.try_find("subtitle-list-wrap").is_some(),
+            "{width:.0}px 检查器打开时字幕列表未真实挂载（subtitle-list-wrap 缺失）"
+        );
+        let wrap = window.find("subtitle-list-wrap").bounds();
+        let header = window.find("subtitle-header").bounds();
+        assert!(
+            f32::from(wrap.size.width) >= 359.5,
+            "{width:.0}px 列表实宽 {wrap:?} < 360"
+        );
+        let insp = window.find("se-inspector").bounds();
+        assert!(
+            insp.right() <= wrap.left() + px(1.0),
+            "{width:.0}px 抽屉盖住列表"
+        );
+
+        // 列表真实可操作：进入编辑并提交起止两个时间。
+        let is_minimal = header.size.width < px(514.0);
+        if is_minimal {
+            window.click("cue-time-0", cx);
+        } else {
+            window.double_click("cue-0", cx);
+        }
+        window.render_frame(cx);
+        assert!(
+            app.read(cx).subtitle_edit.is_some(),
+            "{width:.0}px 行未进入编辑"
+        );
+        let (st, en) = {
+            let edit = app.read(cx).subtitle_edit.as_ref().unwrap();
+            (edit.1.clone(), edit.2.clone())
+        };
+        st.update(cx, |input, cx| input.set_value("00:00:01,250", window, cx));
+        en.update(cx, |input, cx| input.set_value("00:00:03,750", window, cx));
+        app.update(cx, |app, cx| app.commit_subtitle_edit(cx));
+        window.render_frame(cx);
+        let cue0 = app
+            .read(cx)
+            .subtitle_state()
+            .unwrap()
+            .doc
+            .get(0)
+            .unwrap()
+            .clone();
+        assert_eq!(
+            (cue0.start_ms, cue0.end_ms),
+            (1250, 3750),
+            "{width:.0}px 双时间编辑提交失败"
+        );
+
+        let tb = window.find("subtitle-toolbar").bounds();
+        assert!(
+            tb.left() >= px(-0.5) && tb.right() <= px(width + 1.0),
+            "{width:.0}px 工具栏越界"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn narrow_880_mounts_list_and_edits(cx: &mut TestAppContext) {
+    run_narrow_mount_and_edit_check(cx, 880.0);
+}
+
+#[gpui_kit::test]
+fn narrow_1000_mounts_list_and_edits(cx: &mut TestAppContext) {
+    run_narrow_mount_and_edit_check(cx, 1000.0);
 }

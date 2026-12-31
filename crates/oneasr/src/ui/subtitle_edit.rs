@@ -28,7 +28,63 @@ const TIME_W_COMPACT: f32 = 96.0;
 // 英文表头 "Words"/"Chars" 在 META 字号下宽于 30px，给 48px 避免表头折行或裁切。
 const COUNT_W: f32 = 48.0;
 const CUE_ROW_H: f32 = 40.0;
+/// 精简档编辑时开始/结束两个时间框纵向叠放在同一个时间列里，行高给足 2×22 + 间距。
+const CUE_ROW_MINIMAL_H: f32 = 52.0;
 const CUE_ROW_EXTRA_LINE_H: f32 = 22.0;
+
+use subtitle_style::CueListTier;
+
+/// 表头、展示行、编辑行、测高与列表工具栏共用的列宽模型。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CueColumnSpec {
+    pub tier: CueListTier,
+    pub tw: f32,
+    pub gap: f32,
+    pub pad_left: f32,
+    pub pad_right: f32,
+}
+
+impl CueColumnSpec {
+    pub fn new(tier: CueListTier, tw: f32) -> Self {
+        Self {
+            tier,
+            tw,
+            gap: if tier == CueListTier::Full {
+                space::S3
+            } else {
+                space::S2
+            },
+            pad_left: space::S4,
+            pad_right: size::SCROLLBAR_GUTTER + space::S1,
+        }
+    }
+
+    pub fn show_end_col(self) -> bool {
+        self.tier != CueListTier::Minimal
+    }
+
+    pub fn show_count_col(self) -> bool {
+        self.tier == CueListTier::Full
+    }
+
+    pub fn is_minimal(self) -> bool {
+        self.tier == CueListTier::Minimal
+    }
+
+    /// 非编辑态固定列 + 间距总宽（序号、起止/时间入口、正文 flex、可选计数列）。
+    pub fn fixed_px(self) -> f32 {
+        let time_cols = if self.show_end_col() { 2.0 } else { 1.0 };
+        let count_w = if self.show_count_col() { COUNT_W } else { 0.0 };
+        let gaps = if self.show_count_col() {
+            4.0
+        } else if self.show_end_col() {
+            3.0
+        } else {
+            2.0
+        };
+        self.pad_left + NUM_W + self.tw * time_cols + count_w + self.pad_right + self.gap * gaps
+    }
+}
 
 // 与编辑态小号多行输入框的内边距、外框对齐，切换时正文不横跳。
 fn cue_text_inset() -> Pixels {
@@ -286,6 +342,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let list_area = if layout.show_list {
         render_cue_list_area(app, &layout, &ink, tw, window, cx)
     } else {
+        if let Some(state) = app.subtitle_state() {
+            state.scroll_anchor.reset();
+        }
         div().into_any_element()
     };
     let body_row = render_body_row(app, &layout, list_area, window, cx);
@@ -894,11 +953,18 @@ fn cue_item_sizes(
     issues: &IssueRows,
     state: &crate::app::subtitle_edit::SubtitleDocState,
     text_w: f32,
+    tier: CueListTier,
 ) -> (Rc<Vec<Size<Pixels>>>, Rc<Vec<f32>>) {
-    state.cached_cue_sizes(text_w, issues, ISSUE_HEIGHT, |text, avail_px| {
-        // 编辑态与展示态同口径按原文折行算高，多行条目不缩行。
-        cue_row_height(wrapped_line_count(text, avail_px))
-    })
+    state.cached_cue_sizes(
+        text_w,
+        issues,
+        ISSUE_HEIGHT,
+        cue_base_row_height(tier),
+        |text, avail_px| {
+            // 编辑态与展示态同口径按原文折行算高，多行条目不缩行。
+            cue_row_height(wrapped_line_count(text, avail_px), tier)
+        },
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -906,85 +972,115 @@ fn cue_virtual_list(
     issues: IssueRows,
     find_ctx: Option<Rc<FindRenderCtx>>,
     app: &OneAsrApp,
-    tw: f32,
-    compact: bool,
+    spec: CueColumnSpec,
     item_sizes: Rc<Vec<Size<Pixels>>>,
     row_heights: Rc<Vec<f32>>,
+    anchor_pending: Rc<std::cell::RefCell<Option<crate::app::subtitle_edit::PendingCueAnchor>>>,
     ink: &crate::design::Ink,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
+    let anchor_scroll = app.subtitle_scroll.clone();
     div()
         .relative()
         .flex_1()
+        .min_w_0()
         .min_h_0()
         .w_full()
         .flex()
         .flex_col()
         .child(
-            v_virtual_list(cx.entity(), "subtitle-cues", item_sizes, {
-                move |app, range, window, cx| {
-                    let mut rows = Vec::with_capacity(range.len());
-                    for ix in range {
-                        let cached_h = row_heights.get(ix).copied();
-                        let row = cue_row(
-                            app,
-                            ix,
-                            tw,
-                            compact,
-                            cached_h,
-                            find_ctx.as_deref(),
-                            window,
-                            cx,
-                        );
-                        if let Some(kinds) = issues.get(&ix) {
-                            let ink = crate::design::ink(cx);
-                            let label = kinds
-                                .iter()
-                                .map(|k| quality_kind_label(*k))
-                                .collect::<Vec<_>>()
-                                .join("  ·  ");
-                            let flag = div()
-                                .id(ElementId::Name(format!("se-quality-issue-{ix}").into()))
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label(label.clone())
-                                .cursor_pointer()
-                                .h(px(ISSUE_HEIGHT))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .px(px(space::S4))
-                                .text_size(px(fs::META))
-                                .bg(ink.warn_soft)
-                                .text_color(ink.warn)
-                                .child(format!("#{}   {label}", ix + 1))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    this.jump_to_subtitle_issue(ix, window, cx)
-                                }));
-                            rows.push(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .w_full()
-                                    .child(flag)
-                                    .child(row)
-                                    .into_any_element(),
-                            );
-                        } else {
-                            rows.push(row);
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .w_full()
+                .child(
+                    canvas(
+                        move |bounds, _window, _cx| {
+                            // 一次性锚点修正：在 VirtualList prepaint 之前 set_offset 并立即 take 掉，
+                            // 同一帧列表就按修正后的 offset 排版；之后若有 scroll_to_item（查找导航/
+                            // 播放跟随/主动跳转）会在 VirtualList prepaint 里覆盖它，导航优先。
+                            if let Some(pending) = anchor_pending.borrow_mut().take() {
+                                let view_h: f32 = bounds.size.height.into();
+                                let y = pending.resolve_y(view_h);
+                                anchor_scroll.set_offset(point(px(0.), px(y)));
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                )
+                .child(
+                    v_virtual_list(cx.entity(), "subtitle-cues", item_sizes, {
+                        move |app, range, window, cx| {
+                            let mut rows = Vec::with_capacity(range.len());
+                            for ix in range {
+                                let cached_h = row_heights.get(ix).copied();
+                                let row = cue_row(
+                                    app,
+                                    ix,
+                                    spec,
+                                    cached_h,
+                                    find_ctx.as_deref(),
+                                    window,
+                                    cx,
+                                );
+                                if let Some(kinds) = issues.get(&ix) {
+                                    let ink = crate::design::ink(cx);
+                                    let label = kinds
+                                        .iter()
+                                        .map(|k| quality_kind_label(*k))
+                                        .collect::<Vec<_>>()
+                                        .join("  ·  ");
+                                    let flag = div()
+                                        .id(ElementId::Name(
+                                            format!("se-quality-issue-{ix}").into(),
+                                        ))
+                                        .test_support()
+                                        .role(Role::Button)
+                                        .aria_label(label.clone())
+                                        .cursor_pointer()
+                                        .h(px(ISSUE_HEIGHT))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .px(px(space::S4))
+                                        .text_size(px(fs::META))
+                                        .bg(ink.warn_soft)
+                                        .text_color(ink.warn)
+                                        .child(format!("#{}   {label}", ix + 1))
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, window, cx| {
+                                                this.jump_to_subtitle_issue(ix, window, cx)
+                                            },
+                                        ));
+                                    rows.push(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .w_full()
+                                            .child(flag)
+                                            .child(row)
+                                            .into_any_element(),
+                                    );
+                                } else {
+                                    rows.push(row);
+                                }
+                            }
+                            rows
                         }
-                    }
-                    rows
-                }
-            })
-            .track_scroll(&app.subtitle_scroll)
-            .bg(ink.surface),
+                    })
+                    .track_scroll(&app.subtitle_scroll)
+                    .bg(ink.surface),
+                ),
         )
         .child(Scrollbar::vertical(&app.subtitle_scroll))
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn populated_cue_list(
     app: &OneAsrApp,
     state: &crate::app::subtitle_edit::SubtitleDocState,
@@ -995,6 +1091,7 @@ fn populated_cue_list(
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let char_based = state.is_char_based();
+    let spec = CueColumnSpec::new(layout.list_tier, tw);
     let mut list_wrap = div()
         .id("subtitle-list-wrap")
         .test_support()
@@ -1004,7 +1101,7 @@ fn populated_cue_list(
         .w_full()
         .flex()
         .flex_col()
-        .child(selection_bar(app, layout, window, cx));
+        .child(selection_bar(app, spec, window, cx));
     let find_slide = app.subtitle_find.as_ref().map(|find| {
         (
             find.open,
@@ -1017,9 +1114,11 @@ fn populated_cue_list(
         }
         _ => None,
     };
+    let mut find_card_mounted = false;
     if let (Some((open, (mounted, progress, offset))), Some(ctx)) = (find_slide, find_ctx.as_ref())
-        && let Some(card) = find_card(app, ctx, open, mounted, progress, offset, window, cx)
+        && let Some(card) = find_card(app, spec, ctx, open, mounted, progress, offset, window, cx)
     {
+        find_card_mounted = true;
         list_wrap = list_wrap.child(card);
     }
     let mut issues = IssueRows::new();
@@ -1030,22 +1129,57 @@ fn populated_cue_list(
         }
         list_wrap = list_wrap.child(quality_panel(app, &issues, all.len(), cx));
     }
+    let panel_key = (find_card_mounted as u64)
+        | ((app.subtitle_quality_open as u64) << 1)
+        | (((find_card_mounted && app.subtitle_find.as_ref().is_some_and(|f| f.replace)) as u64)
+            << 2);
     let text_w = cue_text_width(layout, tw);
-    let compact = layout.compact_list;
-    let (item_sizes, row_heights) = cue_item_sizes(&issues, state, text_w);
+    let (item_sizes, row_heights) = cue_item_sizes(&issues, state, text_w, spec.tier);
+    let anchor_pending = state.scroll_anchor.pending.clone();
+    {
+        let current_off: f32 = app.subtitle_scroll.offset().y.into();
+        let viewport_h: f32 = app.subtitle_scroll.bounds().size.height.into();
+        let issue_h: f32 = window.pixel_snap(px(ISSUE_HEIGHT)).into();
+        let issues_ref = &issues;
+        state.scroll_anchor.note_rendered_metrics(
+            crate::app::subtitle_edit::CueMetricInputs {
+                doc_id: state.doc_id,
+                panel_key,
+                current_off,
+                sizes: &item_sizes,
+                row_heights: &row_heights,
+                viewport_h,
+            },
+            || {
+                let mut acc = 0.0_f32;
+                let mut cue_tops = Vec::with_capacity(item_sizes.len());
+                for (ix, size) in item_sizes.iter().enumerate() {
+                    let h: f32 = window.pixel_snap(size.height).into();
+                    let flag = if issues_ref.contains_key(&ix) {
+                        issue_h
+                    } else {
+                        0.0
+                    };
+                    cue_tops.push(acc + flag);
+                    acc += h;
+                }
+                (cue_tops, acc)
+            },
+        );
+    }
     let highlight_ctx = find_slide
         .and_then(|(open, _)| open.then(|| find_ctx.clone()))
         .flatten();
     list_wrap = list_wrap
-        .child(header_row(ink, tw, char_based, compact))
+        .child(header_row(ink, spec, char_based))
         .child(cue_virtual_list(
             issues,
             highlight_ctx,
             app,
-            tw,
-            compact,
+            spec,
             item_sizes,
             row_heights,
+            anchor_pending,
             ink,
             cx,
         ));
@@ -1067,9 +1201,11 @@ fn render_cue_list_area(
         return div().into_any_element();
     };
     if state.doc.is_empty() {
+        state.scroll_anchor.reset();
         return empty_cue_list(cx);
     }
     if let Some(preview) = app.subtitle_local_preview.as_ref() {
+        state.scroll_anchor.reset();
         return review_panel(app, preview, cx);
     }
     populated_cue_list(app, state, layout, ink, tw, window, cx)
@@ -1112,20 +1248,34 @@ fn render_body_row(
             )
         })
         .when(inspector_open || inspector_visible, |row| {
+            let drawer_mode = layout.inspector_drawer;
+            let drawer_w = (subtitle_style::PANEL_W).min(layout.preview_w).max(0.0);
             let panel = subtitle_style::inspector(
                 app,
                 window,
                 cx,
-                if inspector_open {
-                    layout.inspector_fixed
-                } else {
-                    true
+                subtitle_style::InspectorFrame {
+                    fixed: true,
+                    opacity: inspector_opacity,
+                    slide_x: inspector_slide_x,
+                    interactive: inspector_open,
+                    drawer_w: if drawer_mode { drawer_w } else { 0.0 },
                 },
-                inspector_opacity,
-                inspector_slide_x,
-                inspector_open,
             );
-            if inspector_open {
+            if drawer_mode {
+                // 附着于预览右侧的非模态抽屉：右缘钉在列表左缘（list_w 之外），
+                // 开合与退场都绝不盖住字幕列表。退场层不带交互（inspector 已处理）。
+                row.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(layout.list_w))
+                        .w(px(drawer_w))
+                        .when(inspector_open, |el| el.occlude())
+                        .child(panel),
+                )
+            } else if inspector_open {
                 row.child(panel)
             } else {
                 row.child(div().absolute().right_0().top_0().bottom_0().child(panel))
@@ -1257,7 +1407,7 @@ fn handle_subtitle_shortcut(
     cx: &mut Context<OneAsrApp>,
 ) {
     let key = &ev.keystroke;
-    // Esc 优先：拖拽 → 倍速浮层 → 快捷键一览 → 查找 → 偏移 → 质量 → 多选，
+    // Esc 优先：拖拽 → 倍速浮层 → 快捷键一览 → 查找 → 偏移 → 质量 → 检查器抽屉 → 多选，
     // 文档与撤销栈丝毫不动。
     if key.key.eq_ignore_ascii_case("escape") {
         if this.style_state().timeline.cue_drag.is_some() {
@@ -1304,6 +1454,15 @@ fn handle_subtitle_shortcut(
         }
         if this.subtitle_quality_open && this.subtitle_edit.is_none() {
             this.toggle_subtitle_quality(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if this.style_state().inspector_open
+            && subtitle_style::editor_body_layout(this, window).inspector_drawer
+            && !this.subtitle_text_input_focused(window, cx)
+            && !this.inspector_control_owns_focus(window, cx)
+        {
+            this.toggle_style_inspector(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1434,16 +1593,7 @@ pub(crate) fn cue_text_width(layout: &subtitle_style::SubtitleBodyLayout, tw: f3
     if !layout.show_list {
         return 40.0;
     }
-    (layout.list_w - list_column_fixed_px(layout.compact_list, tw)).max(40.0)
-}
-
-/// 与 `header_row` / `cue_row` 的 padding、间距、列宽同一套数。
-/// 紧凑形态收起字数/词数列，并把列间距从 S3 收到 S2。
-pub(crate) fn list_column_fixed_px(compact: bool, tw: f32) -> f32 {
-    let gap = if compact { space::S2 } else { space::S3 };
-    let gaps = if compact { 3.0 } else { 4.0 };
-    let count = if compact { 0.0 } else { COUNT_W };
-    space::S4 + NUM_W + tw * 2.0 + count + size::SCROLLBAR_GUTTER + space::S1 + gap * gaps
+    (layout.list_w - CueColumnSpec::new(layout.list_tier, tw).fixed_px()).max(40.0)
 }
 
 /// 按可用宽度估算折行数：CJK 按全角、ASCII 按约半角计宽，硬换行逐段累加。
@@ -1469,11 +1619,20 @@ fn wrapped_line_count(text: &str, avail_px: f32) -> usize {
         .max(1)
 }
 
-fn cue_row_height(lines: usize) -> f32 {
-    CUE_ROW_H + (lines.saturating_sub(1) as f32) * CUE_ROW_EXTRA_LINE_H
+fn cue_base_row_height(tier: CueListTier) -> f32 {
+    if tier == CueListTier::Minimal {
+        CUE_ROW_MINIMAL_H
+    } else {
+        CUE_ROW_H
+    }
 }
 
-fn header_row(ink: &crate::design::Ink, tw: f32, char_based: bool, compact: bool) -> AnyElement {
+fn cue_row_height(lines: usize, tier: CueListTier) -> f32 {
+    let base = cue_base_row_height(tier);
+    base + (lines.saturating_sub(1) as f32) * CUE_ROW_EXTRA_LINE_H
+}
+
+fn header_row(ink: &crate::design::Ink, spec: CueColumnSpec, char_based: bool) -> AnyElement {
     let unit_col = t(if char_based {
         L::TR_COL_CHARS
     } else {
@@ -1486,9 +1645,9 @@ fn header_row(ink: &crate::design::Ink, tw: f32, char_based: bool, compact: bool
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(if compact { space::S2 } else { space::S3 }))
-        .pl(px(space::S4))
-        .pr(px(size::SCROLLBAR_GUTTER + space::S1))
+        .gap(px(spec.gap))
+        .pl(px(spec.pad_left))
+        .pr(px(spec.pad_right))
         .py(px(space::S2))
         .border_b_1()
         .border_color(ink.border)
@@ -1504,18 +1663,24 @@ fn header_row(ink: &crate::design::Ink, tw: f32, char_based: bool, compact: bool
         )
         .child(
             div()
-                .w(px(tw))
+                .w(px(spec.tw))
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .child(t(L::SE_COL_START)),
+                .child(t(if spec.is_minimal() {
+                    L::SE_COL_TIME
+                } else {
+                    L::SE_COL_START
+                })),
         )
-        .child(
-            div()
-                .w(px(tw))
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .child(t(L::SE_COL_END)),
-        )
+        .when(spec.show_end_col(), |row| {
+            row.child(
+                div()
+                    .w(px(spec.tw))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child(t(L::SE_COL_END)),
+            )
+        })
         .child(
             div()
                 .flex_1()
@@ -1523,7 +1688,7 @@ fn header_row(ink: &crate::design::Ink, tw: f32, char_based: bool, compact: bool
                 .pl(cue_text_inset())
                 .child(t(L::TR_COL_TEXT)),
         )
-        .when(!compact, |row| {
+        .when(spec.show_count_col(), |row| {
             row.child(
                 div()
                     .id("subtitle-col-units")
@@ -1609,7 +1774,7 @@ fn cue_find_highlights(
 fn cue_row_base(
     ix: usize,
     height: f32,
-    compact: bool,
+    spec: CueColumnSpec,
     bg: gpui_kit::Hsla,
     index_color: gpui_kit::Hsla,
     index_bold: bool,
@@ -1624,9 +1789,9 @@ fn cue_row_base(
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(if compact { space::S2 } else { space::S3 }))
-        .pl(px(space::S4))
-        .pr(px(size::SCROLLBAR_GUTTER + space::S1))
+        .gap(px(spec.gap))
+        .pl(px(spec.pad_left))
+        .pr(px(spec.pad_right))
         .border_b_1()
         .border_color(ink.border)
         .bg(bg)
@@ -1658,8 +1823,7 @@ fn cue_row_base(
 fn cue_row(
     app: &OneAsrApp,
     ix: usize,
-    tw: f32,
-    compact: bool,
+    spec: CueColumnSpec,
     cached_height: Option<f32>,
     find_ctx: Option<&FindRenderCtx>,
     window: &mut Window,
@@ -1699,10 +1863,10 @@ fn cue_row(
         .filter(|(at, _, _, _)| *at == ix)
         .map(|(_, start, end, text)| (start.clone(), end.clone(), text.clone()));
     let height = cached_height.unwrap_or_else(|| {
-        cue_row_height(wrapped_line_count(
-            &cue.text,
-            cue_text_width_px(app, window, tw),
-        ))
+        cue_row_height(
+            wrapped_line_count(&cue.text, cue_text_width_px(app, window, spec.tw)),
+            spec.tier,
+        )
     });
     let chrome = crate::ui::policy::cue_chrome(editing.is_some(), active, selected);
     let bg = match chrome.fill {
@@ -1720,7 +1884,7 @@ fn cue_row(
     let row = cue_row_base(
         ix,
         height,
-        compact,
+        spec,
         bg,
         index_color,
         chrome.index_bold,
@@ -1735,8 +1899,7 @@ fn cue_row(
         return cue_row_editing(
             row,
             ix,
-            tw,
-            compact,
+            spec,
             height,
             units,
             &ink,
@@ -1752,8 +1915,8 @@ fn cue_row(
         .subtitle_state()
         .is_some_and(|state| state.selected.is_none());
     cue_row_view(
-        row, ix, cue, tw, compact, height, active, selected, primary, no_primary, units,
-        highlights, &ink, window, cx,
+        row, ix, cue, spec, height, active, selected, primary, no_primary, units, highlights, &ink,
+        window, cx,
     )
 }
 
@@ -1849,8 +2012,7 @@ fn handle_cue_edit_key(
 fn cue_row_editing(
     row: Stateful<Div>,
     ix: usize,
-    tw: f32,
-    compact: bool,
+    spec: CueColumnSpec,
     height: f32,
     units: usize,
     ink: &crate::design::Ink,
@@ -1877,23 +2039,111 @@ fn cue_row_editing(
                 ink.control
             })
     };
-    let time_input = |index, state: &Entity<gpui_kit::component::input::InputState>| {
-        field(index)
-            .w(px(tw))
-            .flex_shrink_0()
-            .px(px(space::S1))
-            .child(
-                Input::new(state)
-                    .px(px(0.))
-                    .text_size(px(fs::META))
-                    .appearance(false)
-                    .focus_bordered(false)
-                    .h(px(28.0)),
-            )
+    let time_input =
+        |index, state: &Entity<gpui_kit::component::input::InputState>, input_h: f32| {
+            field(index)
+                .w(px(spec.tw))
+                .flex_shrink_0()
+                .px(px(space::S1))
+                .child(
+                    Input::new(state)
+                        .px(px(0.))
+                        .text_size(px(fs::META))
+                        .appearance(false)
+                        .focus_bordered(false)
+                        .h(px(input_h)),
+                )
+        };
+    let textarea_h = if spec.is_minimal() {
+        (height - 14.0).max(28.0)
+    } else {
+        (height - 12.0).max(28.0)
     };
-    row.test_support()
-        .child(time_input(0, &start_state))
-        .child(time_input(1, &end_state))
+    let row = row.test_support();
+    if spec.is_minimal() {
+        // 列模型与表头/展示行一致：序号(NUM_W) + 时间列(spec.tw) + 正文(flex_1)。
+        // 时间列内叠放完整的开始与结束输入框；拆句按钮放进正文格外侧内部，不增列。
+        let time_stack = div()
+            .w(px(spec.tw))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(space::S1))
+            .child(
+                div()
+                    .id("se-start-time-box")
+                    .test_support()
+                    .w(px(spec.tw))
+                    .flex_shrink_0()
+                    .child(time_input(0, &start_state, 22.0)),
+            )
+            .child(
+                div()
+                    .id("se-end-time-box")
+                    .test_support()
+                    .w(px(spec.tw))
+                    .flex_shrink_0()
+                    .child(time_input(1, &end_state, 22.0)),
+            );
+        return row
+            .child(time_stack)
+            .child(
+                field(2)
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S1))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Textarea::new(&text_state)
+                                .small()
+                                .px(px(0.))
+                                .text_size(px(fs::BODY))
+                                .pt(px(2.0))
+                                .appearance(false)
+                                .bordered(false)
+                                .h(px(textarea_h)),
+                        ),
+                    )
+                    .child(
+                        btn::icon(
+                            "se-split-at-cursor",
+                            IconName::Scissors,
+                            t(L::SE_SPLIT_AT_CURSOR),
+                        )
+                        .small()
+                        .w(px(22.0))
+                        .flex_shrink_0()
+                        .tooltip(split_tip)
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                this.subtitle_split_edit_at_cursor(window, cx);
+                            },
+                        )),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(ink.accent.alpha(0.35)),
+            )
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                cycle_edit_field(this, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
+                cycle_edit_field(this, true, window, cx)
+            }))
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                handle_cue_edit_key(this, ev, window, cx);
+            }))
+            .into_any_element();
+    }
+    row.child(time_input(0, &start_state, 28.0))
+        .child(time_input(1, &end_state, 28.0))
         .child(
             field(2).flex_1().min_w_0().child(
                 Textarea::new(&text_state)
@@ -1903,7 +2153,7 @@ fn cue_row_editing(
                     .pt(px(2.0))
                     .appearance(false)
                     .bordered(false)
-                    .h(px((height - 12.0).max(28.0))),
+                    .h(px(textarea_h)),
             ),
         )
         .child(
@@ -1918,7 +2168,9 @@ fn cue_row_editing(
                 this.subtitle_split_edit_at_cursor(window, cx);
             })),
         )
-        .when(!compact, |row| row.child(count_cell(ix, units, ink.muted)))
+        .when(spec.show_count_col(), |row| {
+            row.child(count_cell(ix, units, ink.muted))
+        })
         .child(
             div()
                 .absolute()
@@ -1986,8 +2238,7 @@ fn cue_row_view(
     row: Stateful<Div>,
     ix: usize,
     cue: oneasr_core::Cue,
-    tw: f32,
-    compact: bool,
+    spec: CueColumnSpec,
     height: f32,
     active: bool,
     selected: bool,
@@ -2014,6 +2265,21 @@ fn cue_row_view(
         .tab_index(0)
         .tab_stop(primary_tab);
     let cue_start_ms = cue.start_ms;
+    let time_children: Vec<AnyElement> = if spec.show_end_col() {
+        vec![
+            time_cell(cue_start_ms, spec.tw, ink.muted).into_any_element(),
+            time_cell(cue.end_ms, spec.tw, ink.muted).into_any_element(),
+        ]
+    } else {
+        vec![compact_time_cell(
+            ix,
+            cue_start_ms,
+            cue.end_ms,
+            spec.tw,
+            oneasr_core::i18n::ui_lang(),
+            cx.entity(),
+        )]
+    };
     let label = StyledText::new(cue.text).with_highlights(highlights);
     let layout = label.layout().clone();
     let app_entity = cx.entity();
@@ -2076,8 +2342,7 @@ fn cue_row_view(
                     .border_color(ink.accent),
             )
         })
-        .child(time_cell(cue_start_ms, tw, ink.muted))
-        .child(time_cell(cue.end_ms, tw, ink.muted))
+        .children(time_children)
         .child(
             div()
                 .flex_1()
@@ -2088,8 +2353,39 @@ fn cue_row_view(
                 .pl(cue_text_inset())
                 .child(label),
         )
-        .when(!compact, |row| row.child(count_cell(ix, units, ink.muted)))
+        .when(spec.show_count_col(), |row| {
+            row.child(count_cell(ix, units, ink.muted))
+        })
         .context_menu(move |menu, _, cx| cue_context_menu(app_entity.clone(), ix, menu, cx))
+        .into_any_element()
+}
+
+fn compact_time_cell(
+    ix: usize,
+    start_ms: u64,
+    end_ms: u64,
+    width: f32,
+    lang: oneasr_core::i18n::UiLang,
+    app_entity: Entity<OneAsrApp>,
+) -> AnyElement {
+    let tip = i18n::se_compact_time_tip(start_ms, end_ms, lang);
+    // 紧凑时间入口：显示开始时间，tooltip 给完整起止；点击（或行聚焦按 Enter）进入双时间编辑。
+    btn::ghost(ElementId::Name(format!("cue-time-{ix}").into()))
+        .small()
+        .w(px(width))
+        .h(px(28.))
+        .flex_shrink_0()
+        .px(px(space::S1))
+        .label(oneasr_core::subtitle::finished::format_srt_timestamp(
+            start_ms,
+        ))
+        .accessibility_label(tip.clone())
+        .tooltip(tip)
+        .on_click(move |_, window, cx| {
+            // 阻止冒泡到整行 on_click：行点击开头的 commit_and_focus_subtitles 会把刚开的编辑立即关掉。
+            cx.stop_propagation();
+            app_entity.update(cx, |this, cx| this.begin_subtitle_edit(ix, window, cx));
+        })
         .into_any_element()
 }
 
@@ -2384,7 +2680,7 @@ fn overlay_slide(
 
 fn selection_bar(
     app: &OneAsrApp,
-    layout: &subtitle_style::SubtitleBodyLayout,
+    spec: CueColumnSpec,
     _window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
@@ -2418,9 +2714,13 @@ fn selection_bar(
         .h(px(34.))
         .flex()
         .items_center()
-        .gap(px(space::S2))
-        .pl(px(space::S4))
-        .pr(px(size::SCROLLBAR_GUTTER + space::S1))
+        .gap(px(if spec.tier == CueListTier::Full {
+            space::S2
+        } else {
+            space::S1
+        }))
+        .pl(px(spec.pad_left))
+        .pr(px(spec.pad_right))
         .border_b_1()
         .border_color(ink.border)
         .bg(ink.surface)
@@ -2439,7 +2739,7 @@ fn selection_bar(
                 .font_features(crate::design::tabular())
                 .child(count_text),
         )
-        .when_some(range_text.filter(|_| !layout.compact_list), |row, text| {
+        .when_some(range_text.filter(|_| spec.show_count_col()), |row, text| {
             row.child(
                 div()
                     .id("se-selection-range")
@@ -2544,6 +2844,7 @@ fn card_field(
 #[allow(clippy::too_many_arguments)]
 fn find_card(
     app: &OneAsrApp,
+    spec: CueColumnSpec,
     find_ctx: &FindRenderCtx,
     open: bool,
     mounted: bool,
@@ -2578,6 +2879,7 @@ fn find_card(
             .small()
             .w(px(24.))
             .h(px(24.))
+            .flex_shrink_0()
             .tooltip(label)
     };
     let _ = offset;
@@ -2591,7 +2893,8 @@ fn find_card(
         .bg(ink.surface)
         .border_b_1()
         .border_color(ink.border)
-        .px(px(space::S4))
+        .pl(px(spec.pad_left))
+        .pr(px(spec.pad_right))
         .py(px(space::S2))
         .flex()
         .flex_col()
@@ -2733,6 +3036,7 @@ fn find_card(
             card.child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(space::S1))
                     .child(card_field(
@@ -3379,10 +3683,10 @@ fn empty_body(
 
 #[cfg(test)]
 mod tests {
-    use super::{cue_text_width, karaoke_highlight_range};
-    use crate::design::tokens::size;
+    use super::{CueColumnSpec, cue_row_height, cue_text_width, karaoke_highlight_range};
+    use crate::design::tokens::{size, space};
     use crate::ui::chrome::{expanded_sidebar_width, settled_sidebar_width};
-    use crate::ui::subtitle_style::{self, body_layout};
+    use crate::ui::subtitle_style::{CueListTier, PANEL_W, body_layout};
     use oneasr_core::i18n::UiLang;
 
     fn side(lang: UiLang) -> f32 {
@@ -3404,7 +3708,6 @@ mod tests {
         assert_eq!(settled_sidebar_width(1360.0, None, UiLang::En), 196.0);
         assert_eq!(settled_sidebar_width(1360.0, Some(true), UiLang::Zh), 56.0);
         assert_eq!(settled_sidebar_width(1024.0, None, UiLang::Zh), 56.0);
-        // 用户在窄窗里手动展开，落定宽度跟标签走，不按 1024 再收成图标轨。
         assert_eq!(
             settled_sidebar_width(1024.0, Some(false), UiLang::En),
             196.0
@@ -3417,30 +3720,25 @@ mod tests {
         let en = body_layout(1360.0, side(UiLang::En), true, false);
         for (name, layout) in [("zh", zh), ("en", en)] {
             assert!(layout.show_list, "{name}");
-            assert!(layout.inspector_fixed, "{name}");
+            assert!(layout.inspector_fixed && !layout.inspector_drawer, "{name}");
             assert!(
                 (layout.preview_w - 350.0).abs() < 0.01,
                 "{name} preview {}",
                 layout.preview_w
             );
-            assert!(layout.compact_transport, "{name}");
-            assert!(layout.compact_clock, "{name}");
-            assert!(layout.preview_w < subtitle_style::transport_min_px(false, false));
+            assert!(layout.compact_transport);
+            assert!(layout.compact_clock);
+            assert!(layout.preview_w < super::subtitle_style::transport_min_px(false, false));
             let text = cue_text_width(&layout, 98.0);
             assert!(
                 (text - 230.0).abs() < 0.01,
                 "{name} text column {text}, expected 230"
             );
-            assert!(
-                text < layout.list_w,
-                "{name} text {text} list {}",
-                layout.list_w
-            );
-            assert!(text < layout.content_w);
+            assert!(text < layout.list_w && text < layout.content_w);
         }
-        assert!(!zh.compact_list, "zh list {}", zh.list_w);
+        assert_eq!(zh.list_tier, CueListTier::Full);
         assert!((zh.list_w - 586.0).abs() < 0.01, "{}", zh.list_w);
-        assert!(en.compact_list, "en list {}", en.list_w);
+        assert_eq!(en.list_tier, CueListTier::Compact);
         assert!((en.list_w - 514.0).abs() < 0.01, "{}", en.list_w);
         assert!((en.content_w - 1164.0).abs() < 0.01, "{}", en.content_w);
     }
@@ -3452,41 +3750,64 @@ mod tests {
         for (name, layout) in [("zh", zh), ("en", en)] {
             assert!(layout.show_list, "{name}");
             assert!(layout.inspector_fixed, "{name}");
-            assert!(!layout.compact_list, "{name} list {}", layout.list_w);
-            assert!(
-                !layout.compact_transport,
-                "{name} preview {}",
-                layout.preview_w
-            );
+            assert_eq!(layout.list_tier, CueListTier::Full, "{name}");
+            assert!(!layout.compact_transport, "{name}");
             assert!(!layout.compact_clock, "{name}");
-            assert!(layout.preview_w >= subtitle_style::transport_min_px(false, false));
             let text = cue_text_width(&layout, 98.0);
-            assert!(text >= 230.0, "{name} {text}");
-            assert!(text < layout.list_w);
+            assert!(text >= 230.0 && text < layout.list_w, "{name} {text}");
         }
-        assert!(
-            (en.preview_w - 446.0).abs() < 0.5,
-            "en 1600 preview {}",
-            en.preview_w
-        );
+        assert!((en.preview_w - 446.0).abs() < 0.5, "en {}", en.preview_w);
         assert!(
             (zh.preview_w / zh.content_w - 0.33).abs() < 0.02,
-            "zh 1600 preview {} / content {}",
-            zh.preview_w,
-            zh.content_w
+            "zh {}",
+            zh.preview_w
         );
     }
 
     #[test]
-    fn narrow_1024_falls_back_to_preview_plus_inspector() {
+    fn below_1010_keeps_list_and_drawer_and_extreme_narrow_holds_360_324() {
         let layout = body_layout(1024.0, size::SIDEBAR_COMPACT, true, false);
-        assert!(!layout.show_list);
-        assert!(!layout.inspector_fixed);
-        assert_eq!(layout.list_w, 0.0);
-        assert_eq!(cue_text_width(&layout, 96.0), 40.0);
-        // 两栏时预览拿回 0.44，完整播控（含 ±5 秒和毫秒）仍然放得下。
-        assert!(!layout.compact_transport);
-        assert!(layout.content_w < subtitle_style::PANEL_W + 350.0 + 514.0);
+        assert!(layout.show_list);
+        assert!(layout.inspector_drawer && !layout.inspector_fixed);
+        assert!(layout.list_w >= 360.0);
+        assert!((layout.preview_w + layout.list_w - layout.content_w).abs() < 0.01);
+
+        // 英文 880 强制展开侧栏（196）：内容 684，精简列表 360，预览最多 324。
+        let extreme = body_layout(880.0, 196.0, true, false);
+        assert!((extreme.content_w - 684.0).abs() < 0.01);
+        assert!(extreme.show_list && extreme.inspector_drawer);
+        assert!(extreme.preview_w <= 324.01, "preview {}", extreme.preview_w);
+        assert!(
+            (extreme.list_w - 360.0).abs() < 0.01,
+            "list {}",
+            extreme.list_w
+        );
+        assert_eq!(extreme.list_tier, CueListTier::Minimal);
+        assert!(extreme.compact_transport);
+
+        // 1010 边界恰好回到并排三栏；差一丝仍走预览侧抽屉且列表不减。
+        let exact = body_layout(1010.0 + PANEL_W - PANEL_W, 0.0, true, false);
+        assert!(!exact.inspector_drawer && exact.show_list && exact.inspector_fixed);
+        assert!(exact.list_w >= 360.0 - 0.01 && exact.preview_w >= 350.0 - 0.01);
+        let just_under = body_layout(1009.9, 0.0, true, false);
+        assert!(just_under.inspector_drawer && just_under.show_list && just_under.list_w >= 360.0);
+
+        // 抽屉关闭时 1010 以下列表同样在场。
+        let closed = body_layout(880.0, 196.0, false, false);
+        assert!(closed.show_list && closed.list_w >= 360.0);
+    }
+
+    #[test]
+    fn minimal_column_spec_shares_one_fixed_model_for_360_floor() {
+        let spec = CueColumnSpec::new(CueListTier::Minimal, 96.0);
+        assert_eq!(spec.fixed_px(), 176.0);
+        assert_eq!(spec.pad_left, space::S4);
+        assert!(!spec.show_end_col() && !spec.show_count_col());
+        assert_eq!(cue_row_height(1, CueListTier::Minimal), 52.0);
+        assert_eq!(cue_row_height(2, CueListTier::Minimal), 74.0);
+        assert_eq!(cue_row_height(1, CueListTier::Compact), 40.0);
+        let extreme = body_layout(880.0, 196.0, true, false);
+        assert!((cue_text_width(&extreme, 96.0) - 184.0).abs() < 0.01);
     }
 
     #[test]
@@ -3503,7 +3824,7 @@ mod tests {
             assert!(shut.show_list && shut.inspector_fixed, "{lang:?}");
         }
         let en = body_layout(1360.0, size::SIDEBAR_COMPACT, true, false);
-        assert!(!en.compact_list, "collapsed en list {}", en.list_w);
+        assert_eq!(en.list_tier, CueListTier::Full);
         assert!(en.list_w > 580.0);
     }
 
@@ -3514,10 +3835,7 @@ mod tests {
             let open = body_layout(1360.0, sidebar, true, false);
             let closed_text = cue_text_width(&closed, 98.0);
             let open_text = cue_text_width(&open, 98.0);
-            assert!(
-                open_text < closed_text,
-                "{lang:?} open {open_text} closed {closed_text}"
-            );
+            assert!(open_text < closed_text, "{lang:?}");
             assert!(closed_text < closed.list_w);
             assert!(open_text < open.list_w);
             assert!(open_text < open.content_w);
@@ -3530,5 +3848,6 @@ mod tests {
         let layout = body_layout(1024.0, size::SIDEBAR_COMPACT, true, true);
         assert!(layout.inspector_fixed);
         assert!(!layout.show_list);
+        assert!(!layout.inspector_drawer);
     }
 }

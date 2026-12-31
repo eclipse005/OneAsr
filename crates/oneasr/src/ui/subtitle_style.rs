@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use crate::ui::menu::{DropdownMenuExt, OneAsrMenuItem};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::motion::spring;
+use gpui_kit::base::motion::{Transition, spring, transition};
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::input::Input;
@@ -54,6 +54,10 @@ const TRANSPORT_SPEED: f32 = 70.0;
 const CLOCK_DOUBLE_MILLIS_MIN: f32 = 124.0;
 const CLOCK_WITH_MILLIS: f32 = 100.0;
 const CLOCK_SHORT: f32 = 84.0;
+/// 紧凑播控把低频操作收进「更多」后，时钟框的最小宽（`0:00 / 0:00` 实测约 60px）。
+const CLOCK_COMPACT_SHORT: f32 = 70.0;
+/// 精简列表档：序号 + 紧凑时间入口 + 正文。正文最小 184px 起步。
+pub(crate) const LIST_MINIMAL_MIN: f32 = 360.0;
 /// 检查器打开时预览列的下限。再窄，紧凑播控（去掉 ±5 秒、去掉毫秒）就贴不住。
 const PREVIEW_FLOOR: f32 = 350.0;
 /// 中文 1360（侧栏 124、内容 1236）扣掉检查器后的预览+列表预算。
@@ -64,7 +68,7 @@ const PREVIEW_GROW_NUM: f32 = 96.0;
 const PREVIEW_GROW_DEN: f32 = 168.0;
 /// 列表窄于这个值就收起「字数/词数」列，把宽度还给正文。
 const LIST_FULL_MIN: f32 = 580.0;
-/// 三栏还成立时，紧凑列表至少要留下约 230px 正文（固定列 284 + 230）。
+/// 紧凑列表档的下限（收起字数/词数列）；三栏下限改用精简列表的 360px。
 const LIST_COMPACT_MIN: f32 = 514.0;
 /// 检查器关掉时预览占内容宽的比例（原先的 `relative(0.44)`，只留这一处）。
 const PREVIEW_SHARE: f32 = 0.44;
@@ -75,37 +79,58 @@ const ALIGN_CELL_H: f32 = 26.0;
 /// 播控栏在当前形态下的最小宽度：图标、倍速、内边距、间距，加上时钟预算。
 /// `compact_transport` 去掉 ±5 秒；`compact_clock` 再去掉毫秒。
 fn transport_fixed_px(compact_transport: bool) -> f32 {
-    let icons = if compact_transport { 6.0 } else { 8.0 };
+    // 紧凑形态：上一句/播放/下一句/更多/全屏 5 个图标 + 倍速 + 时钟，
+    // 低频的 ±5 秒、逐帧、循环、静音收进「更多」菜单，324px 预览宽也放得下。
+    if compact_transport {
+        return 5.0 * TRANSPORT_ICON + TRANSPORT_SPEED + space::S2 * 2.0 + 6.0 * space::S1;
+    }
+    let icons = 8.0;
     let children = icons + 2.0;
     let gaps = (children - 1.0) * space::S1;
     icons * TRANSPORT_ICON + TRANSPORT_SPEED + space::S3 * 2.0 + gaps
 }
 
 pub(crate) fn transport_min_px(compact_transport: bool, compact_clock: bool) -> f32 {
-    transport_fixed_px(compact_transport)
-        + if compact_clock {
-            CLOCK_SHORT
+    let clock = if compact_clock {
+        if compact_transport {
+            CLOCK_COMPACT_SHORT
         } else {
-            CLOCK_WITH_MILLIS
+            CLOCK_SHORT
         }
+    } else {
+        CLOCK_WITH_MILLIS
+    };
+    transport_fixed_px(compact_transport) + clock
 }
 
 /// 字幕编辑器正文那一行的几何。预览、条目表、检查器、播控和行高估算都读它。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CueListTier {
+    /// 序号、开始、结束、正文、字数/词数（list_w >= 580）。
+    Full,
+    /// 收起统计列（514 <= list_w < 580）。
+    Compact,
+    /// 序号、紧凑时间入口、正文（list_w < 514，最低 360）。
+    Minimal,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SubtitleBodyLayout {
     pub content_w: f32,
     pub show_list: bool,
     pub inspector_fixed: bool,
+    /// 内容宽不足以并排三栏时，检查器以预览侧非模态抽屉挂载（绝不盖住列表）。
+    pub inspector_drawer: bool,
     pub preview_w: f32,
     pub list_w: f32,
     pub compact_transport: bool,
     pub compact_clock: bool,
-    pub compact_list: bool,
+    pub list_tier: CueListTier,
 }
 
 /// `sidebar_w` 用 `chrome::settled_sidebar_width`（与左栏同一条规则，含手动收起）。
-/// 内容宽 = 窗口宽 − 侧栏。三栏要同时装下检查器、预览下限和紧凑列表，
-/// 中英 1360 都过线，1024 及更窄退回「预览 + 检查器」。
+/// 内容宽 = 窗口宽 − 侧栏。三栏下限 = 检查器 300 + 预览 350 + 精简列表 360 = 1010。
+/// 低于 1010 时列表与预览始终保留，检查器变成预览右侧的非模态抽屉。
 pub(crate) fn body_layout(
     viewport_w: f32,
     sidebar_w: f32,
@@ -113,39 +138,52 @@ pub(crate) fn body_layout(
     fullscreen_preview: bool,
 ) -> SubtitleBodyLayout {
     let content_w = (viewport_w - sidebar_w).max(0.0);
-    let three_min = PANEL_W + PREVIEW_FLOOR + LIST_COMPACT_MIN;
-    let three = inspector_open && content_w >= three_min;
-    // 全屏预览盖住整窗，检查器仍钉在 300；普通窄窗才让检查器跟预览对半挤。
+    let three_min = PANEL_W + PREVIEW_FLOOR + LIST_MINIMAL_MIN;
+    let inspector_drawer = !fullscreen_preview && content_w < three_min;
+    let three = inspector_open && !inspector_drawer;
+    // 全屏预览盖住整窗，检查器仍钉在 300；非全屏正文行始终保留列表。
     let inspector_fixed = fullscreen_preview || three;
-    let (preview_w, list_w, show_list) = if !inspector_open {
+    let show_list = !fullscreen_preview;
+    let (preview_w, list_w) = if fullscreen_preview {
+        (content_w, 0.0)
+    } else if inspector_drawer {
+        // 抽屉宽度档与检查器开/关无关，抽屉开合不改变预览/列表槽位宽，列表状态原地保留。
+        // 英文 880 强制展开侧栏时 content_w = 684：列表 360、预览最多 324。
+        let preview_w = (content_w * 324.0 / 684.0)
+            .min(content_w - LIST_MINIMAL_MIN)
+            .max(0.0);
+        (preview_w, (content_w - preview_w).max(0.0))
+    } else if !inspector_open {
         let preview_w = content_w * PREVIEW_SHARE;
-        (preview_w, (content_w - preview_w).max(0.0), true)
-    } else if three {
+        (preview_w, (content_w - preview_w).max(0.0))
+    } else {
         let pair = (content_w - PANEL_W).max(0.0);
         let grown = PREVIEW_FLOOR
             + (pair - PREVIEW_GROW_ORIGIN).max(0.0) * PREVIEW_GROW_NUM / PREVIEW_GROW_DEN;
-        let cap = (pair - LIST_COMPACT_MIN).max(0.0);
+        let cap = (pair - LIST_MINIMAL_MIN).max(0.0);
         let preview_w = grown.min(cap).min(pair).max(0.0);
-        (preview_w, (pair - preview_w).max(0.0), true)
-    } else {
-        (content_w * PREVIEW_SHARE, 0.0, false)
+        (preview_w, (pair - preview_w).max(0.0))
     };
     let full_min = transport_min_px(false, false);
-    let compact_transport = preview_w < full_min;
-    // 「去毫秒」看的是当前图标集下时钟框够不够 124px，而不是只看 ±5 秒有没有收：
-    // 旧逻辑把两者绑死，预览刚越过 full_min（如 1024 无检查器的 425.92）装回 ±5 秒后，
-    // 双毫秒时钟只剩 ~104px 被压进 100px 最小宽并左溢出，贴到静音图标上。
+    let compact_transport = !fullscreen_preview && preview_w < full_min;
     let compact_clock = preview_w < transport_fixed_px(compact_transport) + CLOCK_DOUBLE_MILLIS_MIN;
-    let compact_list = show_list && list_w < LIST_FULL_MIN;
+    let list_tier = if list_w >= LIST_FULL_MIN {
+        CueListTier::Full
+    } else if list_w >= LIST_COMPACT_MIN {
+        CueListTier::Compact
+    } else {
+        CueListTier::Minimal
+    };
     SubtitleBodyLayout {
         content_w,
         show_list,
         inspector_fixed,
+        inspector_drawer,
         preview_w,
         list_w,
         compact_transport,
         compact_clock,
-        compact_list,
+        list_tier,
     }
 }
 
@@ -205,15 +243,29 @@ pub(crate) fn inspector_presence(
     )
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct InspectorFrame {
+    pub fixed: bool,
+    pub opacity: f32,
+    pub slide_x: Pixels,
+    pub interactive: bool,
+    pub drawer_w: f32,
+}
+
 pub fn inspector(
     app: &OneAsrApp,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
-    fixed: bool,
-    opacity: f32,
-    slide_x: Pixels,
-    interactive: bool,
+    frame: InspectorFrame,
 ) -> AnyElement {
+    let InspectorFrame {
+        fixed,
+        opacity,
+        slide_x,
+        interactive,
+        drawer_w,
+    } = frame;
+    let is_drawer = drawer_w > 0.0;
     let ink = ink(cx);
     let state = app.style_state();
     let Some(controls) = state.controls() else {
@@ -337,8 +389,11 @@ pub fn inspector(
         })
         .test_support()
         .when(interactive, |el| el.track_focus(&controls.focus))
-        .when(fixed, |el| el.w(px(PANEL_W)).flex_shrink_0())
-        .when(!fixed, |el| el.flex_1().min_w_0())
+        .when(fixed || is_drawer, |el| {
+            el.w(px(if is_drawer { drawer_w } else { PANEL_W }))
+                .flex_shrink_0()
+        })
+        .when(!fixed && !is_drawer, |el| el.flex_1().min_w_0())
         .h_full()
         .overflow_hidden()
         .child(
@@ -357,9 +412,59 @@ pub fn inspector(
                 .shadow_lg()
                 .opacity(opacity)
                 .child(header)
-                .child(body),
+                .child(body)
+                .when(is_drawer, |el| {
+                    el.child(inspector_drawer_footer(app, ink, interactive, cx))
+                }),
         )
         .into_any_element()
+}
+
+fn inspector_drawer_footer(
+    _app: &OneAsrApp,
+    ink: crate::design::Ink,
+    interactive: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let label = t(L::SE_COLLAPSE_INSPECTOR);
+    let bar = div()
+        .id("se-inspector-drawer-footer")
+        .test_support()
+        .w_full()
+        .h(px(36.))
+        .flex_shrink_0()
+        .px(px(space::S3))
+        .flex()
+        .items_center()
+        .border_t_1()
+        .border_color(ink.border)
+        .bg(ink.surface);
+    if interactive {
+        bar.child(
+            btn::ghost("se-inspector-drawer-collapse")
+                .small()
+                .icon(IconName::ChevronRight)
+                .label(label)
+                .accessibility_label(label)
+                .tooltip(label)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.toggle_style_inspector(window, cx);
+                })),
+        )
+        .into_any_element()
+    } else {
+        bar.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S1))
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(Icon::new(IconName::ChevronRight).small())
+                .child(label),
+        )
+        .into_any_element()
+    }
 }
 
 fn section_card(
@@ -421,6 +526,30 @@ pub(super) fn preview(
 ) -> AnyElement {
     let ink = ink(cx);
     let name = video_name(app);
+    let narrow_header = layout.preview_w < 380.0;
+    let pick_label = t(L::SE_VIDEO_PICK);
+    let name_tip = name.clone().filter(|n| {
+        preview_title_needs_tooltip(
+            n,
+            layout.preview_w,
+            app.style_state().video.is_some(),
+            narrow_header,
+            pick_label,
+        )
+    });
+    let pick_btn = if narrow_header {
+        btn::icon("se-preview-pick-video", IconName::FolderOpen, pick_label)
+            .small()
+            .tooltip(pick_label)
+    } else {
+        btn::ghost("se-preview-pick-video")
+            .small()
+            .icon(IconName::FolderOpen)
+            .label(pick_label)
+            .tooltip(pick_label)
+    }
+    .accessibility_label(pick_label)
+    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_link_video(cx)));
     let capture_view = cx.entity();
     div()
         .id("se-preview-card")
@@ -453,8 +582,10 @@ pub(super) fn preview(
                 .h(px(34.))
                 .px(px(space::S3))
                 .child(Icon::new(IconName::Video).small().text_color(ink.muted))
-                .child(
-                    div()
+                .child({
+                    let title_el = div()
+                        .id("se-preview-name")
+                        .test_support()
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
@@ -462,18 +593,15 @@ pub(super) fn preview(
                         .text_ellipsis()
                         .text_size(px(fs::META))
                         .text_color(ink.muted)
-                        .child(name.unwrap_or_else(|| t(L::SE_PREVIEW_TITLE).to_owned())),
-                )
-                .child(
-                    btn::ghost("se-preview-pick-video")
-                        .small()
-                        .icon(IconName::FolderOpen)
-                        .label(t(L::SE_VIDEO_PICK))
-                        .tooltip(t(L::SE_VIDEO_PICK))
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.pick_link_video(cx)),
-                        ),
-                )
+                        .child(name.unwrap_or_else(|| t(L::SE_PREVIEW_TITLE).to_owned()));
+                    match name_tip {
+                        Some(tip) => title_el.tooltip(move |window, cx| {
+                            tooltip_view("se-preview-name-tooltip", tip.clone(), window, cx)
+                        }),
+                        None => title_el,
+                    }
+                })
+                .child(pick_btn)
                 .when(app.style_state().video.is_some(), |row| {
                     row.child(
                         btn::icon(
@@ -486,13 +614,15 @@ pub(super) fn preview(
                     )
                 }),
         )
-        .child(preview_stage(app, cx))
+        .child(preview_stage(app, window, cx))
         .child(
             div()
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
                 .bg(ink.surface)
+                .border_t_1()
+                .border_color(ink.border)
                 .child(preview_scrubber(
                     app,
                     ScrubberSurface::Inline,
@@ -519,10 +649,82 @@ fn video_name(app: &OneAsrApp) -> Option<String> {
         .map(|n| n.to_string_lossy().into_owned())
 }
 
-fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn est_meta_text_px(text: &str) -> f32 {
+    text.chars()
+        .map(|c| match c {
+            'W' | 'M' | '@' | '%' => 11.0,
+            _ if c.is_ascii() => 6.8,
+            _ => 12.0,
+        })
+        .sum()
+}
+
+fn tooltip_view(id: &'static str, text: String, window: &mut Window, cx: &mut App) -> AnyView {
+    gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+        div()
+            .id(id)
+            .test_support()
+            .aria_label(text.clone())
+            .max_w(px(480.0))
+            .text_size(px(fs::META))
+            .child(text.clone())
+    })
+    .build(window, cx)
+}
+
+/// 预览顶栏文件名是否会被省略号截断（用于只在截断时挂完整文件名 tooltip）。
+pub(crate) fn preview_title_needs_tooltip(
+    name: &str,
+    preview_w: f32,
+    has_video: bool,
+    narrow_header: bool,
+    pick_label: &str,
+) -> bool {
+    let pick_w = if narrow_header {
+        24.0
+    } else {
+        est_meta_text_px(pick_label) + 16.0 + space::S2 * 2.0
+    };
+    let budget = preview_w
+        - space::S3 * 2.0
+        - 16.0
+        - 3.0 * space::S2
+        - pick_w
+        - if has_video { 24.0 + space::S2 } else { 0.0 };
+    est_meta_text_px(name) > budget.max(24.0)
+}
+
+fn preview_stage(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let state = app.style_state();
     let ink = ink(cx);
     let now = state.position_ms;
+    let duration_fast = cx.theme().motion_tokens().duration_fast;
+    let dark_t = transition(
+        "se-preview-stage-tone",
+        if stage_is_dark(app) { 1.0 } else { 0.0 },
+        Transition::new(duration_fast),
+        window,
+        cx,
+    );
+    let picture_t = transition(
+        "se-preview-picture-border",
+        if state.frame_image.is_some() {
+            1.0
+        } else {
+            0.0
+        },
+        Transition::new(duration_fast),
+        window,
+        cx,
+    );
+    let (stage_w, stage_h) = state.preview_stage_size.get();
+    let dims = state.video.as_ref().and_then(|v| v.dimensions).or_else(|| {
+        state.frame_image.as_ref().map(|frame| {
+            let size = frame.size(0);
+            (size.width.0 as u32, size.height.0 as u32)
+        })
+    });
+    let picture_rect = super::subtitle_overlay::contained_video_rect(stage_w, stage_h, dims);
     let active = app.subtitle_state().and_then(|doc| {
         doc.doc
             .cues()
@@ -548,11 +750,7 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex_1()
         .min_h_0()
         .overflow_hidden()
-        .bg(if stage_is_dark(app) {
-            black()
-        } else {
-            ink.raised
-        })
+        .bg(btn::lerp_color(ink.raised, black(), dark_t))
         .flex()
         .items_center()
         .justify_center();
@@ -602,6 +800,18 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 )
             })
     };
+    let picture_frame = div()
+        .absolute()
+        .left(px(picture_rect.left))
+        .top(px(picture_rect.top))
+        .w(px(picture_rect.width))
+        .h(px(picture_rect.height))
+        .border_1()
+        .border_color(btn::lerp_color(
+            ink.border.alpha(0.0),
+            white().alpha(0.16),
+            picture_t,
+        ));
     let measured = state.preview_stage_size.clone();
     let entity = cx.entity_id();
     let stage = stage
@@ -624,15 +834,9 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .inset_0()
             .size_full(),
         )
+        .child(picture_frame)
         .when_some(active, |el, (active_ix, cue)| {
-            let (w, h) = state.preview_stage_size.get();
-            let dims = state.video.as_ref().and_then(|v| v.dimensions).or_else(|| {
-                state.frame_image.as_ref().map(|frame| {
-                    let size = frame.size(0);
-                    (size.width.0 as u32, size.height.0 as u32)
-                })
-            });
-            let rect = super::subtitle_overlay::contained_video_rect(w, h, dims);
+            let rect = picture_rect;
             // 字幕与全屏悬浮控制栏相互独立，严格按字幕样式与视频画幅渲染，不随浮层显隐跳动。
             let highlight = app.karaoke_highlight_range(cue, now);
             let style = state
@@ -657,6 +861,113 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
     stage.into_any_element()
 }
+fn transport_menu_chord(
+    id: &str,
+    overrides: &std::collections::BTreeMap<String, String>,
+) -> keymap::KeyChord {
+    let platform = crate::i18n::ShortcutPlatform::current();
+    keymap::command_by_id(id)
+        .map(|spec| keymap::effective_chord(spec, overrides, platform))
+        .unwrap_or_default()
+}
+
+fn transport_more_menu(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let more_label = t(L::SE_TRANSPORT_MORE);
+    let app_entity = cx.entity();
+    btn::icon("se-transport-more", IconName::Ellipsis, more_label)
+        .small()
+        .accessibility_label(more_label)
+        .tooltip(more_label)
+        .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _w, cx| {
+            let app = app_entity.read(cx);
+            let duration_ms = app.transport_duration();
+            let blocked = app.range_playback_blocked();
+            let loop_on = app.style_state().timeline.loop_cue;
+            let muted = app.style_state().audio.muted();
+            let overrides = &app.settings().keybindings;
+            menu.item(
+                OneAsrMenuItem::new(t(L::SE_SEEK_BACK))
+                    .icon(IconName::RotateCcw)
+                    .shortcut_chord(transport_menu_chord("seek-back-5", overrides))
+                    .disabled(duration_ms == 0)
+                    .on_click({
+                        let a = app_entity.clone();
+                        move |_, w, cx| a.update(cx, |this, cx| this.seek_by_ms(-5_000, w, cx))
+                    }),
+            )
+            .item(
+                OneAsrMenuItem::new(t(L::SE_SEEK_FWD))
+                    .icon(IconName::RotateCw)
+                    .shortcut_chord(transport_menu_chord("seek-forward-5", overrides))
+                    .disabled(duration_ms == 0)
+                    .on_click({
+                        let a = app_entity.clone();
+                        move |_, w, cx| a.update(cx, |this, cx| this.seek_by_ms(5_000, w, cx))
+                    }),
+            )
+            .item(
+                OneAsrMenuItem::new(t(L::SE_PREV_FRAME))
+                    .icon(IconName::ChevronLeft)
+                    .shortcut_chord(transport_menu_chord("frame-prev", overrides))
+                    .disabled(duration_ms == 0)
+                    .on_click({
+                        let a = app_entity.clone();
+                        move |_, w, cx| a.update(cx, |this, cx| this.step_frame(false, w, cx))
+                    }),
+            )
+            .item(
+                OneAsrMenuItem::new(t(L::SE_NEXT_FRAME))
+                    .icon(IconName::ChevronRight)
+                    .shortcut_chord(transport_menu_chord("frame-next", overrides))
+                    .disabled(duration_ms == 0)
+                    .on_click({
+                        let a = app_entity.clone();
+                        move |_, w, cx| a.update(cx, |this, cx| this.step_frame(true, w, cx))
+                    }),
+            )
+            .item(OneAsrMenuItem::separator())
+            .item(
+                OneAsrMenuItem::new(t(L::SE_LOOP_CUE))
+                    .icon(IconName::Repeat1)
+                    .shortcut_chord(transport_menu_chord("loop-cue", overrides))
+                    .checked(loop_on)
+                    .disabled(duration_ms == 0 || blocked)
+                    .on_click({
+                        let a = app_entity.clone();
+                        move |_, w, cx| {
+                            a.update(cx, |this, cx| {
+                                if this.commit_and_focus_subtitles(w, cx) {
+                                    this.toggle_loop_cue(cx);
+                                }
+                            })
+                        }
+                    }),
+            )
+            .item(
+                OneAsrMenuItem::new(t(if muted { L::SE_UNMUTE } else { L::SE_MUTE }))
+                    .icon(if muted {
+                        IconName::VolumeX
+                    } else {
+                        IconName::Volume2
+                    })
+                    .shortcut_chord(transport_menu_chord("mute-toggle", overrides))
+                    .checked(muted)
+                    .disabled(duration_ms == 0)
+                    .on_click({
+                        let a = app_entity.clone();
+                        move |_, w, cx| {
+                            a.update(cx, |this, cx| {
+                                if this.commit_and_focus_subtitles(w, cx) {
+                                    this.toggle_playback_mute(cx);
+                                }
+                            })
+                        }
+                    }),
+            )
+        })
+        .into_any_element()
+}
+
 fn transport_controls(
     app: &OneAsrApp,
     fullscreen: bool,
@@ -676,6 +987,7 @@ fn transport_controls(
     let show_millis = fullscreen || !layout.compact_clock;
     let duration_ms = app.transport_duration();
     let clock = format_transport_clock(state.position_ms, duration_ms, show_millis);
+    let clock_ms_tip = format_transport_clock(state.position_ms, duration_ms, true);
     let play_icon = if state.playing {
         IconName::Pause
     } else {
@@ -744,7 +1056,7 @@ fn transport_controls(
         .items_center()
         .flex_shrink_0()
         .h(px(TRANSPORT_ROW_H))
-        .px(px(space::S3))
+        .when_else(compact, |b| b.px(px(space::S2)), |b| b.px(px(space::S3)))
         .gap(px(space::S1))
         .when(!compact, |bar| {
             bar.child(transport_btn(
@@ -813,23 +1125,25 @@ fn transport_controls(
                 |this, _w, cx| this.seek_by_ms(5_000, _w, cx),
             ))
         })
-        .child({
-            let blocked = app.range_playback_blocked();
-            let tip = if blocked {
-                t(L::SE_RANGE_NEEDS_CONTIGUOUS).to_owned()
-            } else {
-                loop_tip
-            };
-            btn::icon("se-loop-cue", IconName::Repeat1, tip)
-                .small()
-                .disabled(duration_ms == 0 || blocked)
-                .toggled(state.timeline.loop_cue)
-                .selected(state.timeline.loop_cue)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    if this.commit_and_focus_subtitles(window, cx) {
-                        this.toggle_loop_cue(cx);
-                    }
-                }))
+        .when(!compact, |bar| {
+            bar.child({
+                let blocked = app.range_playback_blocked();
+                let tip = if blocked {
+                    t(L::SE_RANGE_NEEDS_CONTIGUOUS).to_owned()
+                } else {
+                    loop_tip.clone()
+                };
+                btn::icon("se-loop-cue", IconName::Repeat1, tip)
+                    .small()
+                    .disabled(duration_ms == 0 || blocked)
+                    .toggled(state.timeline.loop_cue)
+                    .selected(state.timeline.loop_cue)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        if this.commit_and_focus_subtitles(window, cx) {
+                            this.toggle_loop_cue(cx);
+                        }
+                    }))
+            })
         })
         .child(
             div()
@@ -883,44 +1197,46 @@ fn transport_controls(
                 )
                 .when_some(popover, |el, pop| el.child(pop)),
         )
-        .child(
-            div()
-                .flex_shrink_0()
-                .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
-                    if duration_ms > 0 {
-                        let dy = f32::from(e.delta.pixel_delta(px(24.)).y);
-                        this.step_playback_volume_by(dy / 480., cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(
-                    btn::icon(
-                        "se-mute-toggle",
-                        if muted {
-                            IconName::VolumeX
-                        } else {
-                            IconName::Volume2
-                        },
-                        mute_tip,
-                    )
-                    .small()
-                    .tooltip(i18n::se_volume_tooltip(
-                        muted,
-                        (state.audio.volume() * 100.).round() as u32,
-                        &mute_shortcut,
-                    ))
-                    .disabled(duration_ms == 0)
-                    .toggled(muted)
-                    .selected(muted)
-                    .on_click(cx.listener(
-                        |this, _: &ClickEvent, window, cx| {
-                            if this.commit_and_focus_subtitles(window, cx) {
-                                this.toggle_playback_mute(cx);
-                            }
-                        },
-                    )),
-                ),
-        )
+        .when(!compact, |bar| {
+            bar.child(
+                div()
+                    .flex_shrink_0()
+                    .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+                        if duration_ms > 0 {
+                            let dy = f32::from(e.delta.pixel_delta(px(24.)).y);
+                            this.step_playback_volume_by(dy / 480., cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(
+                        btn::icon(
+                            "se-mute-toggle",
+                            if muted {
+                                IconName::VolumeX
+                            } else {
+                                IconName::Volume2
+                            },
+                            mute_tip,
+                        )
+                        .small()
+                        .tooltip(i18n::se_volume_tooltip(
+                            muted,
+                            (state.audio.volume() * 100.).round() as u32,
+                            &mute_shortcut,
+                        ))
+                        .disabled(duration_ms == 0)
+                        .toggled(muted)
+                        .selected(muted)
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                if this.commit_and_focus_subtitles(window, cx) {
+                                    this.toggle_playback_mute(cx);
+                                }
+                            },
+                        )),
+                    ),
+            )
+        })
         .child(
             div()
                 .id("se-transport-clock")
@@ -934,6 +1250,8 @@ fn transport_controls(
                 .flex_shrink_0()
                 .min_w(px(if show_millis {
                     CLOCK_DOUBLE_MILLIS_MIN
+                } else if compact {
+                    CLOCK_COMPACT_SHORT
                 } else {
                     CLOCK_SHORT
                 }))
@@ -944,8 +1262,15 @@ fn transport_controls(
                 .text_size(px(fs::META))
                 .text_color(ink.muted)
                 .font_features(crate::design::tabular())
+                .when(!show_millis, |el| {
+                    let tip = clock_ms_tip.clone();
+                    el.tooltip(move |window, cx| {
+                        tooltip_view("se-clock-ms-tooltip", tip.clone(), window, cx)
+                    })
+                })
                 .child(clock),
         )
+        .when(compact, |bar| bar.child(transport_more_menu(app, cx)))
         .when(fullscreen, |bar| {
             let hud_pinned = state.fullscreen_hud_pinned;
             let open = state.inspector_open;
@@ -1049,13 +1374,18 @@ fn transport_controls_exiting(
         );
     let clock_el = div()
         .when_else(
-            fullscreen,
-            |el| el.pl(px(space::S2)).justify_start(),
+            fullscreen || !compact,
+            |el| {
+                el.when(fullscreen, |e| e.pl(px(space::S2)).justify_start())
+                    .when(!fullscreen, |e| e.flex_1().justify_end())
+            },
             |el| el.flex_1().justify_end(),
         )
         .flex_shrink_0()
         .min_w(px(if show_millis {
             CLOCK_DOUBLE_MILLIS_MIN
+        } else if compact {
+            CLOCK_COMPACT_SHORT
         } else {
             CLOCK_SHORT
         }))
@@ -1072,7 +1402,7 @@ fn transport_controls_exiting(
         .items_center()
         .flex_shrink_0()
         .h(px(TRANSPORT_ROW_H))
-        .px(px(space::S3))
+        .when_else(compact, |b| b.px(px(space::S2)), |b| b.px(px(space::S3)))
         .gap(px(space::S1))
         .when(!compact, |b| b.child(icon_box(IconName::RotateCcw)))
         .child(icon_box(IconName::SkipBack))
@@ -1085,14 +1415,17 @@ fn transport_controls_exiting(
         .when(fullscreen, |b| b.child(icon_box(IconName::ChevronRight)))
         .child(icon_box(IconName::SkipForward))
         .when(!compact, |b| b.child(icon_box(IconName::RotateCw)))
-        .child(icon_box(IconName::Repeat1))
+        .when(!compact, |b| b.child(icon_box(IconName::Repeat1)))
         .child(speed_box)
-        .child(icon_box(if muted {
-            IconName::VolumeX
-        } else {
-            IconName::Volume2
-        }))
-        .child(clock_el);
+        .when(!compact, |b| {
+            b.child(icon_box(if muted {
+                IconName::VolumeX
+            } else {
+                IconName::Volume2
+            }))
+        })
+        .child(clock_el)
+        .when(compact, |b| b.child(icon_box(IconName::Ellipsis)));
     let bar = if fullscreen {
         bar.child(div().flex_1())
             .child(icon_box(IconName::Pin))
@@ -1679,7 +2012,7 @@ pub(crate) fn fullscreen_preview(
         .flex_col()
         .overflow_hidden()
         .bg(black())
-        .child(preview_stage(app, cx));
+        .child(preview_stage(app, window, cx));
     if bottom_sample.should_render() {
         stage = stage.child(
             bar(
@@ -1777,10 +2110,13 @@ pub(crate) fn fullscreen_preview(
                 app,
                 window,
                 cx,
-                true,
-                inspector_opacity,
-                inspector_slide_x,
-                open,
+                InspectorFrame {
+                    fixed: true,
+                    opacity: inspector_opacity,
+                    slide_x: inspector_slide_x,
+                    interactive: open,
+                    drawer_w: 0.0,
+                },
             );
             if open {
                 row.child(panel)
@@ -4032,15 +4368,18 @@ mod tests {
 
     #[test]
     fn transport_drops_millis_when_full_icons_would_crowd_clock() {
-        // 1024×700 侧栏收 56 时预览宽为 968×0.44 = 425.92：±5 秒保留（compact_transport=false），
-        // 但 8 图标下双毫秒时钟只剩 ~104px，必须先收毫秒避免压到静音图标。
-        let crowded = body_layout(1024.0, 56.0, false, false);
+        // 内容宽刚到 1010（非抽屉档）且检查器关闭时，预览宽为 1010×0.44 = 444.4：
+        // 8 图标完整播控放得下（>= full_min 422），但双毫秒 124px 时钟框还差 1.6px，先收毫秒。
+        let crowded = body_layout(1066.0, 56.0, false, false);
         assert!(!crowded.compact_transport);
         assert!(crowded.preview_w >= transport_min_px(false, false));
         assert!(
             crowded.compact_clock,
-            "1024 预览宽应提前收起毫秒给静音留间距"
+            "完整图标刚放下、双毫秒时钟不足 124px 时应先收毫秒"
         );
+        // 抽屉宽度档（1024、侧栏 56 → 内容 968，预览 458.6）完整播控与毫秒都放得下。
+        let narrow_open = body_layout(1024.0, 56.0, true, false);
+        assert!(!narrow_open.compact_transport && !narrow_open.compact_clock);
 
         // 8 图标放得下 ≥124px 时钟框时（如英文 1600 三栏 preview_w=446）仍保留毫秒。
         let roomy = body_layout(1600.0, 196.0, true, false);
@@ -4065,5 +4404,41 @@ mod tests {
         assert_eq!(speed_thumb_left(true, 48.0, 52.4), 48.0);
         assert_eq!(speed_thumb_left(true, 48.0, 40.0), 48.0);
         assert_eq!(speed_thumb_left(false, 48.0, 52.4), 52.4);
+    }
+
+    #[test]
+    fn preview_title_tooltip_only_when_name_truncates() {
+        use super::preview_title_needs_tooltip;
+        let long_name = format!("{}.mp4", "long-filename-".repeat(12));
+        assert!(preview_title_needs_tooltip(
+            &long_name,
+            324.0,
+            true,
+            true,
+            "Link media…"
+        ));
+        assert!(!preview_title_needs_tooltip(
+            "clip.mp4",
+            324.0,
+            true,
+            true,
+            "Link media…"
+        ));
+        assert!(!preview_title_needs_tooltip(
+            &long_name,
+            2000.0,
+            true,
+            false,
+            "Link media…"
+        ));
+        // 全宽 W 文件名按宽字符估算，窄预览下不能漏掉截断 tooltip。
+        let wide_w_name = format!("{}.mp4", "W".repeat(40));
+        assert!(preview_title_needs_tooltip(
+            &wide_w_name,
+            350.0,
+            true,
+            true,
+            "Link media…"
+        ));
     }
 }

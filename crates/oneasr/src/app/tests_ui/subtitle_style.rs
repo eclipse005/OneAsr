@@ -828,7 +828,6 @@ fn fullscreen_preview_lifecycle(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn fullscreen_hud_resets_on_activity(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{point, px};
     use std::time::Duration;
     let app = fresh_app(cx);
     let srt = write_srt(
@@ -4046,4 +4045,106 @@ fn default_style_modal_ctrl_s_and_close_guard_do_not_save_background(cx: &mut Te
         settings_bytes_before
     );
     assert_eq!(std::fs::read(&srt).unwrap(), srt_bytes_before);
+}
+
+#[gpui_kit::test]
+fn preview_long_filename_and_compact_clock_hover_tooltips(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use std::time::Duration;
+
+    cx.update(|cx| {
+        gpui_kit::component::tooltip::TooltipDefaults::new()
+            .with_show_delay(Duration::from_millis(20))
+            .install(cx);
+    });
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "tooltip-media.srt",
+        "1\n00:00:00,000 --> 00:00:02,000\n第一句\n\n2\n00:00:02,000 --> 00:00:05,000\n第二句\n",
+    );
+    let long_name = format!("{}{}.mp4", "超长文件名-video-".repeat(6), "x".repeat(50));
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: dir.join(&long_name),
+                duration_sec: Some(422.5),
+                dimensions: Some((1920, 1080)),
+                fps: Some(30.0),
+            });
+            app.subtitle_style.position_ms = 61_234;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    let (clock_short, clock_full) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("se-style-toggle", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).style_state().inspector_open);
+            let clock = window
+                .find("se-transport-clock")
+                .label()
+                .unwrap_or("")
+                .to_owned();
+            assert!(
+                !clock.contains('.'),
+                "紧凑无毫秒时钟标签应为短格式：{clock}"
+            );
+            let dur = app.read(cx).transport_duration();
+            let pos = app.read(cx).style_state().position_ms;
+            let full = crate::app::subtitle_style::format_transport_clock(pos, dur, true);
+            assert!(full.contains('.'));
+            // 悬停文件名前先把文件名滚/排好确认元素在场。
+            assert!(window.try_find("se-preview-name").is_some());
+            (clock, full)
+        })
+        .unwrap();
+    assert!(!clock_short.contains('.'));
+
+    // 1) 长文件名悬停出完整文件名 tooltip。
+    cx.update_window(handle, |_, window, cx| {
+        window.hover("se-preview-name", cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let found_name = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("se-preview-name-tooltip")
+                .map(|t| (t.label().unwrap_or("").to_owned(), t.bounds(), t.visible()))
+        })
+        .unwrap();
+    let (name_text, name_b, name_vis) = found_name.expect("长文件名 tooltip 元素应挂载");
+    assert!(
+        name_vis && f32::from(name_b.size.width) > 10.0 && f32::from(name_b.size.height) > 10.0
+    );
+    assert_eq!(name_text, long_name, "文件名 tooltip 必须给完整文件名");
+
+    // 2) 紧凑无毫秒时钟悬停出含毫秒的完整时间 tooltip。
+    cx.update_window(handle, |_, window, cx| {
+        window.hover("se-transport-clock", cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let found_ms = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("se-clock-ms-tooltip")
+                .map(|t| (t.label().unwrap_or("").to_owned(), t.bounds()))
+        })
+        .unwrap();
+    let (ms_text, ms_b) = found_ms.expect("时钟毫秒 tooltip 元素应挂载");
+    assert!(f32::from(ms_b.size.width) > 10.0 && f32::from(ms_b.size.height) > 0.0);
+    assert_eq!(ms_text, clock_full, "时钟 tooltip 必须给含毫秒完整时间");
 }
