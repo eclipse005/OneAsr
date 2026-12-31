@@ -97,6 +97,20 @@ pub struct TaskModels {
     pub native_timestamps: bool,
 }
 
+/// 与 worker 派发一致的实际 `PipelinePlan`：挂文稿（或 JobKind::Align）固定 CTC，
+/// 普通转写走 `for_transcribe`，尊重输出格式与每张 ASR 卡的时间轴设置。
+pub(crate) fn pipeline_plan_for(
+    is_transcript: bool,
+    settings: &oneasr_core::settings::Settings,
+    export: &oneasr_core::asr::ProcessExportOptions,
+) -> oneasr_core::PipelinePlan {
+    if is_transcript {
+        oneasr_core::PipelinePlan::for_transcript_with(settings)
+    } else {
+        oneasr_core::PipelinePlan::for_transcribe(settings, export)
+    }
+}
+
 impl TaskModels {
     pub fn from_settings(settings: &oneasr_core::settings::Settings) -> Self {
         Self {
@@ -754,6 +768,41 @@ impl Drop for TaskTestDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pipeline_plan_for_distinguishes_transcript_ctc_card_timing_and_txt() {
+        use oneasr_core::settings::AsrTiming;
+        let mut s = oneasr_core::settings::Settings::default();
+        s.select_asr_model(oneasr_core::ModelId::Qwen3Asr06B);
+        s.select_aligner_model(oneasr_core::ModelId::OmniAsrCtc300M);
+        // 全局 aligner 选 CTC，但 Qwen 卡自己的 timing 配的是 Ultra：普通转写走卡片配置 Ultra。
+        s.set_asr_timing(
+            oneasr_core::ModelId::Qwen3Asr06B,
+            AsrTiming::Aligner(oneasr_core::ModelId::QwenAlignUltra),
+        );
+        let plan = super::pipeline_plan_for(false, &s, &Default::default());
+        assert_eq!(
+            plan.timing(),
+            oneasr_core::TimingSource::Aligner(oneasr_core::ModelId::QwenAlignUltra)
+        );
+        // 文稿固定 CTC，即使全局选 Ultra。
+        s.select_aligner_model(oneasr_core::ModelId::QwenAlignUltra);
+        let tplan = super::pipeline_plan_for(true, &s, &Default::default());
+        assert_eq!(
+            tplan.timing(),
+            oneasr_core::TimingSource::Aligner(oneasr_core::ModelId::OmniAsrCtc300M)
+        );
+        // 纯 TXT 即使内置时间轴也无需时间轴产物。
+        s.select_asr_model(oneasr_core::ModelId::CohereTranscribe2B);
+        s.set_asr_timing(oneasr_core::ModelId::CohereTranscribe2B, AsrTiming::Builtin);
+        s.output_srt = false;
+        s.output_vtt = false;
+        s.output_ass = false;
+        s.output_json = false;
+        s.output_txt = true;
+        let txt = super::pipeline_plan_for(false, &s, &Default::default());
+        assert!(!txt.wants_timed_output());
+    }
 
     #[test]
     fn the_pipeline_total_is_the_one_number_for_a_run() {

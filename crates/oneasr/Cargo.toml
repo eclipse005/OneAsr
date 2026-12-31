@@ -28,6 +28,7 @@ oneasr-core = { workspace = true }
 gpui-kit = { git = "https://github.com/longbridge/gpui-kit.git", rev = "694c9733ec2b6d28ca06ad2b436ef51ffa0cef98", features = ["gpui-fast"] }
 # 与 gpui-kit 同 rev；default-features=false + gpui-fast 对齐本 crate 的引擎选择（见 kit 的 fps_monitor 示例）。
 gpui-fps = { git = "https://github.com/longbridge/gpui-kit.git", rev = "694c9733ec2b6d28ca06ad2b436ef51ffa0cef98", default-features = false, features = ["gpui-fast"], optional = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 rfd = "0.18"
 # Cross-platform native audio output; WAV assets stay embedded in the binary.

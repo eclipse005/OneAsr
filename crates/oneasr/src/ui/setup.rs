@@ -1388,30 +1388,66 @@ fn download_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
+/// 从向导草稿推导保存后会跑的 `PipelinePlan`（与 `apply_setup_draft` 写入的时间轴/格式同规则）。
+pub(crate) fn setup_planned_pipeline(
+    draft: &SetupState,
+    base: &Settings,
+) -> oneasr_core::PipelinePlan {
+    let mut s = base.clone();
+    s.output_srt = draft.output_srt;
+    s.output_txt = draft.output_txt;
+    s.output_vtt = draft.output_vtt;
+    s.output_ass = draft.output_ass;
+    s.output_json = draft.output_json;
+    s.select_asr_model(draft.effective_asr());
+    let asr_base = draft.effective_asr().asr_base();
+    let timing = if draft.native_timestamps && asr_base.has_native_timestamps() {
+        oneasr_core::settings::AsrTiming::Builtin
+    } else {
+        oneasr_core::settings::AsrTiming::Aligner(draft.aligner)
+    };
+    s.set_asr_timing(asr_base, timing);
+    oneasr_core::PipelinePlan::for_transcribe(&s, &Default::default())
+}
+
+pub(crate) fn setup_done_timing_text(
+    plan: &oneasr_core::PipelinePlan,
+    lang: oneasr_core::i18n::UiLang,
+    missing_count: usize,
+) -> String {
+    let mut text = if !plan.wants_timed_output() {
+        L::TIMING_NONE.get(lang).to_owned()
+    } else {
+        match plan.timing() {
+            oneasr_core::TimingSource::Native => L::MODELS_BADGE_NATIVE_TIMING.get(lang).to_owned(),
+            oneasr_core::TimingSource::Aligner(id) => id.label(lang).to_owned(),
+        }
+    };
+    if missing_count > 0 {
+        text.push_str(" · ");
+        text.push_str(&i18n::setup_done_missing_count(lang, missing_count));
+    }
+    text
+}
+
 fn done_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let Some(setup) = app.setup.as_ref() else {
         return div().into_any_element();
     };
-    let all_ready = setup
+    let missing_count = setup
         .required_models()
         .iter()
-        .all(|id| app.model_ready(*id));
+        .filter(|id| !app.model_ready(**id))
+        .count();
+    let all_ready = missing_count == 0;
     let (title, hint) = if all_ready {
         (t(L::SETUP_DONE_READY_TITLE), t(L::SETUP_DONE_READY_HINT))
     } else {
         (t(L::SETUP_DONE_SAVED_TITLE), t(L::SETUP_DONE_SAVED_HINT))
     };
-    let align_text = if setup.needs_aligner() {
-        setup.aligner.label(oneasr_core::i18n::ui_lang()).to_owned()
-    } else if setup.uses_native_timestamps() {
-        setup
-            .effective_asr()
-            .label(oneasr_core::i18n::ui_lang())
-            .to_owned()
-    } else {
-        t(L::SETUP_NOT_NEEDED).to_owned()
-    };
+    let plan = setup_planned_pipeline(setup, app.settings());
+    let align_text = setup_done_timing_text(&plan, oneasr_core::i18n::ui_lang(), missing_count);
     let formats = setup
         .output_srt
         .then_some("SRT")
@@ -1460,12 +1496,19 @@ fn done_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .bg(ink.surface)
                 .px(px(space::S4))
                 .child(summary_row(
+                    "setup-done-language",
                     t(L::SETUP_STEP_NAME_LANGUAGE),
                     i18n::source_language_label(&setup.language, oneasr_core::i18n::ui_lang()),
                     &ink,
                 ))
-                .child(summary_row(t(L::SETUP_STEP_NAME_FORMATS), formats, &ink))
                 .child(summary_row(
+                    "setup-done-formats",
+                    t(L::SETUP_STEP_NAME_FORMATS),
+                    formats,
+                    &ink,
+                ))
+                .child(summary_row(
+                    "setup-done-asr",
                     t(L::SETUP_STEP_NAME_ASR),
                     setup
                         .effective_asr()
@@ -1473,12 +1516,17 @@ fn done_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                         .to_owned(),
                     &ink,
                 ))
-                .child(summary_row(t(L::SETUP_STEP_NAME_ALIGNER), align_text, &ink)),
+                .child(summary_row(
+                    "setup-done-timing",
+                    t(L::SETUP_STEP_NAME_ALIGNER),
+                    align_text,
+                    &ink,
+                )),
         )
         .into_any_element()
 }
 
-fn summary_row(label: &str, value: String, ink: &Ink) -> Div {
+fn summary_row(id: &'static str, label: &str, value: String, ink: &Ink) -> Div {
     div()
         .w_full()
         .flex()
@@ -1497,10 +1545,13 @@ fn summary_row(label: &str, value: String, ink: &Ink) -> Div {
         )
         .child(
             div()
+                .id(id)
+                .test_support()
                 .min_w_0()
                 .text_right()
                 .text_size(px(fs::BODY))
                 .text_color(ink.fg)
+                .aria_label(value.clone())
                 .child(value),
         )
 }
@@ -1965,6 +2016,55 @@ mod tests {
         assert_eq!(s.effective_asr(), ModelId::CohereTranscribe2B);
         s.asr_variant = true;
         assert_eq!(s.effective_asr(), ModelId::CohereTranscribe2BInt8);
+    }
+
+    #[test]
+    fn done_summary_timing_matches_plan_and_reports_missing_count() {
+        use oneasr_core::i18n::UiLang;
+        let base = Settings::default();
+        let mut s = super::SetupState::from_settings(&base);
+        s.output_srt = false;
+        s.output_vtt = false;
+        s.output_ass = false;
+        s.output_json = false;
+        s.output_txt = true;
+        let txt_plan = super::setup_planned_pipeline(&s, &base);
+        assert!(!txt_plan.wants_timed_output());
+        assert_eq!(
+            super::setup_done_timing_text(&txt_plan, UiLang::Zh, 0),
+            "无需时间轴"
+        );
+        assert_eq!(
+            super::setup_done_timing_text(&txt_plan, UiLang::En, 0),
+            "No timeline needed"
+        );
+
+        s.output_srt = true;
+        s.output_txt = false;
+        s.asr_base = ModelId::CohereTranscribe2B;
+        s.asr_variant = false;
+        s.native_timestamps = true;
+        let native_plan = super::setup_planned_pipeline(&s, &base);
+        assert_eq!(
+            super::setup_done_timing_text(&native_plan, UiLang::Zh, 0),
+            "内置时间轴"
+        );
+
+        s.native_timestamps = false;
+        s.aligner = ModelId::QwenAlignUltra;
+        let ext_plan = super::setup_planned_pipeline(&s, &base);
+        assert_eq!(
+            super::setup_done_timing_text(&ext_plan, UiLang::Zh, 2),
+            "ForcedAligner Ultra · 缺少 2 个模型"
+        );
+        assert_eq!(
+            super::setup_done_timing_text(&ext_plan, UiLang::En, 1),
+            "ForcedAligner Ultra · 1 model missing"
+        );
+        assert_eq!(
+            super::setup_done_timing_text(&ext_plan, UiLang::En, 3),
+            "ForcedAligner Ultra · 3 models missing"
+        );
     }
 
     #[test]

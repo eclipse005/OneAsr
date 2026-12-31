@@ -324,6 +324,8 @@ pub(crate) enum RunCompletion {
         timeline: Option<PathBuf>,
         run_ms: u64,
         elapsed_sec: f64,
+        /// 启动这一跑时冻结的行设置与时间轴来源快照（不取收尾时的当前设置）。
+        history: Box<crate::history::RunHistorySnapshot>,
     },
     Failed {
         id: String,
@@ -346,6 +348,7 @@ impl Default for RunnerState {
             run_started: None,
             last_run_warning: None,
             last_batch_warning: None,
+            running_history_context: None,
         }
     }
 }
@@ -363,6 +366,7 @@ pub(crate) struct RunnerState {
     run_started: Option<Instant>,
     last_run_warning: Option<String>,
     last_batch_warning: Option<String>,
+    running_history_context: Option<crate::history::RunHistorySnapshot>,
 }
 
 impl Drop for RunnerState {
@@ -781,6 +785,14 @@ impl RunnerState {
         let Some(started) = self.session.try_start(task.id.clone()) else {
             return AppEffects::default();
         };
+        // 启动时冻结这一跑的行设置与实际 PipelinePlan 时间轴来源：
+        // 收尾时用户可能已改默认模型/语言/对齐器，甚至 finish_child 已启动下一跑。
+        let launch_plan =
+            crate::app::task::pipeline_plan_for(task.script().is_some(), &row, &Default::default());
+        self.running_history_context = Some(crate::history::RunHistorySnapshot {
+            settings: row.clone(),
+            timeline_source: crate::history::timeline_source_for_plan(&launch_plan),
+        });
         let job =
             crate::app::worker::JobSpec::from_task(started.job_id, &task, &row, started.cancel);
         if let Some(worker) = self.worker.as_ref() {
@@ -938,6 +950,7 @@ impl RunnerState {
                 self.session.reset();
                 self.halt_release = false;
                 self.resident = (false, false);
+                self.running_history_context = None;
                 let mut effects = AppEffects::notify();
                 if let Some(id) = was_running {
                     if let Some(t) = queue.find_task_mut(&id) {
@@ -1013,6 +1026,7 @@ impl RunnerState {
                     .find_task(&id)
                     .is_some_and(|t| t.status == TaskStatus::Processing);
                 if !still_running {
+                    self.running_history_context = None;
                     if let Some(cache) = timeline.as_deref() {
                         let _ = std::fs::remove_file(cache);
                     }
@@ -1048,6 +1062,35 @@ impl RunnerState {
                     None => Notice::ok(crate::i18n::t(L::TASK_DONE)),
                 };
                 let mut effects = AppEffects::notice(notice).with_beep(crate::sfx::Sfx::Reminder);
+                let (fallback_row, fallback_transcript) = queue
+                    .find_task(&id)
+                    .map(|task| {
+                        (
+                            settings_for_row(
+                                settings,
+                                hotwords,
+                                task,
+                                oneasr_core::i18n::ui_lang(),
+                            ),
+                            task.script().is_some(),
+                        )
+                    })
+                    .unwrap_or_else(|| (settings.clone(), false));
+                let fallback_plan = crate::app::task::pipeline_plan_for(
+                    fallback_transcript,
+                    &fallback_row,
+                    &Default::default(),
+                );
+                let fallback_history = crate::history::RunHistorySnapshot {
+                    settings: fallback_row,
+                    timeline_source: crate::history::timeline_source_for_plan(&fallback_plan),
+                };
+                // 必须在 finish_child 之前 take：finish_child 会立即 spawn 下一条任务并覆盖它。
+                let history = self
+                    .running_history_context
+                    .take()
+                    .unwrap_or(fallback_history);
+                let history = Box::new(history);
                 let finish_fx = self.finish_child(queue, settings, hotwords, tx);
                 effects.merge(finish_fx);
                 (
@@ -1057,11 +1100,13 @@ impl RunnerState {
                         timeline,
                         run_ms,
                         elapsed_sec: elapsed,
+                        history,
                     }),
                     effects,
                 )
             }
             RunEvent::Failed { message, cancelled } => {
+                self.running_history_context = None;
                 if cancelled {
                     if let Some(t) = queue.find_task_mut(&id)
                         && t.status == TaskStatus::Processing
@@ -1314,10 +1359,18 @@ impl OneAsrApp {
                 timeline,
                 run_ms,
                 elapsed_sec,
+                history,
             }) => {
                 self.stats
                     .record(&self.queue, &id, run_ms, true, output.as_deref());
-                self.record_history(&id, output.as_deref(), timeline.as_deref(), elapsed_sec, cx);
+                self.record_history(
+                    &id,
+                    output.as_deref(),
+                    timeline.as_deref(),
+                    elapsed_sec,
+                    &history,
+                    cx,
+                );
                 self.stats.reload();
             }
             Some(RunCompletion::Failed { id, run_ms }) => {
@@ -2303,6 +2356,153 @@ mod tests {
         assert_eq!(runner.remaining(), None);
         assert_eq!(runner.fraction(), Some(high_fraction));
         assert_eq!(runner.progress().as_deref(), Some("导出字幕视频 · 2%"));
+    }
+
+    #[test]
+    fn completion_uses_frozen_launch_plan_snapshot_across_setting_edits_and_next_task() {
+        use crate::app::worker::JobExecutor;
+        use oneasr_core::settings::AsrTiming;
+
+        struct SilentExecutor {
+            seen_tx: std::sync::mpsc::Sender<(u64, PathBuf)>,
+        }
+        impl JobExecutor for SilentExecutor {
+            fn run_job(
+                &mut self,
+                job: crate::app::worker::JobSpec,
+                _emit: &mut (dyn FnMut(RunEvent) + Send),
+            ) {
+                let path = match &job.kind {
+                    crate::app::worker::JobKind::Transcribe { input } => input.clone(),
+                    crate::app::worker::JobKind::Align { audio, .. } => audio.clone(),
+                };
+                let _ = self.seen_tx.send((job.job_id, path));
+            }
+            fn release(&mut self) {}
+            fn sync_settings(&mut self, _settings: &Settings) {}
+            fn is_resident(&self) -> bool {
+                false
+            }
+        }
+
+        let dir = crate::app::task::TaskTestDir::new();
+        let cohere = oneasr_core::ModelId::CohereTranscribe2B;
+        let qwen = oneasr_core::ModelId::Qwen3Asr06B;
+        let ultra = oneasr_core::ModelId::QwenAlignUltra;
+        let mut launch = Settings::default();
+        launch.select_asr_model(cohere);
+        launch.set_asr_timing(cohere, AsrTiming::Builtin);
+        launch.output_srt = true;
+        launch.output_txt = false;
+        launch.language = "zh".into();
+        for id in [cohere, qwen, ultra] {
+            launch.set_model_dir(
+                id,
+                oneasr_core::model::testing::install_catalog_dir(id, &dir.0),
+            );
+        }
+
+        let make_row = |name: &str| {
+            let p = dir.0.join(name);
+            std::fs::write(&p, b"audio").unwrap();
+            Task::from_path(p, "zh")
+        };
+        let r1 = make_row("first.wav");
+        let r2 = make_row("second.wav");
+        let id1 = r1.id.clone();
+        let id2 = r2.id.clone();
+        let mut queue = QueueState::default();
+        queue.tasks = vec![r1, r2];
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (job_tx, job_rx) = std::sync::mpsc::channel();
+        let mut runner = RunnerState::default();
+        runner.worker = Some(
+            crate::app::worker::WorkerHandle::spawn_test_executor(
+                tx.clone(),
+                Duration::from_secs(60),
+                move || SilentExecutor { seen_tx: job_tx },
+            )
+            .expect("fake worker"),
+        );
+        let store = HotwordStore::default();
+        runner.start_tasks(
+            &mut queue,
+            &[id1.clone(), id2.clone()],
+            &launch,
+            &store,
+            &tx,
+        );
+        let (job1, _) = job_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("job1 dispatched");
+        assert_eq!(runner.running_id.as_deref(), Some(id1.as_str()));
+
+        // 运行途中用户改了设置：下一跑按新设置（Qwen + Ultra）派发。
+        let mut later = launch.clone();
+        later.select_asr_model(qwen);
+        later.set_asr_timing(qwen, AsrTiming::Aligner(ultra));
+
+        let (completion, _) = runner.on_worker_msg(
+            crate::app::worker::WorkerMsg::Job {
+                job_id: job1,
+                event: RunEvent::Done {
+                    output: None,
+                    timeline: None,
+                },
+            },
+            &mut queue,
+            &later,
+            &store,
+            &tx,
+        );
+        let Some(super::RunCompletion::Done { id, history, .. }) = completion else {
+            panic!("第一跑应产生 Done completion");
+        };
+        assert_eq!(id, id1);
+        assert_eq!(
+            history.settings.selected_asr_id(),
+            cohere,
+            "必须用启动时 ASR 而非当前设置"
+        );
+        assert_eq!(history.settings.asr_timing_of(cohere), AsrTiming::Builtin);
+        assert_eq!(
+            history.timeline_source,
+            crate::history::TimelineSourceSnapshot::Native,
+            "启动时是内置时间轴，不能因收尾改了设置而记成外置 Ultra"
+        );
+
+        // finish_child 已在同一调用里启动了第二跑：第二跑的快照是它自己的 Ultra。
+        let (job2, _) = job_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("job2 dispatched by finish_child");
+        assert_eq!(runner.running_id.as_deref(), Some(id2.as_str()));
+        let (completion2, _) = runner.on_worker_msg(
+            crate::app::worker::WorkerMsg::Job {
+                job_id: job2,
+                event: RunEvent::Done {
+                    output: None,
+                    timeline: None,
+                },
+            },
+            &mut queue,
+            &later,
+            &store,
+            &tx,
+        );
+        let Some(super::RunCompletion::Done {
+            id: id_done2,
+            history: h2,
+            ..
+        }) = completion2
+        else {
+            panic!("第二跑应产生 Done completion");
+        };
+        assert_eq!(id_done2, id2);
+        assert_eq!(
+            h2.timeline_source,
+            crate::history::TimelineSourceSnapshot::External { model: ultra }
+        );
     }
 
     #[test]

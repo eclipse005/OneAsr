@@ -1479,3 +1479,139 @@ fn language_picker_rows_are_keyboard_focusable_and_navigable(cx: &mut TestAppCon
     })
     .expect("keyboard navigate language picker");
 }
+
+#[gpui_kit::test]
+fn setup_done_step_shows_actual_timing_source_missing_count_and_actions(cx: &mut TestAppContext) {
+    use crate::i18n::L;
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    let root = pin_data_root();
+    let cohere_dir =
+        create_stub_ready_model_dir(&root.join("cohere-ready"), ModelId::CohereTranscribe2B);
+    let qwen_dir = create_stub_ready_model_dir(&root.join("qwen-ready"), ModelId::Qwen3Asr06B);
+    let ultra_dir = create_stub_ready_model_dir(&root.join("ultra-ready"), ModelId::QwenAlignUltra);
+    let missing_dir = root.join("missing-aligner-dir");
+
+    cx.update(|cx| {
+        app.update(cx, |app, _cx| {
+            app.enter_setup_for_test();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1280.0, 820.0);
+
+    // 1) 纯 TXT：无需时间轴；模型齐备时只有「进入工作台」。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let setup = app.setup.as_mut().unwrap();
+            setup.step = crate::ui::setup::SetupStep::Done;
+            setup.asr_base = ModelId::CohereTranscribe2B;
+            setup.asr_variant = false;
+            setup.output_srt = false;
+            setup.output_txt = true;
+            setup.output_vtt = false;
+            setup.output_ass = false;
+            setup.output_json = false;
+            app.update_settings(cx, |s| {
+                s.set_model_dir(ModelId::CohereTranscribe2B, cohere_dir.clone());
+                s.set_model_dir(ModelId::Qwen3Asr06B, qwen_dir.clone());
+                s.set_model_dir(ModelId::QwenAlignUltra, ultra_dir.clone());
+            });
+        });
+    });
+    let txt_text = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("setup-enter").is_some());
+            assert!(
+                window.try_find("setup-go-models").is_none(),
+                "全就绪时不需去下载"
+            );
+            window
+                .find("setup-done-timing")
+                .label()
+                .unwrap_or("")
+                .to_owned()
+        })
+        .expect("txt summary");
+    assert_eq!(
+        txt_text,
+        L::TIMING_NONE.get(oneasr_core::i18n::ui_lang()),
+        "TXT-only 总结页明确写无需时间轴"
+    );
+
+    // 2) 内置时间轴 + SRT：显示内置时间轴（不再回显转写模型名）。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| {
+                s.select_asr_model(ModelId::CohereTranscribe2B);
+                s.set_asr_timing(
+                    ModelId::CohereTranscribe2B,
+                    oneasr_core::settings::AsrTiming::Builtin,
+                );
+            });
+            let setup = app.setup.as_mut().unwrap();
+            setup.output_txt = false;
+            setup.output_srt = true;
+            setup.asr_base = ModelId::CohereTranscribe2B;
+            setup.native_timestamps = true;
+        });
+    });
+    let native_text = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find("setup-done-timing")
+                .label()
+                .unwrap_or("")
+                .to_owned()
+        })
+        .expect("native summary");
+    assert_eq!(
+        native_text,
+        L::MODELS_BADGE_NATIVE_TIMING.get(oneasr_core::i18n::ui_lang())
+    );
+
+    // 3) 外置 Ultra，但 Ultra 目录缺失：显示外置全名 + 缺少 1 个模型，
+    //    同时保留「进入工作台」与主动前往下载两个按钮。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| {
+                s.set_model_dir(ModelId::QwenAlignUltra, missing_dir.clone());
+            });
+            let setup = app.setup.as_mut().unwrap();
+            setup.asr_base = ModelId::Qwen3Asr06B;
+            setup.native_timestamps = false;
+            setup.aligner = ModelId::QwenAlignUltra;
+            setup.output_srt = true;
+        });
+    });
+    let ext_text = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("setup-enter").is_some(),
+                "缺模型时仍可进入工作台"
+            );
+            assert!(
+                window.try_find("setup-go-models").is_some(),
+                "缺模型时提供去模型库下载按钮"
+            );
+            window
+                .find("setup-done-timing")
+                .label()
+                .unwrap_or("")
+                .to_owned()
+        })
+        .expect("external missing summary");
+    let lang = oneasr_core::i18n::ui_lang();
+    assert!(
+        ext_text.contains("ForcedAligner Ultra"),
+        "外置模型显示完整模型名：{ext_text}"
+    );
+    assert!(
+        ext_text.contains(&crate::i18n::setup_done_missing_count(lang, 1)),
+        "缺模型时写明缺少数量：{ext_text}"
+    );
+}

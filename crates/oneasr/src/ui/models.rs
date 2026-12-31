@@ -122,12 +122,12 @@ fn active_stack_bar(app: &OneAsrApp, ink: &Ink, compact: bool) -> impl IntoEleme
         StackTimingSource::Skipped => (ink.faint, t(L::ENGINE_SKIPPED).to_owned(), None),
         StackTimingSource::Native => (
             if asr_ready { ink.success } else { ink.warn },
-            format!("{} · {}", asr.label(lang), t(L::MODELS_BADGE_NATIVE_TIMING)),
+            t(L::MODELS_BADGE_NATIVE_TIMING).to_owned(),
             Some(asr_state_text.to_owned()),
         ),
         StackTimingSource::Aligner => (
             if align_ready { ink.success } else { ink.warn },
-            align.label(lang).to_owned(),
+            crate::i18n::short_label_in(align, lang),
             Some(align_state_text.to_owned()),
         ),
     };
@@ -159,7 +159,7 @@ fn active_stack_bar(app: &OneAsrApp, ink: &Ink, compact: bool) -> impl IntoEleme
             "asr",
             if asr_ready { ink.success } else { ink.warn },
             t(L::MODELS_SUMMARY_ASR),
-            asr.label(lang).to_owned(),
+            crate::i18n::short_label_in(asr, lang),
             Some(asr_state_text.to_owned()),
             ink,
         ))
@@ -185,6 +185,7 @@ fn stack_segment(
     div()
         .id(ElementId::Name(format!("models-stack-{key}").into()))
         .test_support()
+        .aria_label(value.clone())
         .min_w_0()
         .flex()
         .items_center()
@@ -200,6 +201,7 @@ fn stack_segment(
         .child(
             div()
                 .min_w_0()
+                .flex_shrink(1.0)
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
@@ -209,7 +211,14 @@ fn stack_segment(
         )
         .children(status.map(|text| {
             div()
-                .flex_shrink_0()
+                .id(ElementId::Name(format!("models-stack-status-{key}").into()))
+                .test_support()
+                .aria_label(text.clone())
+                .min_w_0()
+                .flex_shrink(2.0)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .text_size(px(fs::META))
                 .text_color(dot)
                 .child(text)
@@ -280,6 +289,7 @@ fn asr_group(
     });
     let measured = rects_rc.clone();
     let measured_choices = choices.clone();
+    let recommended_base = recommended_card_for_language(&app.settings().language);
     // 宽屏 3 列 / 窄屏 2 列（用网格而不是分行拼：卡片数为奇数时最后一张仍占一格，
     // 不会被拉成整条横幅——模型从六张减到五张后最容易出这个问题）。
     let grid = div()
@@ -313,11 +323,10 @@ fn asr_group(
         .grid_cols(cols)
         .w_full()
         .gap(px(space::S3))
-        .children(
-            choices
-                .iter()
-                .map(|base| asr_family_card(app, *base, ink, tip, window, cx)),
-        )
+        .children(choices.iter().map(|base| {
+            let recommended = *base == recommended_base;
+            asr_family_card(app, *base, recommended, ink, tip, window, cx)
+        }))
         .when_some(frame, |this, el| this.child(el));
     div()
         .flex()
@@ -390,9 +399,15 @@ fn hotword_group(app: &OneAsrApp, ink: &Ink, tip: &TipHandler, cx: &mut Context<
         ))
 }
 
+/// 与首次向导共用同一份语言→推荐模型规则（不另起推荐表），返回基础卡 id。
+pub(crate) fn recommended_card_for_language(language: &str) -> ModelId {
+    crate::ui::setup::recommended_asr_for_language(language).asr_base()
+}
+
 fn asr_family_card(
     app: &OneAsrApp,
     base: ModelId,
+    recommended: bool,
     ink: &Ink,
     tip: &TipHandler,
     window: &mut Window,
@@ -429,7 +444,7 @@ fn asr_family_card(
             card_id: base,
             effective,
             selected: variant_active,
-            facts: fact_line(facts, variant, ink),
+            facts: fact_line(facts, variant, recommended.then_some(base), ink),
             extra,
         },
         app,
@@ -487,7 +502,11 @@ fn model_select_card(
     let percent = app.download_percent(download_id.as_str());
     let status = oneasr_core::asr::model_dir_status(effective, &dir);
     let (state_text, state_fg) = status_display(percent, status, ink);
-    let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(effective));
+    let size_label = format!(
+        "{} {}",
+        t(L::MODELS_DOWNLOAD_SIZE),
+        crate::i18n::format_size(oneasr_core::model::model_total_bytes(effective))
+    );
     let missing = status == ModelDirStatus::Absent && percent.is_none();
     let card_menu = model_card_menu_spec(app, effective, selected, true, percent.is_some(), cx);
     let context_menu = card_menu.clone();
@@ -504,23 +523,14 @@ fn model_select_card(
         .gap(px(space::S3))
         .p(px(space::S4))
         .rounded(px(radius::CARD))
-        // 边框精简：已就绪卡不描边，靠底色与页面分开（选中态由网格上的
-        // 滑动框表示，不靠卡面变色）；未下载卡保留虚线框——那是状态，
-        // 不是装饰，拿掉它「还没下」就只剩状态字在说。
-        .when(missing, |this| {
-            this.border_1().border_color(ink.control).border_dashed()
-        })
-        // 未下载只靠虚线框 + 状态字表达，底色与已就绪卡统一为 surface。
+        // 常驻 1px 边框：未下载只改虚线与颜色，几何不随下载状态跳动（lessons.md #1）。
+        .border_1()
+        .border_color(if missing { ink.control } else { ink.border })
+        .when(missing, |this| this.border_dashed())
         .bg(ink.surface)
-        .hover(|style| style.bg(ink.hover))
-        // 卡身是分组：规格、开关、下载和「…」都是里面的控件，不能再套一层按钮。
+        // 卡身是分组不是按钮：点空白不改默认模型；显式入口是标题按钮、菜单与「…」。
         .role(Role::Group)
         .aria_label(card_id.label(lang).to_owned())
-        .when(!selected, |this| {
-            this.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.set_default_model(effective, cx);
-            }))
-        })
         .child(
             div()
                 .flex_1()
@@ -555,6 +565,7 @@ fn model_select_card(
                                 ))
                                 .aria_selected(selected)
                                 .tab_index(0)
+                                .hover(|style| style.bg(ink.hover))
                                 .focus_visible(|style| {
                                     style.border_color(ink.accent).bg(ink.accent_soft)
                                 })
@@ -601,10 +612,19 @@ fn model_select_card(
                     .gap(px(space::S2))
                     .child(
                         div()
+                            .id(ElementId::Name(
+                                format!("models-size-{}", card_id.as_str()).into(),
+                            ))
+                            .test_support()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_size(px(fs::META))
                             .text_color(ink.muted)
                             .font_features(crate::design::tabular())
-                            .child(size_text),
+                            .aria_label(size_label.clone())
+                            .child(size_label),
                     )
                     .child(card_icon_actions(
                         effective,
@@ -825,8 +845,7 @@ fn clean_mode_row(
         .px(px(space::S2))
         .rounded(px(radius::CONTROL))
         .border_1()
-        .border_color(ink.border)
-        .bg(ink.raised)
+        .border_color(gpui_kit::transparent_black())
         .flex()
         .items_center()
         .justify_between()
@@ -910,10 +929,11 @@ fn install_strip(
                             id.label(lang),
                             id,
                             false,
+                            None,
                             ink,
                             format!("models-hotword-info-{}", id.as_str()),
                         ))
-                        .child(fact_line(&facts, None, ink)),
+                        .child(fact_line(&facts, None, None, ink)),
                 )
                 .child(
                     div()
@@ -972,15 +992,32 @@ fn title_with_info(name: &'static str, id: ModelId, active: bool, ink: &Ink) -> 
         name,
         id,
         active,
+        Some(active),
         ink,
         format!("models-info-{}", id.as_str()),
     )
+}
+
+fn recommended_badge(card_id: ModelId, ink: &Ink) -> impl IntoElement {
+    div()
+        .id(ElementId::Name(
+            format!("models-recommended-{}", card_id.as_str()).into(),
+        ))
+        .test_support()
+        .flex_shrink_0()
+        .px(px(space::S1))
+        .rounded_full()
+        .bg(ink.accent_soft)
+        .text_size(px(fs::META))
+        .text_color(ink.accent)
+        .child(t(L::SETUP_RECOMMENDED))
 }
 
 fn title_with_info_key(
     name: &'static str,
     id: ModelId,
     active: bool,
+    radio: Option<bool>,
     ink: &Ink,
     key: String,
 ) -> HoverCard {
@@ -999,13 +1036,38 @@ fn title_with_info_key(
             div()
                 .min_w_0()
                 .w_full()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
                 .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
                 .text_size(px(fs::BODY))
                 .font_weight(FontWeight(600.0))
                 .text_color(ink.fg)
-                .child(name),
+                .when_some(radio, |this, checked| {
+                    this.child(
+                        div()
+                            .flex_shrink_0()
+                            .size(px(12.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(if checked { ink.accent } else { ink.faint })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(checked, |d| {
+                                d.child(div().size(px(6.0)).rounded_full().bg(ink.accent))
+                            }),
+                    )
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(name),
+                ),
         )
         .content(move |_, window, cx| {
             info_card(id, active, &info_ink).opacity(crate::design::motion::enter_progress(
@@ -1315,19 +1377,30 @@ fn info_line(label: &'static str, value: impl IntoElement, ink: &Ink) -> Div {
         )
 }
 
-fn fact_line(items: &[&'static str], variant: Option<(String, &'static str)>, ink: &Ink) -> Div {
+fn fact_line(
+    items: &[&'static str],
+    variant: Option<(String, &'static str)>,
+    recommended: Option<ModelId>,
+    ink: &Ink,
+) -> Div {
     let mut text = items.join(" · ");
     if variant.is_some() && !text.is_empty() {
         text.push_str(" · ");
     }
+    // 推荐徽章放进既有单行信息区：信息区高度就是一行 META 文字行高，
+    // 标题行也不再被徽章挤宽，不换行、不增加卡高（lessons.md #1）。
     let mut row = div()
         .flex()
-        .flex_wrap()
         .items_center()
+        .gap(px(space::S1))
+        .min_w_0()
         .text_size(px(fs::META))
         .text_color(ink.muted);
+    if let Some(base) = recommended {
+        row = row.child(recommended_badge(base, ink));
+    }
     if !text.is_empty() {
-        row = row.child(text);
+        row = row.child(div().flex_shrink_0().whitespace_nowrap().child(text));
     }
     if let Some((key, tag)) = variant {
         row = row.child(
@@ -1336,6 +1409,7 @@ fn fact_line(items: &[&'static str], variant: Option<(String, &'static str)>, in
                     format!("models-variant-badge-{key}").into(),
                 ))
                 .test_support()
+                .flex_shrink_0()
                 .child(tag),
         );
     }
@@ -1406,6 +1480,12 @@ mod tests {
                 stack_status_in(ModelDirStatus::Ready, lang),
                 (L::ENGINE_READY.get(lang), true)
             );
+            assert_eq!(L::ENGINE_READY.get(UiLang::En), "Ready");
+            let ready_text = stack_status_in(ModelDirStatus::Ready, lang).0;
+            let partial_text = stack_status_in(ModelDirStatus::Incomplete, lang).0;
+            let absent_text = stack_status_in(ModelDirStatus::Absent, lang).0;
+            assert_ne!(partial_text, absent_text);
+            assert_ne!(ready_text, partial_text);
             assert_eq!(
                 stack_status_in(ModelDirStatus::Incomplete, lang),
                 (L::ENGINE_MODEL_PARTIAL.get(lang), false),
@@ -1416,6 +1496,33 @@ mod tests {
                 (L::ENGINE_NO_MODEL.get(lang), false)
             );
         }
+    }
+
+    #[test]
+    fn recommendation_reuses_setup_rule_and_marks_at_most_one_card() {
+        use super::recommended_card_for_language;
+        for lang in ["auto", "en", "zh", "ja", "ko", "uk", "sl", "de", "fr", "th"] {
+            let recommended = recommended_card_for_language(lang);
+            assert_eq!(
+                recommended,
+                crate::ui::setup::recommended_asr_for_language(lang)
+            );
+            assert!(recommended.supports_language(lang) || lang == "auto");
+            let hits = ModelId::asr_choices()
+                .iter()
+                .filter(|base| **base == recommended)
+                .count();
+            assert_eq!(
+                hits, 1,
+                "{lang} 推荐 {recommended:?} 必须在卡片网格中恰好命中一张"
+            );
+        }
+        assert_eq!(
+            recommended_card_for_language("en"),
+            ModelId::CohereTranscribe2B
+        );
+        assert_eq!(recommended_card_for_language("uk"), ModelId::FluidSpeechPro);
+        assert_eq!(recommended_card_for_language("th"), ModelId::Qwen3Asr06B);
     }
 
     #[test]

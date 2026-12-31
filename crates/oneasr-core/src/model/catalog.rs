@@ -683,7 +683,7 @@ pub const MODELS: &[ModelSpec] = &[
         repo: QWEN_ALIGN_ULTRA,
         remote_subdir: None,
         label: label("ForcedAligner Ultra", "ForcedAligner Ultra"),
-        short_label: "Qwen FA",
+        short_label: "Ultra",
         capabilities: QWEN_ALIGN_CAPS,
         chunk_target_sec: None,
         files: qwen_align_files,
@@ -2109,6 +2109,16 @@ mod tests {
             assert!(!id.needs_sensevoice(lang), "{lang}");
         }
         assert_eq!(id.short_label(), "Fluid Pro");
+        assert_eq!(ModelId::QwenAlignUltra.short_label(), "Ultra");
+        assert_eq!(ModelId::OmniAsrCtc300M.short_label(), "CTC");
+        assert_eq!(
+            ModelId::QwenAlignUltra.label(crate::i18n::UiLang::Zh),
+            "ForcedAligner Ultra"
+        );
+        assert_eq!(
+            ModelId::OmniAsrCtc300M.label(crate::i18n::UiLang::En),
+            "omniASR-CTC 300M"
+        );
     }
 
     #[test]

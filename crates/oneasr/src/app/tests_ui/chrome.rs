@@ -756,6 +756,7 @@ fn status_bar_timing_slot_reports_the_real_provider(cx: &mut TestAppContext) {
     cx.update(|cx| app.update(cx, |app, cx| set(app, cx, false, true)));
     let (_, align) = cx.update(|cx| app.read(cx).engine_status());
     assert_eq!(align.label, ModelId::QwenAlignUltra.short_label());
+    assert_eq!(align.label, "Ultra", "时间轴短名统一为 Ultra");
     assert!(
         align.skipped.is_none(),
         "关掉自带时间轴后由对齐模型出时间轴"
@@ -2646,7 +2647,7 @@ fn compact_status_chip_ellipsis_keeps_full_hint(cx: &mut TestAppContext) {
                     .unwrap_or("")
                     .to_owned();
                 assert!(
-                    hint.contains("Cohere 2B") && hint.contains("Qwen FA"),
+                    hint.contains("Cohere 2B") && hint.contains("Ultra"),
                     "{width} 悬停全文应保留模型名，实际 {hint}"
                 );
                 let inside = |bounds: gpui_kit::Bounds<gpui_kit::Pixels>, name: &str| {

@@ -882,7 +882,14 @@ fn detail(
             if strip {
                 body
             } else {
-                run_details(body, e, view.preview(), ink, cx)
+                run_details(
+                    body,
+                    e,
+                    view.preview(),
+                    view.selected_timeline_source(),
+                    ink,
+                    cx,
+                )
             }
             .into_any_element(),
         );
@@ -1068,14 +1075,51 @@ fn single_actions(
         )
 }
 
+/// 详情页「模型组合」文案：
+/// 有来源快照按实际 PipelinePlan 快照展示（无需时间轴 / 内置时间轴 / 外置短名）；
+/// 旧记录缺字段时不凭当前设置猜测，也不把旧配置里的 aligner_model 当成已用模型——
+/// 文稿对齐固定 CTC 是管线不变式，普通转写只展示记录里的转写模型。
+pub(crate) fn history_stack_label(
+    e: &HistoryEntry,
+    timing_source: Option<crate::history::TimelineSourceSnapshot>,
+    lang: oneasr_core::i18n::UiLang,
+) -> String {
+    use crate::history::TimelineSourceSnapshot;
+    use oneasr_core::ModelId;
+
+    let asr_label = if e.alignment {
+        String::new()
+    } else {
+        match e.asr_model.to_ascii_lowercase().as_str() {
+            "0.6b" => Some(ModelId::Qwen3Asr06B),
+            "1.7b" => Some(ModelId::Qwen3Asr17B),
+            _ => ModelId::try_parse_asr(&e.asr_model),
+        }
+        .map(|m| m.label(lang).to_owned())
+        .unwrap_or_else(|| e.asr_model.clone())
+    };
+    let timing_label = match timing_source {
+        Some(TimelineSourceSnapshot::None) => L::TIMING_NONE.get(lang).to_owned(),
+        Some(TimelineSourceSnapshot::Native) => L::MODELS_BADGE_NATIVE_TIMING.get(lang).to_owned(),
+        Some(TimelineSourceSnapshot::External { model }) => model.short_label().to_owned(),
+        None if e.alignment => ModelId::OmniAsrCtc300M.short_label().to_owned(),
+        None => String::new(),
+    };
+    [asr_label, timing_label]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 fn run_details(
     mut body: Div,
     e: &HistoryEntry,
     preview: Option<&crate::history::HistoryPreview>,
+    timeline_source: Option<crate::history::TimelineSourceSnapshot>,
     ink: &Ink,
     cx: &mut Context<HistoryView>,
 ) -> Div {
-    use oneasr_core::ModelId;
     let lang = oneasr_core::i18n::ui_lang();
     if let Some(p) = preview.filter(|p| !p.lines.is_empty()) {
         let id = e.id.clone();
@@ -1129,29 +1173,7 @@ fn run_details(
                     ),
             );
     }
-    let asr_label = if e.alignment {
-        ""
-    } else {
-        match e.asr_model.to_ascii_lowercase().as_str() {
-            "0.6b" => Some(ModelId::Qwen3Asr06B),
-            "1.7b" => Some(ModelId::Qwen3Asr17B),
-            _ => ModelId::try_parse_asr(&e.asr_model),
-        }
-        .map(|m| m.label(lang))
-        .unwrap_or(&e.asr_model)
-    };
-    let aligner_label = match e.aligner_model.to_ascii_lowercase().as_str() {
-        "ultra" => Some(ModelId::QwenAlignUltra),
-        "ctc" => Some(ModelId::OmniAsrCtc300M),
-        _ => ModelId::try_parse_aligner(&e.aligner_model),
-    }
-    .map(|m| m.label(lang))
-    .unwrap_or(&e.aligner_model);
-    let stack = [asr_label, aligner_label]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
+    let stack = history_stack_label(e, timeline_source, lang);
     let params = [
         match e.preset.as_str() {
             "short" => t(L::S_SEG_SHORT),
@@ -1243,7 +1265,18 @@ fn run_details(
                 )
         }));
     body.when(!stack.is_empty(), |d| {
-        d.child(crate::ui::kv_text(t(L::QUEUE_MODEL_STACK), stack, ink))
+        d.child(crate::ui::kv_section(
+            t(L::QUEUE_MODEL_STACK),
+            div()
+                .id("history-model-stack")
+                .test_support()
+                .min_w_0()
+                .text_size(px(fs::BODY))
+                .text_color(ink.fg)
+                .aria_label(stack.clone())
+                .child(stack.clone()),
+            ink,
+        ))
     })
     .when(!params.is_empty(), |d| {
         d.child(crate::ui::kv_text(t(L::HISTORY_PARAMS), params, ink))
@@ -1697,6 +1730,73 @@ mod tests {
     };
     use crate::history::HistoryEntry;
     use std::path::PathBuf;
+
+    #[test]
+    fn stack_label_uses_plan_snapshot_and_never_guesses_legacy_from_settings() {
+        use crate::history::TimelineSourceSnapshot as S;
+        use oneasr_core::ModelId;
+        use oneasr_core::i18n::UiLang;
+
+        let mut e = entry("a", "2026-11-25");
+        e.asr_model = ModelId::Qwen3Asr06B.as_str().to_owned();
+        e.aligner_model = ModelId::OmniAsrCtc300M.as_str().to_owned();
+        e.alignment = false;
+        // 即使旧 aligner_model 写的是 CTC，快照说 Ultra 就展示 Ultra；快照说内置就不展示 CTC。
+        assert_eq!(
+            super::history_stack_label(
+                &e,
+                Some(S::External {
+                    model: ModelId::QwenAlignUltra
+                }),
+                UiLang::En
+            ),
+            "Qwen3-ASR 0.6B · Ultra"
+        );
+        assert_eq!(
+            super::history_stack_label(&e, Some(S::Native), UiLang::En),
+            "Qwen3-ASR 0.6B · Built-in timing"
+        );
+        assert_eq!(
+            super::history_stack_label(&e, Some(S::Native), UiLang::Zh),
+            "Qwen3-ASR 0.6B · 内置时间轴"
+        );
+        assert_eq!(
+            super::history_stack_label(&e, Some(S::None), UiLang::Zh),
+            "Qwen3-ASR 0.6B · 无需时间轴"
+        );
+        assert_eq!(
+            super::history_stack_label(&e, Some(S::None), UiLang::En),
+            "Qwen3-ASR 0.6B · No timeline needed"
+        );
+        assert_eq!(
+            super::history_stack_label(
+                &e,
+                Some(S::External {
+                    model: ModelId::OmniAsrCtc300M
+                }),
+                UiLang::Zh
+            ),
+            "Qwen3-ASR 0.6B · CTC"
+        );
+        // 旧记录缺字段：不把旧 aligner_model（CTC）当成实际来源，也不读全局设置。
+        assert_eq!(
+            super::history_stack_label(&e, None, UiLang::Zh),
+            "Qwen3-ASR 0.6B"
+        );
+        // 文稿任务旧记录固定 CTC 不变式；新快照为 CTC 时也显示短名 CTC。
+        e.alignment = true;
+        assert_eq!(super::history_stack_label(&e, None, UiLang::Zh), "CTC");
+        assert_eq!(
+            super::history_stack_label(
+                &e,
+                Some(S::External {
+                    model: ModelId::OmniAsrCtc300M
+                }),
+                UiLang::En
+            ),
+            "CTC"
+        );
+    }
 
     fn entry(id: &str, day: &str) -> HistoryEntry {
         HistoryEntry {

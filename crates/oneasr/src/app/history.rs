@@ -9,7 +9,6 @@ use gpui_kit::*;
 
 use crate::app::confirm::{Confirm, ConfirmKind};
 use crate::app::effects::{AppCommand, AppEffects};
-use crate::app::runner::settings_for_row;
 use crate::app::{Notice, OneAsrApp};
 use crate::history::HistoryEntry;
 use crate::i18n::L;
@@ -428,6 +427,7 @@ pub(crate) struct HistoryView {
     anchor: Option<String>,
     cursor: Option<String>,
     preview_cache: Option<(String, Option<crate::history::HistoryPreview>)>,
+    timeline_source_cache: Option<(String, Option<crate::history::TimelineSourceSnapshot>)>,
     editable: bool,
     swipe: Option<HistorySwipe>,
     suppress_click: bool,
@@ -452,6 +452,7 @@ impl HistoryView {
             anchor: None,
             cursor: None,
             preview_cache: None,
+            timeline_source_cache: None,
             editable: false,
             swipe: None,
             suppress_click: false,
@@ -706,6 +707,11 @@ impl HistoryView {
 
     pub(crate) fn preview(&self) -> Option<&crate::history::HistoryPreview> {
         self.preview_cache.as_ref()?.1.as_ref()
+    }
+    pub(crate) fn selected_timeline_source(
+        &self,
+    ) -> Option<crate::history::TimelineSourceSnapshot> {
+        self.timeline_source_cache.as_ref().and_then(|(_, s)| *s)
     }
     pub(crate) fn editable(&self) -> bool {
         self.editable
@@ -987,8 +993,21 @@ impl Render for HistoryView {
                     Some((entry.id.clone(), crate::history::load_preview(entry, 4)));
                 self.detail_scroll.set_offset(point(px(0.), px(0.)));
             }
-        } else if self.preview_cache.take().is_some() {
-            self.editable = false;
+            if self
+                .timeline_source_cache
+                .as_ref()
+                .is_none_or(|(id, _)| id != &entry.id)
+            {
+                self.timeline_source_cache = Some((
+                    entry.id.clone(),
+                    crate::history::load_timeline_source(entry),
+                ));
+            }
+        } else {
+            if self.preview_cache.take().is_some() {
+                self.editable = false;
+            }
+            self.timeline_source_cache = None;
         }
         crate::ui::history::render_view(self, window, cx)
     }
@@ -1175,24 +1194,20 @@ impl OneAsrApp {
         output: Option<&Path>,
         timeline: Option<&Path>,
         process_sec: f64,
+        history: &crate::history::RunHistorySnapshot,
         cx: &mut Context<Self>,
     ) {
         let (Some(task), Some(output)) = (self.queue.find_task(id).cloned(), output) else {
             return;
         };
-        let row = settings_for_row(
-            self.settings.current(),
-            self.hotwords.store(),
-            &task,
-            oneasr_core::i18n::ui_lang(),
-        );
         match crate::history::record_success(
             &task,
             output,
             timeline,
             process_sec,
-            &row,
+            &history.settings,
             &crate::history::root_dir(),
+            history.timeline_source,
         ) {
             Ok(entry) => {
                 self.history

@@ -6259,6 +6259,7 @@ dependencies = [
  "raw-window-handle",
  "rfd",
  "rodio",
+ "serde",
  "serde_json",
  "tray-icon",
  "windows 0.101.0",

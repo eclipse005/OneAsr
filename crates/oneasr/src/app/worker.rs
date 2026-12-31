@@ -412,21 +412,40 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn begin_task_journal(job: &JobSpec) -> Option<crate::crashlog::TaskJournal> {
+pub(crate) fn journal_timing_source(plan: &oneasr_core::PipelinePlan) -> String {
+    if !plan.wants_timed_output() {
+        return "none (no timed output)".to_owned();
+    }
+    match plan.timing() {
+        oneasr_core::TimingSource::Native => "none (native timing)".to_owned(),
+        oneasr_core::TimingSource::Aligner(id) => id.as_str().to_owned(),
+    }
+}
+
+fn task_journal_context(job: &JobSpec) -> String {
     let settings = &job.settings;
-    let kind = match job.kind {
-        JobKind::Transcribe { .. } => "transcribe",
-        JobKind::Align { .. } => "align",
+    let is_transcript = matches!(job.kind, JobKind::Align { .. });
+    let kind = if is_transcript { "align" } else { "transcribe" };
+    let export = ProcessExportOptions {
+        words_json: None,
+        timeline_json: false,
+        timeline_cache: None,
     };
-    let context = format!(
-        "  file: {}\n  kind: {kind}\n  asr_model: {}\n  aligner: {}\n  backend: {}\n  language: {}\n  chunk_target: {}s",
+    let plan = crate::app::task::pipeline_plan_for(is_transcript, settings, &export);
+    format!(
+        "  file: {}\n  kind: {kind}\n  asr_model: {}\n  timing_source: {}\n  configured_aligner: {}\n  backend: {}\n  language: {}\n  chunk_target: {}s",
         file_name(job.source()),
         settings.selected_asr_id().as_str(),
+        journal_timing_source(&plan),
         settings.timeline_aligner().as_str(),
         settings.backend,
         settings.language,
         settings.chunk_target_seconds_of(settings.selected_asr_id()),
-    );
+    )
+}
+
+fn begin_task_journal(job: &JobSpec) -> Option<crate::crashlog::TaskJournal> {
+    let context = task_journal_context(job);
     match crate::crashlog::TaskJournal::begin(&job.job_id.to_string(), &context) {
         Ok(journal) => Some(journal),
         Err(error) => {
@@ -776,6 +795,83 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn journal_timing_source_follows_plan_not_global_setting() {
+        use oneasr_core::settings::AsrTiming;
+        let mut s = Settings {
+            output_srt: false,
+            output_vtt: false,
+            output_ass: false,
+            output_json: false,
+            output_txt: true,
+            ..Settings::default()
+        };
+        s.select_aligner_model(oneasr_core::ModelId::QwenAlignUltra);
+        let mk_job = |s: &Settings, kind| JobSpec {
+            job_id: 99,
+            settings: s.clone(),
+            kind,
+            cancel: CancelToken::new(),
+        };
+        let txt_job = mk_job(
+            &s,
+            JobKind::Transcribe {
+                input: std::path::PathBuf::from("a.wav"),
+            },
+        );
+        let ctx = super::task_journal_context(&txt_job);
+        assert!(
+            ctx.contains("timing_source: none (no timed output)"),
+            "{ctx}"
+        );
+
+        s.output_srt = true;
+        s.output_txt = false;
+        s.select_asr_model(oneasr_core::ModelId::CohereTranscribe2B);
+        s.set_asr_timing(oneasr_core::ModelId::CohereTranscribe2B, AsrTiming::Builtin);
+        let native_job = mk_job(
+            &s,
+            JobKind::Transcribe {
+                input: std::path::PathBuf::from("b.wav"),
+            },
+        );
+        assert!(
+            super::task_journal_context(&native_job)
+                .contains("timing_source: none (native timing)")
+        );
+
+        s.set_asr_timing(
+            oneasr_core::ModelId::CohereTranscribe2B,
+            AsrTiming::Aligner(oneasr_core::ModelId::QwenAlignUltra),
+        );
+        let ext_job = mk_job(
+            &s,
+            JobKind::Transcribe {
+                input: std::path::PathBuf::from("c.wav"),
+            },
+        );
+        assert!(
+            super::task_journal_context(&ext_job)
+                .contains("timing_source: Qwen3-ForcedAligner-Ultra")
+        );
+
+        // 文稿任务：全局选 Ultra，日志必须记实际 CTC，不能错误归因到 Ultra。
+        let align_job = mk_job(
+            &s,
+            JobKind::Align {
+                audio: std::path::PathBuf::from("d.wav"),
+                text: "hi".into(),
+                text_path: None,
+            },
+        );
+        let actx = super::task_journal_context(&align_job);
+        assert!(
+            actx.contains("timing_source: omniASR-CTC-300M-v2-hf"),
+            "{actx}"
+        );
+        assert!(actx.contains("configured_aligner: Qwen3-ForcedAligner-Ultra"));
     }
 
     #[test]

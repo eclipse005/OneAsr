@@ -1,9 +1,75 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Value, json};
 
 const META_FILE: &str = "meta.json";
+
+/// 一次任务实际时间轴来源的不可变快照（启动时按 `PipelinePlan` 生成）。
+///
+/// 不从当前设置反推：用户在跑完后改了默认模型或格式，历史里仍是那一跑的事实。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TimelineSourceSnapshot {
+    /// 无需时间轴（例如仅输出 TXT）。
+    None,
+    /// 内置时间轴（转写模型自带时间戳）。
+    Native,
+    /// 外置时间轴模型（文稿任务固定为 CTC）。
+    External {
+        #[serde(serialize_with = "ser_aligner_id", deserialize_with = "de_aligner_id")]
+        model: oneasr_core::ModelId,
+    },
+}
+
+fn ser_aligner_id<S: Serializer>(id: &oneasr_core::ModelId, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(id.as_str())
+}
+
+fn de_aligner_id<'de, D: Deserializer<'de>>(d: D) -> Result<oneasr_core::ModelId, D::Error> {
+    let raw = String::deserialize(d)?;
+    oneasr_core::ModelId::try_parse_aligner(&raw)
+        .ok_or_else(|| serde::de::Error::custom(format!("unknown aligner id: {raw}")))
+}
+
+/// 启动时冻结、随任务收尾一并交给历史落盘的快照（设置 + 时间轴来源）。
+#[derive(Debug, Clone)]
+pub(crate) struct RunHistorySnapshot {
+    pub settings: oneasr_core::Settings,
+    pub timeline_source: TimelineSourceSnapshot,
+}
+
+/// meta.json 中可缺席、可追加的时间轴来源字段：
+/// 旧记录缺字段读作 `None`，写新记录时才落盘；绝不回写迁移旧文件。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryTimelineMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline_source: Option<TimelineSourceSnapshot>,
+}
+
+pub fn timeline_source_for_plan(plan: &oneasr_core::PipelinePlan) -> TimelineSourceSnapshot {
+    if !plan.wants_timed_output() {
+        return TimelineSourceSnapshot::None;
+    }
+    match plan.timing() {
+        oneasr_core::TimingSource::Native => TimelineSourceSnapshot::Native,
+        oneasr_core::TimingSource::Aligner(id) => TimelineSourceSnapshot::External { model: id },
+    }
+}
+
+pub fn timeline_source_from_meta(value: &Value) -> Option<TimelineSourceSnapshot> {
+    serde_json::from_value::<HistoryTimelineMeta>(value.clone())
+        .ok()
+        .and_then(|m| m.timeline_source)
+}
+
+/// 读取某条历史落盘的时间轴来源；旧记录没有该字段时返回 `None`（只读不改盘）。
+pub fn load_timeline_source(entry: &HistoryEntry) -> Option<TimelineSourceSnapshot> {
+    let text = std::fs::read_to_string(entry.dir.join(META_FILE)).ok()?;
+    let value = serde_json::from_str::<Value>(&text).ok()?;
+    timeline_source_from_meta(&value)
+}
 const FORMATS: [&str; 4] = ["srt", "vtt", "txt", "ass"];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -172,6 +238,7 @@ pub fn record_success(
     process_sec: f64,
     settings: &oneasr_core::Settings,
     root: &Path,
+    timeline_source: TimelineSourceSnapshot,
 ) -> Result<HistoryEntry, String> {
     let (day, clock) = local_now();
     let stem = task
@@ -222,6 +289,10 @@ pub fn record_success(
             .map_err(|e| format!("history timeline: {e}"))?;
     }
 
+    let recorded_aligner = match timeline_source {
+        TimelineSourceSnapshot::External { model } => model.as_str(),
+        TimelineSourceSnapshot::None | TimelineSourceSnapshot::Native => "",
+    };
     let input_text = task.transcript.as_ref().map(|s| s.text().to_owned());
     let has_transcript = input_text.is_some();
     if let Some(text) = &input_text {
@@ -230,7 +301,7 @@ pub fn record_success(
     }
 
     let source = std::path::absolute(&task.path).unwrap_or_else(|_| task.path.clone());
-    let meta = json!({
+    let mut meta = json!({
         "v": 2,
         "created_at": format!("{day} {clock}"),
         "day": day,
@@ -248,7 +319,7 @@ pub fn record_success(
         "has_transcript": has_transcript,
         "alignment": task.transcript.is_some(),
         "asr_model": settings.selected_asr_id().as_str(),
-        "aligner_model": settings.timeline_aligner().as_str(),
+        "aligner_model": recorded_aligner,
         "size_bytes": task.size_bytes,
 
         "stages": task
@@ -257,6 +328,13 @@ pub fn record_success(
             .map(|t| t.stages.clone())
             .unwrap_or_default(),
     });
+    let extra = serde_json::to_value(HistoryTimelineMeta {
+        timeline_source: Some(timeline_source),
+    })
+    .map_err(|e| format!("history timeline source: {e}"))?;
+    if let (Some(obj), Value::Object(extra_obj)) = (meta.as_object_mut(), extra) {
+        obj.extend(extra_obj);
+    }
     std::fs::write(
         dir.join(META_FILE),
         serde_json::to_vec_pretty(&meta).unwrap(),
@@ -284,7 +362,7 @@ pub fn record_success(
         has_transcript,
         alignment: task.transcript.is_some(),
         asr_model: settings.selected_asr_id().as_str().to_owned(),
-        aligner_model: settings.timeline_aligner().as_str().to_owned(),
+        aligner_model: recorded_aligner.to_owned(),
         size_bytes: task.size_bytes,
         stages: task
             .timing
@@ -664,6 +742,10 @@ mod tests {
         dir
     }
 
+    const TEST_SOURCE: super::TimelineSourceSnapshot = super::TimelineSourceSnapshot::External {
+        model: oneasr_core::ModelId::QwenAlignUltra,
+    };
+
     fn task(name: &str) -> crate::app::task::Task {
         crate::app::task::Task::from_path(name, "zh")
     }
@@ -870,6 +952,246 @@ mod tests {
     }
 
     #[test]
+    fn plan_snapshot_covers_txt_json_native_external_and_transcript_ctc() {
+        use oneasr_core::ModelId;
+        use oneasr_core::settings::AsrTiming;
+
+        // 仅 TXT：无需时间轴（即使模型自带内置时间轴）。
+        let mut s = oneasr_core::Settings {
+            output_srt: false,
+            output_vtt: false,
+            output_ass: false,
+            output_json: false,
+            output_txt: true,
+            ..oneasr_core::Settings::default()
+        };
+        s.select_asr_model(ModelId::CohereTranscribe2B);
+        s.set_asr_timing(ModelId::CohereTranscribe2B, AsrTiming::Builtin);
+        let p = oneasr_core::PipelinePlan::for_transcribe(&s, &Default::default());
+        assert_eq!(
+            super::timeline_source_for_plan(&p),
+            super::TimelineSourceSnapshot::None
+        );
+
+        // JSON-only + 内置时间轴：wants_timed=true 且来源 Native。
+        s.output_txt = false;
+        s.output_json = true;
+        let p = oneasr_core::PipelinePlan::for_transcribe(&s, &Default::default());
+        assert!(p.wants_timed_output());
+        assert_eq!(
+            super::timeline_source_for_plan(&p),
+            super::TimelineSourceSnapshot::Native
+        );
+
+        // SRT + 外置 Ultra。
+        s.output_json = false;
+        s.output_srt = true;
+        s.set_asr_timing(
+            ModelId::CohereTranscribe2B,
+            AsrTiming::Aligner(ModelId::QwenAlignUltra),
+        );
+        let p = oneasr_core::PipelinePlan::for_transcribe(&s, &Default::default());
+        assert_eq!(
+            super::timeline_source_for_plan(&p),
+            super::TimelineSourceSnapshot::External {
+                model: ModelId::QwenAlignUltra
+            }
+        );
+
+        // 文稿任务：即使全局时间轴选 Ultra，计划固定 CTC。
+        s.set_asr_timing(
+            ModelId::CohereTranscribe2B,
+            AsrTiming::Aligner(ModelId::QwenAlignUltra),
+        );
+        let tp = oneasr_core::PipelinePlan::for_transcript_with(&s);
+        assert_eq!(
+            super::timeline_source_for_plan(&tp),
+            super::TimelineSourceSnapshot::External {
+                model: ModelId::OmniAsrCtc300M
+            }
+        );
+    }
+
+    #[test]
+    fn record_success_transcript_records_fixed_ctc_not_global_ultra() {
+        use oneasr_core::ModelId;
+        let root = temp_dir("transcript-ctc-source");
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let out = src.join("script.srt");
+        std::fs::write(&out, "1\n00:00:00,000 --> 00:00:01,000\n文稿\n").unwrap();
+        let mut st = oneasr_core::Settings {
+            output_srt: true,
+            output_txt: false,
+            ..oneasr_core::Settings::default()
+        };
+        st.select_aligner_model(ModelId::QwenAlignUltra);
+        st.set_asr_timing(
+            st.selected_asr_id(),
+            oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra),
+        );
+        let mut stask = task("script.wav");
+        stask.transcript = Some(crate::app::task::StagedTranscript::from_core(
+            &oneasr_core::transcript::Transcript {
+                text: "文稿".into(),
+                kind: oneasr_core::transcript::TranscriptKind::Plain,
+                original: "文稿".into(),
+                encoding: None,
+            },
+            None,
+        ));
+        let snap =
+            super::timeline_source_for_plan(&oneasr_core::PipelinePlan::for_transcript_with(&st));
+        assert_eq!(
+            snap,
+            super::TimelineSourceSnapshot::External {
+                model: ModelId::OmniAsrCtc300M
+            }
+        );
+        let entry = record_success(&stask, &out, None, 1.0, &st, &root, snap).unwrap();
+        assert_eq!(super::load_timeline_source(&entry), Some(snap));
+        let loaded = load_all(&root)
+            .into_iter()
+            .find(|e| e.id == entry.id)
+            .expect("reload transcript entry");
+        assert_eq!(
+            super::load_timeline_source(&loaded),
+            Some(super::TimelineSourceSnapshot::External {
+                model: ModelId::OmniAsrCtc300M
+            }),
+            "文稿任务历史必须记 CTC，即使全局时间轴选了 Ultra"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn record_success_persists_snapshot_and_legacy_meta_is_read_only() {
+        use oneasr_core::ModelId;
+        let root = temp_dir("timeline-source-record");
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+
+        let cases = [
+            ("txt-only.wav", "txt", super::TimelineSourceSnapshot::None),
+            (
+                "native-srt.wav",
+                "srt",
+                super::TimelineSourceSnapshot::Native,
+            ),
+            (
+                "ext-ultra.wav",
+                "srt",
+                super::TimelineSourceSnapshot::External {
+                    model: ModelId::QwenAlignUltra,
+                },
+            ),
+            (
+                "ext-ctc.wav",
+                "srt",
+                super::TimelineSourceSnapshot::External {
+                    model: ModelId::OmniAsrCtc300M,
+                },
+            ),
+        ];
+        for (name, ext, expected) in cases {
+            let out = src.join(format!("{}.{}", name.replace(".wav", ""), ext));
+            std::fs::write(&out, "1\n00:00:00,000 --> 00:00:01,000\n字\n").unwrap();
+            if ext == "txt" {
+                std::fs::write(&out, "纯文本\n").unwrap();
+            }
+            let s = oneasr_core::Settings {
+                output_srt: ext == "srt",
+                output_txt: ext == "txt",
+                ..oneasr_core::Settings::default()
+            };
+            let mut task = task(name);
+            task.duration = crate::app::task::DurationState::Known(1.0);
+            let entry = record_success(&task, &out, None, 1.0, &s, &root, expected).unwrap();
+            let loaded = load_all(&root)
+                .into_iter()
+                .find(|e| e.id == entry.id)
+                .expect("重新加载该条历史");
+            assert_eq!(super::load_timeline_source(&loaded), Some(expected));
+            let raw: Value =
+                serde_json::from_str(&std::fs::read_to_string(entry.dir.join(META_FILE)).unwrap())
+                    .unwrap();
+            assert_eq!(super::timeline_source_from_meta(&raw), Some(expected));
+            match expected {
+                super::TimelineSourceSnapshot::External { model } => {
+                    assert_eq!(
+                        raw["timeline_source"]["model"].as_str(),
+                        Some(model.as_str()),
+                        "外置模型在 meta 里按稳定 ModelId 记录"
+                    );
+                }
+                _ => assert!(raw["timeline_source"].get("model").is_none()),
+            }
+        }
+
+        // 文稿任务：全局配 Ultra，快照传实际计划的 CTC。
+        let out = src.join("script.srt");
+        std::fs::write(&out, "1\n00:00:00,000 --> 00:00:01,000\n文稿\n").unwrap();
+        let mut st = oneasr_core::Settings::default();
+        st.select_aligner_model(ModelId::QwenAlignUltra);
+        let mut stask = task("script.wav");
+        stask.transcript = Some(crate::app::task::StagedTranscript::from_core(
+            &oneasr_core::transcript::Transcript {
+                text: "文稿".into(),
+                kind: oneasr_core::transcript::TranscriptKind::Plain,
+                original: "文稿".into(),
+                encoding: None,
+            },
+            None,
+        ));
+        let plan = oneasr_core::PipelinePlan::for_transcript_with(&st);
+        let snap = super::timeline_source_for_plan(&plan);
+        assert_eq!(
+            snap,
+            super::TimelineSourceSnapshot::External {
+                model: ModelId::OmniAsrCtc300M
+            }
+        );
+        let entry = record_success(&stask, &out, None, 1.0, &st, &root, snap).unwrap();
+        assert_eq!(super::load_timeline_source(&entry), Some(snap));
+
+        // 旧记录：手造不含 timeline_source 的 meta.json；读取不臆测、不改写原文件。
+        let legacy_dir = root.join("20260101-000000-legacy");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        let legacy_raw = serde_json::to_vec_pretty(&json!({
+            "created_at": "2026-01-01 00:00:00",
+            "day": "2026-01-01",
+            "name": "legacy.wav",
+            "stem": "legacy",
+            "source": "/media/legacy.wav",
+            "language": "zh",
+            "formats": ["srt"],
+            "aligner_model": "Qwen3-ForcedAligner-Ultra"
+        }))
+        .unwrap();
+        std::fs::write(legacy_dir.join(META_FILE), &legacy_raw).unwrap();
+        let loaded = load_all(&root);
+        let legacy = loaded
+            .iter()
+            .find(|e| e.id == "20260101-000000-legacy")
+            .unwrap();
+        assert_eq!(super::load_timeline_source(legacy), None);
+        assert_eq!(
+            std::fs::read(legacy_dir.join(META_FILE)).unwrap(),
+            legacy_raw,
+            "兼容读取绝不回写迁移旧 meta.json"
+        );
+        assert_eq!(super::timeline_source_from_meta(&json!({})), None);
+        let empty_meta = super::HistoryTimelineMeta::default();
+        let ser = serde_json::to_value(&empty_meta).unwrap();
+        assert!(
+            ser.get("timeline_source").is_none(),
+            "None 字段序列化时跳过"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn record_success_does_not_sweep_files_this_run_did_not_ask_for() {
         // 输出旁存在同名旧文件（比如源目录里上次留下的 txt、时间轴）不等于本次产出：
         // 没请求 txt 就不进历史；时间轴只认本次传入的缓存，不扫输出旁的旧文件。
@@ -882,8 +1204,16 @@ mod tests {
         std::fs::write(source_dir.join("sample.txt"), "上次留下的旧 txt\n").unwrap();
         write_timeline(&source_dir);
         // settings() 默认 output_txt=false：这一跑只要了 srt。
-        let entry =
-            record_success(&task("sample.wav"), &output, None, 1.0, &settings(), &root).unwrap();
+        let entry = record_success(
+            &task("sample.wav"),
+            &output,
+            None,
+            1.0,
+            &settings(),
+            &root,
+            TEST_SOURCE,
+        )
+        .unwrap();
         assert_eq!(entry.formats, vec!["srt".to_string()]);
         assert!(
             !entry.dir.join("sample.txt").exists(),
@@ -912,6 +1242,7 @@ mod tests {
             1.5,
             &s,
             &root,
+            TEST_SOURCE,
         )
         .unwrap();
         assert!(entry.dir.join("sample.srt").is_file());
@@ -952,6 +1283,7 @@ mod tests {
             1.0,
             &settings(),
             &root,
+            TEST_SOURCE,
         )
         .unwrap();
 
@@ -995,6 +1327,7 @@ mod tests {
             1.0,
             &settings(),
             &root,
+            TEST_SOURCE,
         )
         .unwrap();
 
@@ -1034,6 +1367,7 @@ mod tests {
             1.0,
             &settings(),
             &root,
+            TEST_SOURCE,
         )
         .unwrap();
 
@@ -1103,6 +1437,7 @@ mod tests {
             1.0,
             &settings(),
             &root,
+            TEST_SOURCE,
         )
         .unwrap();
         assert!(entry.has_transcript);
@@ -1145,6 +1480,7 @@ mod tests {
             1.0,
             &settings(),
             &root,
+            TEST_SOURCE,
         )
         .unwrap();
         assert!(available_formats(&[&entry]).contains("ass"));
@@ -1168,7 +1504,16 @@ mod tests {
         std::fs::write(&output, "嗯。\n").unwrap();
         let mut s = settings();
         s.output_txt = true;
-        let entry = record_success(&task("sample.wav"), &output, None, 1.0, &s, &root).unwrap();
+        let entry = record_success(
+            &task("sample.wav"),
+            &output,
+            None,
+            1.0,
+            &s,
+            &root,
+            TEST_SOURCE,
+        )
+        .unwrap();
         let formats = BTreeSet::from(["srt".to_string()]);
         let report = export(&[entry], &formats, &root.join("dest")).unwrap();
         assert_eq!(report.written, 0);

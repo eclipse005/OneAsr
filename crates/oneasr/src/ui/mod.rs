@@ -829,6 +829,27 @@ impl OneAsrApp {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn model_stack_label_uses_short_aligner_names() {
+        use super::model_stack_label;
+        assert_eq!(
+            model_stack_label(
+                oneasr_core::ModelId::Qwen3Asr06B,
+                oneasr_core::ModelId::QwenAlignUltra,
+                false
+            ),
+            "Qwen 0.6B · Ultra"
+        );
+        assert_eq!(
+            model_stack_label(
+                oneasr_core::ModelId::CohereTranscribe2B,
+                oneasr_core::ModelId::OmniAsrCtc300M,
+                false
+            ),
+            "Cohere 2B · CTC"
+        );
+    }
+
     use super::{Screen, progress_percent, screen_enter_opacity};
 
     #[test]

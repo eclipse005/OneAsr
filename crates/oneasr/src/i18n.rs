@@ -74,7 +74,7 @@ pub mod L {
 
     pub const ENGINE_ASR: Str = Str::new("转写", "ASR");
     pub const ENGINE_SKIPPED: Str = Str::new("不参与", "not used");
-    pub const ENGINE_READY: Str = Str::new("就绪", "ready");
+    pub const ENGINE_READY: Str = Str::new("就绪", "Ready");
     pub const ENGINE_NO_MODEL: Str = Str::new("模型缺失", "model missing");
     pub const ENGINE_MODEL_PARTIAL: Str = Str::new("模型不完整", "model incomplete");
     pub const ENGINE_NOT_READY: Str = Str::new("未就绪", "not ready");
@@ -1025,16 +1025,18 @@ pub mod L {
     pub const MODELS_OPEN_ROOT: Str = Str::new("打开模型目录", "Open models folder");
     pub const MODELS_GROUP_ASR: Str = Str::new("转写模型", "Transcription models");
     pub const MODELS_GROUP_ASR_HINT: Str = Str::new(
-        "语音转文字；点卡片设为默认",
-        "Speech to text; click a card to set default",
+        "并列可选；点标题设为默认，也可在「…」里设置",
+        "All peer options; click a card title or use … to set default",
     );
     pub const MODELS_GROUP_ALIGN: Str = Str::new("时间轴模型", "Alignment models");
-    pub const MODELS_GROUP_ALIGN_HINT: Str =
-        Str::new("在转写模型上选择", "Chosen on the transcription model");
+    pub const MODELS_GROUP_ALIGN_HINT: Str = Str::new(
+        "仅安装管理；在各转写模型卡片上选择时间轴",
+        "Install here; choose timing on each transcription model card",
+    );
     pub const MODELS_GROUP_HOTWORD: Str = Str::new("热词模型", "Hotword model");
     pub const MODELS_GROUP_HOTWORD_HINT: Str = Str::new(
-        "仅 Qwen 中文任务启用热词时自动使用",
-        "Used automatically for Chinese hotword tasks on Qwen",
+        "辅助用途：仅 Qwen 中文任务启用热词时自动使用，与转写模型共用模型文件",
+        "Auxiliary: used for Qwen Chinese hotwords; shares model files with transcription models",
     );
     pub const MODELS_SUMMARY_ASR: Str = Str::new("转写", "Transcription");
     pub const MODELS_SUMMARY_ALIGN: Str = Str::new("时间轴", "Timing");
@@ -1049,6 +1051,7 @@ pub mod L {
     pub const MODELS_BADGE_1600_LANGS: Str = Str::new("1600+ 语", "1,600+ langs");
     pub const MODELS_BADGE_HOTWORD: Str = Str::new("支持热词", "Hotwords");
     pub const MODELS_BADGE_NATIVE_TIMING: Str = Str::new("内置时间轴", "Built-in timing");
+    pub const TIMING_NONE: Str = Str::new("无需时间轴", "No timeline needed");
     pub const MODELS_BADGE_ZH: Str = Str::new("中文", "Chinese");
     pub const MODELS_BADGE_HOTWORD_USE: Str = Str::new("热词", "Hotwords");
     pub const MODELS_NATIVE_TS: Str = Str::new("时间轴", "Timestamps");
@@ -1072,22 +1075,23 @@ pub mod L {
     pub const MODELS_HINT_STANDARD: Str =
         Str::new("原版权重，精度最高", "Original weights, the most accurate");
     pub const MODELS_HINT_INT8: Str = Str::new(
-        "8 位量化：显存占用更低，精度不变",
-        "8-bit quantized: lower VRAM, same accuracy",
+        "8 位量化：下载体积更小、通常显存占用更低",
+        "8-bit quantized: smaller download, usually lower VRAM",
     );
     pub const MODELS_HINT_BUILTIN: Str = Str::new(
         "模型自带词级时间轴，不用外挂时间轴模型",
         "The model emits word-level timestamps on its own, no aligner needed",
     );
     pub const MODELS_HINT_ULTRA: Str = Str::new(
-        "Qwen3 强制对齐：时间精度最高",
-        "Qwen3 forced aligner: the most precise timestamps",
+        "Qwen3 时间轴模型：时间精度最高",
+        "Qwen3 aligner: the most precise timestamps",
     );
     pub const MODELS_HINT_CTC: Str = Str::new(
-        "CTC 强制对齐：更快，时间精度略粗",
-        "CTC forced aligner: faster, coarser timestamps",
+        "CTC 时间轴模型：更快，时间精度略粗",
+        "CTC aligner: faster, coarser timestamps",
     );
     pub const MODELS_ACTIVE: Str = Str::new("当前", "Active");
+    pub const MODELS_DOWNLOAD_SIZE: Str = Str::new("下载体积", "Download size");
     pub const MODELS_STATE_READY: Str = Str::new("已就绪", "Ready");
     pub const MODELS_STATE_INCOMPLETE: Str = Str::new("文件不完整", "Incomplete");
     pub const MODELS_STATE_ABSENT: Str = Str::new("未下载", "Not downloaded");
@@ -1113,7 +1117,7 @@ pub mod L {
     pub const MODELS_INFO_FIT: Str = Str::new("特点", "Strong at");
     pub const MODELS_INFO_FOR: Str = Str::new("适合", "Good for");
     pub const MODELS_INFO_USE: Str = Str::new("用途", "Use");
-    pub const MODELS_INFO_SIZE: Str = Str::new("体积", "Size");
+    pub const MODELS_INFO_SIZE: Str = Str::new("下载体积", "Download size");
     pub const MODELS_INFO_TIMING: Str = Str::new("时间戳", "Timestamps");
     pub const MODELS_INFO_VARIANT: Str = Str::new("其他版本", "Other versions");
     pub const MODELS_TIMING_NATIVE: Str = Str::new(
@@ -2511,12 +2515,25 @@ pub fn setup_variant_label(variant: ModelId) -> String {
     }
 }
 
-/// 规格切换的提示：只写取舍结论。体积在卡上已经有了，不在这里重复；
-/// 量化版只省显存，精度与速度和原版一样，也不写「更快」。
+/// 规格切换的提示：只写有依据的体积与显存说明，不承诺「精度不变」。
 pub fn setup_variant_hint(lang: UiLang) -> &'static str {
     match lang {
-        UiLang::Zh => "显存占用更低，精度不变",
-        UiLang::En => "Lower VRAM, same accuracy",
+        UiLang::Zh => "下载体积更小、通常显存占用更低",
+        UiLang::En => "Smaller download, usually lower VRAM",
+    }
+}
+
+/// 向导总结页提示仍缺多少个模型。
+pub fn setup_done_missing_count(lang: UiLang, n: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("缺少 {n} 个模型"),
+        UiLang::En => {
+            if n == 1 {
+                "1 model missing".to_owned()
+            } else {
+                format!("{n} models missing")
+            }
+        }
     }
 }
 
@@ -3176,13 +3193,13 @@ mod tests {
             "Qwen 0.6B",
             true,
             None,
-            "Qwen FA",
+            "Ultra",
             false,
             false,
             Some("alignment model incomplete"),
         )
         .expect("missing aligner");
-        assert!(!en.contains("Qwen 0.6B") && en.contains("Qwen FA"), "{en}");
+        assert!(!en.contains("Qwen 0.6B") && en.contains("Ultra"), "{en}");
         assert!(en.contains(L::ENGINE_MODEL_PARTIAL.en), "{en}");
 
         // 纯 TXT 不参与对齐：对齐器未就绪不算缺失。
@@ -3192,7 +3209,7 @@ mod tests {
                 "Qwen 0.6B",
                 true,
                 None,
-                "Qwen FA",
+                "Ultra",
                 false,
                 true,
                 None,
@@ -3202,10 +3219,69 @@ mod tests {
     }
 
     #[test]
+    fn batch4_model_copy_names_download_size_and_explicit_entries() {
+        assert!(L::MODELS_GROUP_ASR_HINT.zh.contains("标题"));
+        assert!(L::MODELS_GROUP_ASR_HINT.en.contains("title"));
+        assert!(L::MODELS_GROUP_ALIGN_HINT.zh.contains("各转写模型卡片"));
+        assert!(
+            L::MODELS_GROUP_ALIGN_HINT
+                .en
+                .contains("each transcription model card")
+        );
+        assert!(
+            L::MODELS_GROUP_HOTWORD_HINT
+                .zh
+                .contains("与转写模型共用模型文件")
+        );
+        assert!(
+            L::MODELS_GROUP_HOTWORD_HINT
+                .en
+                .contains("shares model files")
+        );
+        assert_eq!(L::MODELS_DOWNLOAD_SIZE.zh, "下载体积");
+        assert_eq!(L::MODELS_DOWNLOAD_SIZE.en, "Download size");
+        assert_eq!(L::MODELS_INFO_SIZE.en, "Download size");
+        assert_eq!(
+            L::MODELS_HINT_INT8.zh,
+            "8 位量化：下载体积更小、通常显存占用更低"
+        );
+        assert_eq!(
+            L::MODELS_HINT_INT8.en,
+            "8-bit quantized: smaller download, usually lower VRAM"
+        );
+        assert_eq!(L::TIMING_NONE.zh, "无需时间轴");
+        assert_eq!(L::TIMING_NONE.en, "No timeline needed");
+        assert!(!L::MODELS_HINT_ULTRA.zh.contains("对齐"));
+        assert!(!L::MODELS_HINT_CTC.zh.contains("对齐"));
+        // 术语底线：界面上「对齐」不当作「时间轴」的界面叫法混写。
+        for s in [
+            L::MODELS_GROUP_ALIGN,
+            L::MODELS_GROUP_ALIGN_HINT,
+            L::TIMING_NONE,
+            L::MODELS_BADGE_NATIVE_TIMING,
+        ] {
+            assert!(!s.zh.contains("对齐"), "{}", s.zh);
+        }
+    }
+
+    #[test]
     fn setup_variant_hint_is_just_the_tradeoff() {
-        // 只写取舍结论：体积卡上已经有了，不在这里重复一遍。
-        assert_eq!(setup_variant_hint(UiLang::Zh), "显存占用更低，精度不变");
-        assert_eq!(setup_variant_hint(UiLang::En), "Lower VRAM, same accuracy");
+        assert_eq!(
+            setup_variant_hint(UiLang::Zh),
+            "下载体积更小、通常显存占用更低"
+        );
+        assert_eq!(
+            setup_variant_hint(UiLang::En),
+            "Smaller download, usually lower VRAM"
+        );
+        for lang in [UiLang::Zh, UiLang::En] {
+            for text in [setup_variant_hint(lang), L::MODELS_HINT_INT8.get(lang)] {
+                assert!(
+                    !text.contains("精度不变") && !text.contains("same accuracy"),
+                    "{text}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3558,6 +3634,18 @@ mod tests {
         assert_eq!(
             short_label_in(ModelId::CohereTranscribe2B, UiLang::Zh),
             "Cohere 2B"
+        );
+        for lang in [UiLang::Zh, UiLang::En] {
+            assert_eq!(short_label_in(ModelId::QwenAlignUltra, lang), "Ultra");
+            assert_eq!(short_label_in(ModelId::OmniAsrCtc300M, lang), "CTC");
+        }
+        assert_eq!(
+            ModelId::QwenAlignUltra.label(UiLang::Zh),
+            "ForcedAligner Ultra"
+        );
+        assert_eq!(
+            ModelId::OmniAsrCtc300M.label(UiLang::En),
+            "omniASR-CTC 300M"
         );
     }
 

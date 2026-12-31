@@ -197,8 +197,7 @@ fn models_wide_layout_fills_body_and_shows_the_status_strip(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn models_selection_frame_slides_to_the_clicked_card(cx: &mut TestAppContext) {
-    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
-    use gpui_kit::{MouseButton, point, px};
+    use gpui_kit::test::TestWindowExt as _;
 
     let app = fresh_app(cx);
     cx.update(|cx| {
@@ -255,15 +254,10 @@ fn models_selection_frame_slides_to_the_clicked_card(cx: &mut TestAppContext) {
     );
 
     cx.update_window(handle, |_, window, cx| {
-        let bounds = window
-            .find("models-card-cohere-transcribe-2.0-nano")
-            .bounds();
-        let at = point(bounds.origin.x + px(8.0), bounds.origin.y + px(8.0));
-        window.pointer_move(at, None, cx);
-        window.pointer_down(at, MouseButton::Left, cx);
-        window.pointer_up(at, MouseButton::Left, cx);
+        window.click("models-title-cohere-transcribe-2.0-nano", cx);
     })
-    .expect("click nano card");
+    .expect("click nano card title");
+    // 不再用卡身坐标：卡身空白点击现在不应改默认，选中框移动由显式标题入口触发。
 
     executor.advance_clock(std::time::Duration::from_millis(60));
     let mid = frame_rect(cx);
@@ -531,7 +525,7 @@ fn cohere_nano_is_its_own_card_and_standard_switches_to_quantized(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn models_fluid_switches_sit_above_footer_and_clicking_card_activates_even_if_absent(
+fn models_fluid_switches_sit_above_footer_and_blank_click_keeps_default_while_title_sets_it(
     cx: &mut TestAppContext,
 ) {
     use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
@@ -540,10 +534,9 @@ fn models_fluid_switches_sit_above_footer_and_clicking_card_activates_even_if_ab
 
     let app = fresh_app(cx);
     let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
-
     assert!(
         !cx.update(|cx| app.read(cx).model_ready(ModelId::FluidSpeechPro)),
-        "本用例专门验证未下载状态的卡片同样可直接点击设为默认"
+        "本用例专门验证未下载状态的卡片点空白不改默认、点显式标题入口可设默认"
     );
     cx.update(|cx| {
         app.update(cx, |app, cx| {
@@ -553,11 +546,18 @@ fn models_fluid_switches_sit_above_footer_and_clicking_card_activates_even_if_ab
         });
     });
 
-    let (no_star, has_more, no_direct_pick) = cx
+    let settings_file = oneasr_core::Settings::config_path().expect("settings path in test");
+    let bytes_before = std::fs::read(&settings_file).unwrap();
+    let (no_star, has_more, no_direct_pick, size_label) = cx
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let bounds = window.find("models-card-fluid-speech-pro").bounds();
-            let at = point(bounds.origin.x + px(16.0), bounds.origin.y + px(16.0));
+            // 卡身底部内边距（页脚内容之下、卡片下边框之上）是纯空白区。
+            let at = point(
+                bounds.origin.x + bounds.size.width / 2.0,
+                bounds.bottom() - px(6.0),
+            );
+            crate::app::activation_probe::reset();
             window.pointer_move(at, None, cx);
             window.pointer_down(at, MouseButton::Left, cx);
             window.pointer_up(at, MouseButton::Left, cx);
@@ -566,23 +566,54 @@ fn models_fluid_switches_sit_above_footer_and_clicking_card_activates_even_if_ab
                 window.try_find("models-default-fluid-speech-pro").is_none(),
                 window.try_find("models-more-fluid-speech-pro").is_some(),
                 window.try_find("models-pick-fluid-speech-pro").is_none(),
+                window
+                    .find(format!("models-size-{}", ModelId::FluidSpeechPro.as_str()))
+                    .label()
+                    .unwrap_or("")
+                    .to_owned(),
             )
         })
-        .expect("click fluid card");
+        .expect("click blank area of fluid card");
 
     assert!(no_star, "模型卡已去掉收藏/星标按钮");
-    assert!(
-        has_more,
-        "目录类次级命令（打开 / 选择 / 恢复默认）应由卡片尾部的「…」承载"
+    assert!(has_more);
+    assert!(no_direct_pick);
+    assert_eq!(
+        cx.update(|cx| app.read(cx).settings().selected_asr_id()),
+        ModelId::Qwen3Asr06B,
+        "点模型卡空白区绝不能改默认模型"
+    );
+    assert_eq!(
+        cx.update(|_| crate::app::activation_probe::get()),
+        0,
+        "点卡身空白不得触发 set_default_model"
+    );
+    assert_eq!(
+        std::fs::read(&settings_file).unwrap(),
+        bytes_before,
+        "点卡身空白不得写回或改动 settings.json 字节"
     );
     assert!(
-        no_direct_pick,
-        "选择目录不再是常驻图标：四个图标并排时卡片尾部像一排工具栏"
+        size_label.starts_with("Download size ") || size_label.starts_with("下载体积 "),
+        "卡片大小必须标明下载体积，实际：{size_label}"
     );
+
+    // 显式标题按钮：未下载模型点一次即生效。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        crate::app::activation_probe::reset();
+        window.click("models-title-fluid-speech-pro", cx);
+    })
+    .expect("click fluid title");
     assert_eq!(
         cx.update(|cx| app.read(cx).settings().selected_asr_id()),
         ModelId::FluidSpeechPro,
-        "未下载的模型卡直接点击也必须能设为默认"
+        "未下载模型通过显式标题按钮仍可设为默认"
+    );
+    assert_eq!(
+        cx.update(|_| crate::app::activation_probe::get()),
+        1,
+        "标题按钮一次点击只生效一次"
     );
 
     let (opts_y, footer_y) = cx
@@ -767,6 +798,24 @@ fn model_title_enter_selects_once(cx: &mut TestAppContext) {
     .expect("enter on the model title");
     cx.update(|cx| {
         assert_eq!(crate::app::activation_probe::get(), 1, "Enter 只能选中一次");
+        assert_eq!(
+            app.read(cx).settings().selected_asr_id().asr_base(),
+            ModelId::Qwen3Asr17B
+        );
+    });
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.set_default_model(ModelId::Qwen3Asr06B, cx)
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        crate::app::activation_probe::reset();
+        window.press("space", cx);
+    })
+    .expect("space on the model title");
+    cx.update(|cx| {
+        assert_eq!(crate::app::activation_probe::get(), 1, "Space 只能选中一次");
         assert_eq!(
             app.read(cx).settings().selected_asr_id().asr_base(),
             ModelId::Qwen3Asr17B
@@ -1279,4 +1328,306 @@ fn hotword_download_matches_model_catalog(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn models_recommendation_badge_tracks_language_with_at_most_one_and_fixed_geometry(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.open_models(cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+
+    for lang in ["auto", "en", "zh", "uk", "th"] {
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| s.language = lang.to_owned());
+                cx.notify();
+            });
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let expected = crate::ui::models::recommended_card_for_language(lang).asr_base();
+            let badged: Vec<ModelId> = ModelId::asr_choices()
+                .into_iter()
+                .filter(|base| {
+                    window
+                        .try_find(format!("models-recommended-{}", base.as_str()))
+                        .is_some()
+                })
+                .collect();
+            assert_eq!(
+                badged,
+                vec![expected],
+                "语言 {lang} 下恰好一张卡带推荐徽章，且复用向导推荐规则"
+            );
+            if lang == "auto" {
+                assert_eq!(expected, ModelId::CohereTranscribe2B);
+            }
+            if lang == "uk" {
+                assert_eq!(expected, ModelId::FluidSpeechPro);
+            }
+            if lang == "th" {
+                assert_eq!(expected, ModelId::Qwen3Asr06B);
+            }
+        })
+        .expect("check recommendation badge count");
+    }
+
+    // 同一卡片在「带推荐徽章」与「不带推荐徽章」两种语言下几何完全不变。
+    let mut sample = |lang: &str| {
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| s.language = lang.to_owned());
+                cx.notify();
+            });
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let card = window.find("models-card-cohere-transcribe-2.0").bounds();
+            let footer = window.find("models-footer-cohere-transcribe-2.0").bounds();
+            (
+                card.origin,
+                card.size,
+                f32::from(footer.origin.y) - f32::from(card.origin.y),
+            )
+        })
+        .expect("measure card with/without badge")
+    };
+    let en = sample("en"); // Cohere 2B 有徽章
+    let uk = sample("uk"); // Fluid 有徽章，Cohere 2B 无徽章
+    assert_eq!(en, uk, "推荐徽章出现/消失不得改变卡片高度、位置或页脚偏移");
+}
+
+#[gpui_kit::test]
+fn models_card_border_and_footer_baseline_do_not_jump_when_ready_or_missing(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    let root = pin_data_root();
+    let absent = root.join("absent-fluid-model-dir");
+    let ready_dir =
+        create_stub_ready_model_dir(&root.join("ready-fluid-stub"), ModelId::FluidSpeechPro);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.open_models(cx);
+            app.update_settings(cx, |s| {
+                s.set_model_dir(ModelId::FluidSpeechPro, absent.clone())
+            });
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+
+    let measure = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let card = window.find("models-card-fluid-speech-pro").bounds();
+            let footer = window.find("models-footer-fluid-speech-pro").bounds();
+            (card.origin, card.size, footer.origin, footer.size)
+        })
+        .expect("measure fluid card")
+    };
+    let before = measure(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| {
+                s.set_model_dir(ModelId::FluidSpeechPro, ready_dir.clone())
+            });
+        });
+    });
+    let after = measure(cx);
+    assert!(cx.update(|cx| app.read(cx).model_ready(ModelId::FluidSpeechPro)));
+    assert_eq!(
+        before, after,
+        "常驻 1px 边框下，未下载（虚线）与就绪（实线）卡片与页脚几何必须完全一致"
+    );
+}
+
+#[gpui_kit::test]
+fn models_stack_bar_prefers_short_model_and_spec_and_no_duplicate_native_name(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+    use oneasr_core::settings::AsrTiming;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.open_models(cx);
+            app.update_settings(cx, |s| {
+                s.select_asr_model(ModelId::CohereTranscribe2B);
+                s.set_asr_timing(ModelId::CohereTranscribe2B, AsrTiming::Builtin);
+                s.output_srt = true;
+            });
+        });
+    });
+    let handle = open_sized_window(cx, &app, 960.0, 700.0);
+    let labels = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window
+                    .find("models-stack-asr")
+                    .label()
+                    .unwrap_or("")
+                    .to_owned(),
+                window
+                    .find("models-stack-timing")
+                    .label()
+                    .unwrap_or("")
+                    .to_owned(),
+            )
+        })
+        .expect("read stack bar labels")
+    };
+    let (asr_label, timing_label) = labels(cx);
+    assert_eq!(asr_label, "Cohere 2B");
+    assert_eq!(
+        timing_label,
+        crate::i18n::t(crate::i18n::L::MODELS_BADGE_NATIVE_TIMING),
+        "内置时间轴段不再重复模型名"
+    );
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| {
+                s.select_asr_model(ModelId::Qwen3Asr06B);
+                s.set_asr_timing(
+                    ModelId::Qwen3Asr06B,
+                    AsrTiming::Aligner(ModelId::QwenAlignUltra),
+                );
+            });
+        });
+    });
+    let (asr_label2, timing_label2) = labels(cx);
+    assert_eq!(asr_label2, "Qwen 0.6B");
+    assert_eq!(timing_label2, "Ultra", "外置时间轴在摘要条用统一短名 Ultra");
+}
+
+#[gpui_kit::test]
+fn model_more_menu_sets_absent_model_as_default(cx: &mut TestAppContext) {
+    use crate::i18n::{L, t};
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    assert!(!cx.update(|cx| app.read(cx).model_ready(ModelId::Qwen3Asr17B)));
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.open_models(cx);
+            app.set_default_model(ModelId::Qwen3Asr06B, cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+    let more = format!("models-more-{}", ModelId::Qwen3Asr17B.as_str());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(more, cx);
+    })
+    .expect("open more menu");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        click_menu_label(window, cx, t(L::MODELS_ACT_SET_DEFAULT));
+    })
+    .expect("click set default in more menu");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| app.read(cx).settings().selected_asr_id()),
+        ModelId::Qwen3Asr17B,
+        "未下载模型仍可经更多菜单的「设为默认」显式设为默认"
+    );
+}
+
+#[gpui_kit::test]
+fn models_stack_bar_compact_keeps_distinct_absent_and_incomplete_labels(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+    use oneasr_core::settings::AsrTiming;
+
+    let app = fresh_app(cx);
+    let root = pin_data_root();
+    let absent_asr = root.join("absent-asr-summary");
+    // 建一个存在但缺文件的目录 → Incomplete。
+    let partial_asr = root.join("partial-asr-summary");
+    std::fs::create_dir_all(&partial_asr).unwrap();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.open_models(cx);
+            app.update_settings(cx, |s| {
+                s.select_asr_model(ModelId::Qwen3Asr06B);
+                s.set_asr_timing(
+                    ModelId::Qwen3Asr06B,
+                    AsrTiming::Aligner(ModelId::QwenAlignUltra),
+                );
+                s.output_srt = true;
+                s.set_model_dir(ModelId::Qwen3Asr06B, partial_asr.clone());
+            });
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1024.0, 740.0);
+    let partial_text = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find("models-stack-status-asr")
+                .label()
+                .unwrap_or("")
+                .to_owned()
+        })
+        .expect("read partial status");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| {
+                s.set_model_dir(ModelId::Qwen3Asr06B, absent_asr.clone())
+            });
+        });
+    });
+    let (absent_text, asr_value) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window
+                    .find("models-stack-status-asr")
+                    .label()
+                    .unwrap_or("")
+                    .to_owned(),
+                window
+                    .find("models-stack-asr")
+                    .label()
+                    .unwrap_or("")
+                    .to_owned(),
+            )
+        })
+        .expect("read absent status");
+    assert!(!partial_text.is_empty() && !absent_text.is_empty());
+    assert_ne!(
+        partial_text, absent_text,
+        "紧凑窗下「不完整」与「缺失」文案也必须可区分：{partial_text} vs {absent_text}"
+    );
+    assert_eq!(
+        asr_value, "Qwen 0.6B",
+        "状态字再长也不挤掉型号：{asr_value}"
+    );
 }
