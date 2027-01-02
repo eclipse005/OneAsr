@@ -3373,9 +3373,10 @@ fn builtin_font_status_slot(
         .test_support()
         .flex_none()
         .rounded(px(radius::CONTROL))
+        // 菜单行高亮胶囊本身是不透明 ink.hover，徽章再铺不透明 ink.hover 会被吞掉；用状态层叠底。
         .hover(move |s| {
             if is_downloading || is_missing_or_failed {
-                s.bg(ink.hover)
+                s.bg(ink.fg.opacity(crate::design::tokens::state_layer::HOVER))
             } else {
                 s
             }

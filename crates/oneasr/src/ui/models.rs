@@ -929,7 +929,7 @@ fn install_strip(
         .rounded(px(radius::CARD))
         // 与转写卡同一口径：底色分层，不再逐卡描边。
         .bg(ink.surface)
-        .hover(|style| style.bg(ink.hover))
+        .hover(|style| style.bg(ink.row_hover))
         .child(
             div()
                 .flex()

@@ -56,6 +56,19 @@ pub mod color {
     pub const STATS_4: Rgba = hex(0x0F766E);
 }
 
+/// 交互状态层：叠在容器自身底色上的半透明层，而不是各自为政的不透明色块。
+/// 不透明行底色与内层按钮一旦取同一个 token（例如都用 `hover`），鼠标移到按钮上时
+/// 行先变色、按钮再盖上同色底，按钮边界就被吞掉；透明状态层按 alpha 叠加，
+/// 无论底下是普通卡面、行悬停层还是选中强调底，嵌套层级都单调递增、不会撞色。
+pub mod state_layer {
+    /// 可交互列表 / 卡片行的悬停层：最轻的一档前景色叠底。
+    pub const ROW_HOVER: f32 = 0.05;
+    /// Ghost 控件悬停层：叠在行悬停层之上仍清晰拉开一层。
+    pub const HOVER: f32 = 0.10;
+    /// Ghost 控件按下 / 选中 / 浮层打开层：强调色叠在选中底 `accent_soft` 上只会更浓。
+    pub const ACTIVE: f32 = 0.18;
+}
+
 pub mod fs {
 
     pub const PAGE: f32 = 30.0;

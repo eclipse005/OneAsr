@@ -258,7 +258,7 @@ fn deeper(mut color: gpui_kit::Hsla, amount: f32) -> gpui_kit::Hsla {
 }
 
 fn apply_palette(p: Palette, mode: ThemeMode, cx: &mut App) {
-    use crate::design::AppColors;
+    use crate::design::{AppColors, tokens};
 
     let scrim = if matches!(mode, ThemeMode::Dark) {
         0.45
@@ -342,7 +342,8 @@ fn apply_palette(p: Palette, mode: ThemeMode, cx: &mut App) {
         theme.sidebar_border = p.border;
         theme.sidebar_accent = p.accent_soft;
         theme.sidebar_accent_foreground = p.accent_ink;
-        theme.list_hover = p.hover;
+        // 列表行悬停走状态层而非不透明 hover：行内 Ghost 按钮叠自己的状态层时不会被同色吞掉。
+        theme.list_hover = p.text.opacity(tokens::state_layer::ROW_HOVER);
         theme.list_active = p.accent_soft;
         theme.list_active_border = p.accent;
         theme.list_head = p.raised;

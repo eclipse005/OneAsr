@@ -466,7 +466,7 @@ fn history_row(
         })
         .when(
             matches!(row_tone(checked, menu_active), RowTone::Idle),
-            |this| this.hover(|style| style.bg(ink.raised)),
+            |this| this.hover(|style| style.bg(ink.row_hover)),
         )
         .on_mouse_down(
             MouseButton::Right,

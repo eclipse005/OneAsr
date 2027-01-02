@@ -2329,7 +2329,7 @@ fn cue_row_view(
         .tab_stop(primary_tab)
         .focus_visible(|style| style.border_color(ink.accent))
         .when(!active && !selected, |el| {
-            el.hover(|style| style.bg(ink.hover))
+            el.hover(|style| style.bg(ink.row_hover))
         })
         .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
             handle_cue_row_key(this, ix, ev, window, cx);

@@ -692,6 +692,163 @@ fn queue_wide_workspace_is_flush_between_panels(cx: &mut TestAppContext) {
     .expect("measure flush queue workspace at extra wide");
 }
 
+pub(super) fn queue_paint_at(w: &gpui_kit::Window, x: f32, y: f32) -> gpui_kit::Rgba {
+    let scale = w.scale_factor();
+    let (sx, sy) = (x * scale, y * scale);
+    let mut out = gpui_kit::Rgba {
+        r: 0.,
+        g: 0.,
+        b: 0.,
+        a: 1.,
+    };
+    for q in w.painted_quads() {
+        // 圆角/描边 strip quad 保留外 bounds 而用 content_mask 裁边，浮层 quad 也可能保留全窗口
+        // content_mask；实际覆盖点必须同时落在两者之内。
+        let l = q
+            .bounds
+            .left()
+            .as_f32()
+            .max(q.content_mask.bounds.left().as_f32());
+        let r = q
+            .bounds
+            .right()
+            .as_f32()
+            .min(q.content_mask.bounds.right().as_f32());
+        let t = q
+            .bounds
+            .top()
+            .as_f32()
+            .max(q.content_mask.bounds.top().as_f32());
+        let bt = q
+            .bounds
+            .bottom()
+            .as_f32()
+            .min(q.content_mask.bounds.bottom().as_f32());
+        if sx < l || sx >= r || sy < t || sy >= bt {
+            continue;
+        }
+        let Some(src) = q.background.as_solid() else {
+            continue;
+        };
+        let src = gpui_kit::Rgba::from(src);
+        out = gpui_kit::Rgba {
+            r: src.r * src.a + out.r * (1. - src.a),
+            g: src.g * src.a + out.g * (1. - src.a),
+            b: src.b * src.a + out.b * (1. - src.a),
+            a: 1.,
+        };
+    }
+    out
+}
+
+pub(super) fn queue_paint_contrast(a: gpui_kit::Rgba, b: gpui_kit::Rgba) -> f32 {
+    fn lum(c: gpui_kit::Rgba) -> f32 {
+        let ch = |v: f32| {
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+    }
+    let (la, lb) = (lum(a), lum(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+// 按钮内靠下沿取色避开图标字形；行底色取行顶与按钮顶之间的中点（紧邻按钮上方）。
+fn queue_more_and_row_colors(
+    w: &mut gpui_kit::Window,
+    row_id: String,
+    btn_id: String,
+) -> (gpui_kit::Rgba, gpui_kit::Rgba) {
+    use gpui_kit::test::TestWindowExt as _;
+    let rb = w.find(row_id).bounds();
+    let bb = w.find(btn_id).bounds();
+    let x = f32::from(bb.origin.x) + f32::from(bb.size.width) / 2.;
+    let btn_y = f32::from(bb.origin.y) + f32::from(bb.size.height) - 4.;
+    let row_y = (f32::from(rb.origin.y) + f32::from(bb.origin.y)) / 2.;
+    (queue_paint_at(w, x, btn_y), queue_paint_at(w, x, row_y))
+}
+
+// 未选中行悬停会铺一层行底色，「…」按钮叠在其上必须仍有自己的可见色块；选中行同理。
+#[gpui_kit::test]
+fn queue_more_button_hover_stays_visible_on_idle_and_selected_rows(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let files = ["hover-a.wav", "hover-b.wav"].map(|name| {
+        let f = dir.join(name);
+        std::fs::write(&f, b"stub").unwrap();
+        f
+    });
+    clear_rows(cx, &app);
+    pin_row_controls_settings(cx, &app);
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(files.to_vec(), cx);
+        });
+    });
+    let ids = cx.update(|cx| {
+        app.read(cx)
+            .tasks()
+            .iter()
+            .map(|t| t.id.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(ids.len(), 2);
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(format!("row-{}", ids[0]), cx);
+        w.render_frame(cx);
+        assert_eq!(
+            app.read(cx).selected_id(),
+            Some(ids[0].as_str()),
+            "点击后第一行应处于选中态"
+        );
+
+        let row_idle = format!("row-{}", ids[1]);
+        let more_idle = format!("more-{}", ids[1]);
+        let (btn_rest, row_rest) =
+            queue_more_and_row_colors(w, row_idle.clone(), more_idle.clone());
+        w.hover(more_idle.clone(), cx);
+        w.render_frame(cx);
+        w.render_frame(cx);
+        let (btn_hov, row_hov) = queue_more_and_row_colors(w, row_idle, more_idle);
+        assert!(
+            queue_paint_contrast(row_hov, row_rest) >= 1.03,
+            "未选中行悬停底色本身应轻量可见：{row_rest:?} -> {row_hov:?}"
+        );
+        assert!(
+            queue_paint_contrast(btn_hov, row_hov) >= 1.15,
+            "未选中行悬停「…」按钮必须与行底色分层：btn={btn_hov:?} row={row_hov:?} ratio={:.3}",
+            queue_paint_contrast(btn_hov, row_hov)
+        );
+        assert!(
+            queue_paint_contrast(btn_hov, btn_rest) >= 1.15,
+            "未选中行悬停「…」按钮必须与按钮静止态有可感知变化"
+        );
+
+        let row_sel = format!("row-{}", ids[0]);
+        let more_sel = format!("more-{}", ids[0]);
+        w.hover(more_sel.clone(), cx);
+        w.render_frame(cx);
+        w.render_frame(cx);
+        let (btn_sel, row_sel_bg) = queue_more_and_row_colors(w, row_sel, more_sel);
+        assert!(
+            queue_paint_contrast(btn_sel, row_sel_bg) >= 1.15,
+            "选中行悬停「…」按钮必须与选中底分层：btn={btn_sel:?} row={row_sel_bg:?} ratio={:.3}",
+            queue_paint_contrast(btn_sel, row_sel_bg)
+        );
+    })
+    .expect("sample queue more-button hover paint");
+}
+
 #[gpui_kit::test]
 fn queue_row_keeps_only_primary_controls_and_one_more_menu(cx: &mut TestAppContext) {
     use crate::i18n::{L, t};

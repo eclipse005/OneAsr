@@ -1488,6 +1488,83 @@ fn builtin_font_menu_sets_ass_family(cx: &mut TestAppContext) {
     });
 }
 
+// 字体下拉菜单高亮胶囊是不透明 ink.hover，行内下载徽章悬停也必须有自己的可见色块。
+#[gpui_kit::test]
+fn font_download_badge_hover_stays_visible_on_menu_highlight_row(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    std::fs::create_dir_all(dir.join("fonts")).unwrap();
+    let srt = write_srt(
+        &dir,
+        "字体徽章悬停.srt",
+        "1\n00:00:00,020 --> 00:00:01,040\n你好。\n",
+    );
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("se-style-toggle", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            app.set_style_font("Missing Family".into(), window, cx);
+        });
+        window.render_frame(cx);
+        window.click("se-font-menu", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+
+        let badge_id = "font-dl-badge-noto-sans-sc";
+        let bb = window.find(badge_id).bounds();
+        let bx = f32::from(bb.origin.x) + f32::from(bb.size.width) / 2.;
+        // 下载图标高 14px、槽高 22px，顶部留 4px 空白；取顶边下 2px 避开图标字形。
+        let sample_badge = |w: &gpui_kit::Window| {
+            super::queue::queue_paint_at(
+                w,
+                bx,
+                f32::from(bb.origin.y) + 2.0,
+            )
+        };
+        let badge_rest = sample_badge(window);
+
+        window.hover(badge_id, cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        // 菜单高亮胶囊覆盖整行，徽章左侧 30px 处避开徽章本体与文字精灵图。
+        let pill_y = f32::from(bb.origin.y) + f32::from(bb.size.height) / 2.;
+        let pill_bg = super::queue::queue_paint_at(window, bx - 30.0, pill_y);
+        let badge_hov = sample_badge(window);
+
+        assert_ne!(
+            pill_bg,
+            badge_rest,
+            "悬停徽章后所在行高亮胶囊应已点亮：pill={pill_bg:?} badge_rest={badge_rest:?}"
+        );
+        let ratio = super::queue::queue_paint_contrast(badge_hov, pill_bg);
+        assert!(
+            ratio >= 1.15,
+            "字体下载徽章悬停必须与菜单高亮胶囊分层：badge={badge_hov:?} pill={pill_bg:?} ratio={ratio:.3}"
+        );
+    })
+    .expect("sample font download badge hover paint");
+}
+
 #[gpui_kit::test]
 fn font_download_state_tracks_progress_completion_cancel_and_manual_override(
     cx: &mut TestAppContext,

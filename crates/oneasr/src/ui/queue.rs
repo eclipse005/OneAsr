@@ -1977,7 +1977,7 @@ fn row(
     let row = if selected {
         row
     } else {
-        row.hover(|s| s.bg(ink.hover))
+        row.hover(|s| s.bg(ink.row_hover))
     };
     row.context_menu(move |menu, window, cx| match &batch_menu {
         Some(batch) => batch_menu_items(batch, menu, window, cx),

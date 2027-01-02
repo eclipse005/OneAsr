@@ -41,6 +41,9 @@ pub struct Ink {
     pub raised: Hsla,
 
     pub hover: Hsla,
+
+    /// 列表 / 卡片行容器悬停层（半透明前景叠底），给行内按钮留出更深的 `hover` 状态层。
+    pub row_hover: Hsla,
     pub border: Hsla,
 
     pub control: Hsla,
@@ -69,6 +72,7 @@ pub fn ink(cx: &App) -> Ink {
         surface: theme.popover,
         raised: theme.muted,
         hover: theme.secondary_hover,
+        row_hover: theme.list_hover,
         border: theme.border,
         control: theme.input,
         fg: theme.foreground,

@@ -1213,7 +1213,7 @@ fn match_row<'a>(
                 .child(delete),
         );
     if !selected {
-        row = row.hover(|s| s.bg(ink.hover));
+        row = row.hover(|s| s.bg(ink.row_hover));
     }
     drop_target(row, task, cx)
         .context_menu(move |menu, _, _| {

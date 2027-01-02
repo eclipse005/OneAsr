@@ -106,10 +106,19 @@ impl BtnRole {
                     fg: p.accent_fg,
                 },
             ],
+            // Ghost 用状态层（前景/强调色的半透明叠底）而不是不透明 `p.hover` / `accent_soft`：
+            // 行悬停与按钮悬停叠在同一底色上仍分层，按下/打开态叠在选中行 accent_soft 上也不会同色消失。
+            // 静止与悬停底色同为 p.fg 只改 alpha，插值过程纯淡入无偏色。
             Self::Ghost => [
-                quiet(p.hover.opacity(0.), p.fg),
-                quiet(p.hover, p.fg),
-                quiet(p.accent_soft, p.accent_fg),
+                quiet(p.fg.opacity(0.), p.fg),
+                quiet(
+                    p.fg.opacity(crate::design::tokens::state_layer::HOVER),
+                    p.fg,
+                ),
+                quiet(
+                    p.accent.opacity(crate::design::tokens::state_layer::ACTIVE),
+                    p.accent_fg,
+                ),
             ],
             Self::DangerGhost => [
                 quiet(p.danger_soft.opacity(0.), p.danger),
@@ -639,9 +648,11 @@ mod tests {
                             assert_eq!(normal.border, p.border);
                         }
                         BtnRole::Ghost => {
+                            use crate::design::tokens::state_layer;
                             assert_eq!(normal.bg.a, 0.);
-                            assert_eq!(hover.bg, p.hover);
-                            assert_eq!(active.bg, p.accent_soft);
+                            assert_eq!(hover.bg, p.fg.opacity(state_layer::HOVER));
+                            assert_eq!(active.bg, p.accent.opacity(state_layer::ACTIVE));
+                            assert_eq!(active.fg, p.accent_fg);
                         }
                         BtnRole::DangerGhost => {
                             assert_eq!(normal.bg.a, 0.);
@@ -661,6 +672,106 @@ mod tests {
                         }
                         _ => assert!(active.bg.l < hover.bg.l),
                     }
+                }
+            }
+        });
+    }
+
+    fn composite_over(top: Hsla, bottom: Rgba) -> Rgba {
+        let top = Rgba::from(top);
+        let a = top.a + bottom.a * (1. - top.a);
+        assert!(a > 0.);
+        Rgba {
+            r: (top.r * top.a + bottom.r * bottom.a * (1. - top.a)) / a,
+            g: (top.g * top.a + bottom.g * bottom.a * (1. - top.a)) / a,
+            b: (top.b * top.a + bottom.b * bottom.a * (1. - top.a)) / a,
+            a,
+        }
+    }
+
+    fn rgba_contrast(a: Rgba, b: Rgba) -> f32 {
+        fn lum(c: Rgba) -> f32 {
+            let ch = |v: f32| {
+                if v <= 0.03928 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+        }
+        let (la, lb) = (lum(a), lum(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    // 行容器与行内 Ghost 按钮的状态层必须在「静止 / 行悬停 / 选中 / raised」四种父底色上
+    // 都保持单调分层，且按钮菜单打开后鼠标移进菜单（hover=0、open=1）也不能融进选中行底色。
+    #[gpui_kit::test]
+    fn nested_row_and_ghost_states_never_share_a_fill(cx: &mut TestAppContext) {
+        use crate::design::tokens::state_layer;
+        cx.update(gpui_kit::init);
+        cx.update(theme::init);
+        cx.update(|cx| {
+            for theme in theme::ALL {
+                theme::apply_by_id(theme.id, cx);
+                let p = ink(cx);
+                assert_eq!(
+                    p.row_hover,
+                    p.fg.opacity(state_layer::ROW_HOVER),
+                    "{}: 行悬停 token 必须走半透明状态层",
+                    theme.id
+                );
+                let surface = Rgba::from(p.surface);
+                let row_hover = composite_over(p.row_hover, surface);
+                let row_ratio = rgba_contrast(row_hover, surface);
+                assert!(
+                    (1.04..=1.18).contains(&row_ratio),
+                    "{}: 行悬停对比 {row_ratio:.3}:1 超出轻反馈区间",
+                    theme.id
+                );
+                if theme.mode.is_dark() {
+                    assert!(
+                        row_hover.r > surface.r,
+                        "{}: 暗色行悬停应略亮于底色",
+                        theme.id
+                    );
+                } else {
+                    assert!(
+                        row_hover.r < surface.r,
+                        "{}: 亮色行悬停应略深于底色",
+                        theme.id
+                    );
+                }
+
+                let style = StyleRefinement::default();
+                for (name, parent) in [
+                    ("行静止", surface),
+                    ("行悬停", row_hover),
+                    ("行选中", Rgba::from(p.accent_soft)),
+                    ("行 raised 底", Rgba::from(p.raised)),
+                    ("菜单高亮胶囊底", Rgba::from(p.hover)),
+                ] {
+                    let hover_bg = composite_over(BtnRole::Ghost.states(cx)[1].bg, parent);
+                    let hover_ratio = rgba_contrast(hover_bg, parent);
+                    assert!(
+                        hover_ratio >= 1.15,
+                        "{} {name}: 按钮悬停底与行底撞色（{hover_ratio:.3}:1）",
+                        theme.id
+                    );
+                    let open_paint = BtnRole::Ghost.resolve_paint(&style, false, 1., 0., 0., cx);
+                    let open_bg = composite_over(open_paint.bg, parent);
+                    let open_ratio = rgba_contrast(open_bg, parent);
+                    assert!(
+                        open_ratio >= 1.20,
+                        "{} {name}: 菜单打开态底色与行底撞色（{open_ratio:.3}:1）",
+                        theme.id
+                    );
+                    let fg_ratio = rgba_contrast(Rgba::from(open_paint.fg), open_bg);
+                    assert!(
+                        fg_ratio >= 4.5,
+                        "{} {name}: 打开态图标对比 {fg_ratio:.2}:1 < 4.5",
+                        theme.id
+                    );
                 }
             }
         });
