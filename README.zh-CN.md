@@ -44,13 +44,13 @@
 
 ## 下载安装
 
-当前版本：**[v2.4.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.4.0)**
+当前版本：**[v2.5.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.5.0)**
 
 | 平台 | 桌面端 | 命令行（CLI） |
 | :--- | :--- | :--- |
-| **Windows (x64)** | [安装包 (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_windows_setup.exe) · [便携包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_windows_portable.zip) | [CLI 压缩包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_windows_cli.zip) |
-| **Linux (x64)** | [安装包 (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_linux_x64.deb) · [便携包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_linux_x64.tar.gz) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_linux_x64_cli.tar.gz) |
-| **macOS (Apple Silicon)** | [磁盘映像 (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_macos.dmg) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_macos_cli.tar.gz) |
+| **Windows (x64)** | [安装包 (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_windows_setup.exe) · [便携包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_windows_portable.zip) | [CLI 压缩包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_windows_cli.zip) |
+| **Linux (x64)** | [安装包 (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_linux_x64.deb) · [便携包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_linux_x64.tar.gz) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_linux_x64_cli.tar.gz) |
+| **macOS (Apple Silicon)** | [磁盘映像 (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_macos.dmg) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_macos_cli.tar.gz) |
 
 > [!NOTE]
 > 桌面程序与命令行已**分开打包**：安装包和便携包仅包含 GUI；需要脚本批处理时请单独下载对应平台的 CLI 压缩包。
@@ -106,7 +106,7 @@
 
 **专业字幕 · 高效工作流**
 - **词级时间轴 + 智能断句**：精准到字/词的时间对齐，而非整段估算。
-- **独立字幕编辑器**：视频同步逐字高亮与音频波形时间轴，支持拖动/修边字幕块、文字与全局样式编辑（内置 5 个 SIL OFL 字体家族，提供纪录片、短视频等 12 套随画幅自动适配的场景预设，支持自定义预设）、实时预览与硬字幕压制。
+- **独立字幕编辑器**：视频同步逐字高亮与音频波形时间轴，支持拖动/修边字幕块、文字与全局样式编辑（5 个 SIL OFL 字体家族，在字体下拉中按需下载，提供纪录片、短视频等 12 套随画幅自动适配的场景预设，支持自定义预设）、实时预览与硬字幕压制。
 - **字幕校对与快捷键**：在列表和时间轴同步多选、连续试听选段，拖动分隔线调整波形高度。按 F1 查看手势或自定义快捷键。
 - **文稿匹配**：挂入校对好的文稿跳过识别，保留原文措辞并生成真实时间轴。
 - **多格式与卡拉 OK 输出**：自由组合 `SRT` / `ASS`（支持中日韩逐字、西文逐词高亮）/ `VTT` / `LRC`（标准 `[mm:ss.xx]` 歌词，含 `[by:OneAsr]` 与已知时长 `[length:mm:ss]`）/ `TXT` 与可选 `JSON` 时间轴。`TXT` 与字幕是同一份文本，一句一行（转写任务）；文稿匹配时就是你给的原稿，一字不改。
@@ -161,7 +161,7 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 
 - **操作系统**：Windows 10 / 11 (x64)、Linux (x64)、macOS (Apple Silicon)
 - **显卡显存**：`0.6B` 推荐 4 GB+ 显存，`1.7B` 与 `Cohere Transcribe 2.0`（`2B`）建议 6 GB+；无独显自动回退 CPU（较慢但可用）
-- **网络**：仅首次下载模型需要联网
+- **网络**：下载模型与按需下载字幕字体时需要联网；使用系统已安装的字体可完全离线
 - **FFmpeg**：所有发布包均内置单个预编译 GPL 版 `ffmpeg`。从源码编译时，可将 [ffmpeg 7.1.2-r2-gpl](https://github.com/eclipse005/oneasr-ffmpeg/releases/tag/7.1.2-r2-gpl) 对应平台的二进制放入 `bin/`，或直接使用系统 `PATH` 中的 `ffmpeg`（优先读取 `bin/`）。
 
 ## 使用提示
@@ -177,6 +177,7 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 ## 许可
 
 - **本项目代码**：[MIT](LICENSE)；随包 `ffmpeg` 为 GPL 许可（许可文本与来源说明见 `licenses/`）。
+- **字幕字体**：5 个字体家族均为 **SIL OFL 1.1** 许可，按需下载；许可与署名文本随下载存入 `licenses/`。
 - **模型权重许可**：Qwen3-ASR / Qwen3-ForcedAligner / Omnilingual ASR / Cohere Transcribe 2.0 为 **Apache-2.0**；Fluid Speech Pro 为 **CC BY 4.0**；SenseVoice 遵循 FunAudioLLM 模型许可。
 - **Fluid Speech Pro 署名（CC BY 4.0）**：*Fluid Speech Pro by FluidVoice. Built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra.*
 - **推理引擎**：[qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [fluid-speech-pro-wgpu](https://github.com/eclipse005/fluid-speech-pro-wgpu) · [cohere-transcribe-wgpu](https://github.com/eclipse005/cohere-transcribe-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu)

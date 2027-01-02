@@ -44,13 +44,13 @@ Everything runs locally on your machine — no cloud uploads, no accounts.
 
 ## Download
 
-Current release: **[v2.4.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.4.0)**
+Current release: **[v2.5.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.5.0)**
 
 | Platform | Desktop App | Command Line |
 | :--- | :--- | :--- |
-| **Windows (x64)** | [Installer (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_windows_setup.exe) · [Portable (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_windows_portable.zip) | [CLI (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_windows_cli.zip) |
-| **Linux (x64)** | [Debian Package (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_linux_x64.deb) · [Portable (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_linux_x64.tar.gz) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_linux_x64_cli.tar.gz) |
-| **macOS (Apple Silicon)** | [Disk Image (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_macos.dmg) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.4.0/OneAsr_2.4.0_macos_cli.tar.gz) |
+| **Windows (x64)** | [Installer (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_windows_setup.exe) · [Portable (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_windows_portable.zip) | [CLI (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_windows_cli.zip) |
+| **Linux (x64)** | [Debian Package (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_linux_x64.deb) · [Portable (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_linux_x64.tar.gz) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_linux_x64_cli.tar.gz) |
+| **macOS (Apple Silicon)** | [Disk Image (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_macos.dmg) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.5.0/OneAsr_2.5.0_macos_cli.tar.gz) |
 
 > [!NOTE]
 > The desktop app and CLI are **separate downloads**. Installers and portable packages contain only the GUI; download the CLI archive separately if you need command-line automation.
@@ -106,7 +106,7 @@ Four main views at default window size:
 
 **Subtitles & Workflow**
 - **Word-level timing & smart segmentation**: accurate word timestamps instead of coarse segment estimates.
-- **Subtitle editor**: view the video with synced word-level highlighting and an audio waveform timeline, drag/trim cues, edit text and global style (five bundled OFL font families, 12 presets that adapt to the video aspect ratio, and custom presets), preview and burn subtitles into video.
+- **Subtitle editor**: view the video with synced word-level highlighting and an audio waveform timeline, drag/trim cues, edit text and global style (five SIL OFL font families downloaded on demand from the font picker, 12 presets that adapt to the video aspect ratio, and custom presets), preview and burn subtitles into video.
 - **Review and shortcuts**: select multiple cues across the list and timeline, play the selection, and drag the divider to resize the waveform. Press F1 to explore gestures or customize shortcuts.
 - **Script matching**: attach a verified script to skip ASR and stamp real timestamps directly onto your text (CTC aligner is required).
 - **Flexible exports**: any combination of `SRT`, `ASS` (with character/word-level karaoke highlighting), `VTT`, `LRC` (standard `[mm:ss.xx]` lyrics with `[by:OneAsr]` and `[length:mm:ss]` when duration is known), `TXT`, and optional `JSON` timelines. `TXT` carries the same text as the subtitles, one sentence per line (transcription tasks); with transcript matching it is your manuscript, verbatim.
@@ -161,7 +161,7 @@ Run `oneasr-cli --help` for the complete reference.
 
 - **OS**: Windows 10/11 (x64), Linux (x64), macOS (Apple Silicon)
 - **GPU**: 4 GB+ VRAM recommended for `0.6B`, 6 GB+ for `1.7B` and `Cohere Transcribe 2.0` (`2B`); CPU fallback works automatically
-- **Network**: Only required for the initial model download
+- **Network**: Required to download models and on-demand subtitle fonts; using system-installed subtitle fonts works offline
 - **FFmpeg**: A single prebuilt GPL `ffmpeg` is bundled in all releases. Building from source? Either place `ffmpeg` from [ffmpeg 7.1.2-r2-gpl](https://github.com/eclipse005/oneasr-ffmpeg/releases/tag/7.1.2-r2-gpl) into `bin/`, or use a system-wide `ffmpeg` on `PATH` (`bin/` takes priority).
 
 ## Tips
@@ -177,6 +177,7 @@ Discussion & feedback: [LINUX DO](https://linux.do/) · [52pojie](https://www.52
 ## License
 
 - **OneAsr source code**: [MIT](LICENSE); bundled `ffmpeg` is GPL-licensed (text and source note in `licenses/`).
+- **Subtitle fonts**: Five font families licensed under **SIL OFL 1.1**, downloaded on demand; license and attribution texts are saved to `licenses/`.
 - **Model weights**: **Apache-2.0** for Qwen3-ASR / Qwen3-ForcedAligner / Omnilingual ASR / Cohere Transcribe 2.0; **CC BY 4.0** for Fluid Speech Pro; FunAudioLLM Model License for SenseVoice.
 - **Fluid Speech Pro attribution (CC BY 4.0)**: *Fluid Speech Pro by FluidVoice. Built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra.*
 - **Inference engines**: [qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [fluid-speech-pro-wgpu](https://github.com/eclipse005/fluid-speech-pro-wgpu) · [cohere-transcribe-wgpu](https://github.com/eclipse005/cohere-transcribe-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu)
